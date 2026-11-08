@@ -1,0 +1,190 @@
+package com.quanxiaoha.xiaohaairobot.config;
+
+import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties.ProviderConfig;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.anthropic.AnthropicChatModel;
+import org.springframework.ai.anthropic.AnthropicChatOptions;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.ollama.OllamaChatModel;
+import org.springframework.ai.ollama.api.OllamaApi;
+import org.springframework.ai.ollama.api.OllamaChatOptions;
+import org.springframework.ai.openai.OpenAiChatModel;
+import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.stereotype.Component;
+
+import java.lang.reflect.Field;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 根据 application-models.yml 中 app.models.* 配置,启动时构造一组 ChatModel 对象。
+ *
+ * 设计要点:
+ *   - 每个 (provider, model) 组合一个独立 ChatModel,model 已 bake 进 defaultOptions
+ *   - 同一 provider 多个 alias 共享 apiKey/baseUrl,但 model 不同时各自独立 ChatModel
+ *   - 用 ConcurrentHashMap 缓存以便运行时动态构建(passthrough)
+ *   - controller 拿到 (provider, model) 二元组,直接 get,完全不关心协议
+ *
+ * 加新 alias(99% 的真实需求):
+ *   application-models.yml 加一行 alias 即可,Java 不动。
+ *   启动时自动为 (provider, 该 alias 对应的真实 model) 构建 ChatModel。
+ *
+ * 加新 provider(罕见,如 DeepSeek → Moonshot):
+ *   1. application-models.yml 加一段 provider 配置
+ *   2. Java 在本类 buildChatModel cfg.type 的 switch 里加一个 case(因为 SDK 协议各家不同)
+ *
+ * 加新 provider TYPE(很罕见,如 anthropic → openai → ollama):
+ *   仅需 ChatModelRegistry 加 case。
+ */
+@Component
+public class ChatModelRegistry {
+
+    private static final Logger log = LoggerFactory.getLogger(ChatModelRegistry.class);
+
+    /** 整个配置树,要保留给"未在 yml 预注册但需要 passthrough"的动态构建用 */
+    private final ModelCatalogProperties props;
+
+    /** key = "providerName:modelId" → ChatModel */
+    private final Map<String, ChatModel> chatModels = new ConcurrentHashMap<>();
+
+    public ChatModelRegistry(ModelCatalogProperties props) {
+        this.props = props;
+        props.getModels().forEach(this::initProvider);
+        log.info("[model-registry] 启动期共构建 {} 个 ChatModel", chatModels.size());
+    }
+
+    /** 对一个 provider 启动:default-model 一次,每个 alias 映射的真实 model 各一次 */
+    private void initProvider(String providerName, ProviderConfig cfg) {
+        // 1) default-model 必须建
+        register(providerName, cfg.getDefaultModel(), cfg);
+
+        // 2) 每个 alias 映射的真实 model 各建一个(同一 model 不同 alias 共享 ChatModel,自动去重)
+        if (cfg.getAliases() != null) {
+            cfg.getAliases().forEach((alias, actualModel) ->
+                    register(providerName, actualModel, cfg));
+        }
+
+        log.info("[model-registry] provider='{}' type={} baseUrl={} default={} thinking={} aliases={}",
+                providerName, cfg.getType(), cfg.getBaseUrl(), cfg.getDefaultModel(),
+                cfg.getThinkingBudgetTokens() == null ? "off" : cfg.getThinkingBudgetTokens() + "tokens",
+                cfg.getAliases() == null ? "{}" : cfg.getAliases().keySet());
+    }
+
+    /** 把 (provider, model) -> ChatModel 装进 map(去重) */
+    private void register(String providerName, String modelId, ProviderConfig cfg) {
+        String key = keyOf(providerName, modelId);
+        chatModels.computeIfAbsent(key, k -> buildChatModel(cfg, modelId));
+    }
+
+    /** 按 (provider, model) 二元组取 ChatModel;未预注册返回 null(配合 getOrBuild 兜底用) */
+    public ChatModel get(String providerName, String modelId) {
+        return chatModels.get(keyOf(providerName, modelId));
+    }
+
+    /**
+     * 取不到时,尝试拿 provider 的默认配置动态 build(临时测新模型 ID 用)。
+     * 不会替换 yml 的默认 ChatModel;只往 map 里追加一条新条目。
+     */
+    public ChatModel getOrBuild(String providerName, String modelId) {
+        ChatModel cm = chatModels.get(keyOf(providerName, modelId));
+        if (cm != null) return cm;
+
+        ProviderConfig cfg = props.getModels().get(providerName);
+        if (cfg == null) return null;
+
+        log.info("[model-registry] 动态构建 passthrough ChatModel: provider='{}' model='{}'",
+                providerName, modelId);
+        cm = buildChatModel(cfg, modelId);
+        chatModels.put(keyOf(providerName, modelId), cm);
+        return cm;
+    }
+
+    private static String keyOf(String provider, String model) {
+        return provider + ":" + model;
+    }
+
+    /** 把 ProviderConfig + 具体 modelId 翻译成真正的 ChatModel。加新协议就在这里加 case。 */
+    private ChatModel buildChatModel(ProviderConfig cfg, String modelId) {
+        return switch (cfg.getType()) {
+            case "anthropic" -> buildAnthropic(cfg, modelId);
+            case "openai"    -> buildOpenAi(cfg, modelId);
+            case "ollama"    -> buildOllama(cfg, modelId);
+            default -> throw new IllegalStateException(
+                    "未注册的 provider type: '" + cfg.getType()
+                    + "',模型: '" + modelId + "'。请在 ChatModelRegistry.buildChatModel 加 case。");
+        };
+    }
+
+    private static AnthropicChatModel buildAnthropic(ProviderConfig cfg, String modelId) {
+        AnthropicChatOptions.Builder builder = AnthropicChatOptions.builder()
+                .apiKey(cfg.getApiKey())
+                .baseUrl(cfg.getBaseUrl())
+                .model(modelId)
+                .temperature(cfg.getTemperature())
+                .maxTokens(cfg.getMaxTokens());
+
+        // Anthropic extended thinking:>= 1024 tokens 才会真正激活,小于会被 SDK 拒绝
+        Long thinkingBudget = cfg.getThinkingBudgetTokens();
+        if (thinkingBudget != null && thinkingBudget > 0) {
+            builder.thinkingEnabled(thinkingBudget);
+        }
+
+        AnthropicChatOptions defaults = builder.build();
+
+        return AnthropicChatModel.builder()
+                .options(defaults)
+                .build();
+    }
+
+    private static OpenAiChatModel buildOpenAi(ProviderConfig cfg, String modelId) {
+        OpenAiChatOptions defaults = OpenAiChatOptions.builder()
+                .apiKey(cfg.getApiKey())
+                .baseUrl(cfg.getBaseUrl())
+                .model(modelId)
+                .temperature(cfg.getTemperature())
+                .maxTokens(cfg.getMaxTokens())
+                .build();
+
+        return OpenAiChatModel.builder()
+                .options(defaults)
+                .build();
+    }
+
+    /**
+     * Ollama 本地模型 —— Spring AI 通过它自带的 HTTP client 直接访问 Ollama 的原生 API
+     * (不是 OpenAI 兼容路径,而是 Ollama 自己的 /api/chat 接口)。
+     *
+     * <p>Ollama 不需要 apiKey,所以 {@code api-key} 字段就传个占位串(yml 里填什么都行,反正被忽略)。
+     * Ollama 模型名通常是 {@code <name>:<tag>} 格式,比如 qwen3.5:9b,直接原样放 default-model / alias 即可。
+     *
+     * <p>Spring AI 2.0 Ollama 模块的局限:Builder.model() 只接受 {@code OllamaModel} 枚举(只覆盖已知 Qwen/Llama/Mistral 等),
+     * 用户在 Ollama 里 {@code ollama pull} 下来的自定义模型名(比如 qwen3.5:9b)会被拒绝。
+     * 这里用反射直接改私有 model 字段绕过这个限制 —— 字段其实底层就是 String,只是 Builder 类型安全给得很死。
+     * Spring AI 后续版本如果放开 Builder 接受 String,可以直接删掉这块反射。
+     */
+    private static OllamaChatModel buildOllama(ProviderConfig cfg, String modelId) {
+        OllamaApi api = OllamaApi.builder()
+                .baseUrl(cfg.getBaseUrl())
+                .build();
+
+        OllamaChatOptions defaults = OllamaChatOptions.builder()
+                .temperature(cfg.getTemperature())
+                .build();
+
+        // 反射注入用户自定义的模型名
+        try {
+            Field modelField = OllamaChatOptions.class.getDeclaredField("model");
+            modelField.setAccessible(true);
+            modelField.set(defaults, modelId);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(
+                    "Ollama model 反射注入失败(模型名=" + modelId + "),可能是 Spring AI 版本变了字段名", e);
+        }
+
+        return OllamaChatModel.builder()
+                .ollamaApi(api)
+                .options(defaults)
+                .build();
+    }
+}

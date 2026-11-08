@@ -1,0 +1,169 @@
+package com.quanxiaoha.xiaohaairobot.controller;
+
+import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
+import jakarta.annotation.Resource;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.io.IOException;
+import java.util.List;
+
+/**
+ * ChatClient 入口 —— Spring AI 的高层门面写法。
+ *
+ * <p>和 {@link ChatController} 的对比:
+ * <ul>
+ *   <li>URL 前缀不一样:/ai/... 是 ChatController,/v2/ai/... 是这条。两条独立存在方便对照</li>
+ *   <li>ChatController 直接拿 ChatModel,可以读 metadata(包括 M3.1-Flash 那种深度思考)</li>
+ *   <li>本条用 ChatClient,写法更简短({@code chatClient.prompt().user(m).call().content()})</li>
+ *   <li>底层 ChatModel 仍来自我们的 ChatModelRegistry —— 多 provider / 思维链 / 各种 alias 都能用</li>
+ * </ul>
+ *
+ * <p><b>事件分流约定</b>(前端零改动即可正常工作):
+ * <ul>
+ *   <li>正文   → {@code event: message},浏览器 {@code EventSource.onmessage} 自动收到,渲染进气泡</li>
+ *   <li>思考链 → {@code event: thinking},只有显式 {@code addEventListener('thinking', ...)} 才收得到;
+ *       不监听就自动忽略,不会污染气泡</li>
+ * </ul>
+ *
+ * <p><b>记忆策略(为什么不用 MessageChatMemoryAdvisor)</b>:
+ * {@code MessageChatMemoryAdvisor.after()} 会把响应的<b>所有 Generation</b> 无差别写进 ChatMemory。
+ * Anthropic 协议(minimax)开启 extended thinking 后,响应里既有「思考 Generation」也有「正文 Generation」,
+ * 于是英文思考草稿被当成助手消息落盘 → 下一轮模型看到"上一条助手回复是大段英文推理",跟着用英文思考、
+ * 英文作答,形成自我强化。所以这里<b>不用内置 advisor</b>,改为显式管理记忆:
+ * <ul>
+ *   <li>读历史:{@code chatMemory.get(chatId)} → {@code .messages(history)}</li>
+ *   <li>写回:{@code chatMemory.add(chatId, [user 本轮提问, assistant 本轮【正文】])}</li>
+ * </ul>
+ * 记忆里因此永远只有干净的正文对话,换任何模型都不会复发。
+ *
+ * 调用示例:
+ * <ul>
+ *   <li>普通(无记忆) http://localhost:8080/v2/ai/generate?message=用 Java 写个单例模式 (用默认 chatId="default")</li>
+ *   <li>流式(无记忆) http://localhost:8080/v2/ai/generateStream?message=用 Java 写个单例模式</li>
+ *   <li>多轮对话      http://localhost:8080/v2/ai/generateStream?message=你是谁&chatId=1
+ *       → 同一 chatId 后续请求会自动记住上文</li>
+ * </ul>
+ *
+ * 前端 SSE 消费(EventSource):
+ * <pre>
+ * const es = new EventSource("http://localhost:8080/v2/ai/generateStream?message=hi&chatId=my-conv", {withCredentials: true});
+ * es.onmessage = e => { chatUI.append(e.data); };                       // 正文
+ * es.addEventListener('thinking', e => { console.log('思考:', e.data); }); // 思考链(可选)
+ * </pre>
+ */
+@RestController
+@RequestMapping("/v2/ai")
+public class ChatClientController {
+
+    @Resource
+    private ChatClient chatClient;
+
+    /** 聊天记忆 —— 由本类显式管理(只回写正文),不再依赖 MessageChatMemoryAdvisor */
+    @Resource
+    private ChatMemory chatMemory;
+
+    /**
+     * 普通对话:一次性返回结果
+     *
+     * @param chatId 对话 ID;相同的 ID 会共享历史,不同的 ID 互不干扰。传空或缺省时落到 "default",适合 dev 直连;
+     *             上线建议改必填并做 ID 生成策略(UUID/用户 ID)
+     */
+    @GetMapping("/generate")
+    public String generate(
+            @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
+            @RequestParam(value = "chatId", defaultValue = "default") String chatId) {
+        List<Message> history = loadHistory(chatId);
+
+        ChatResponse cr = chatClient.prompt()
+                .messages(history) // 历史对话(记忆里存的只有干净的正文)
+                .user(message)     // 本轮用户消息
+                .call()
+                .chatResponse();
+
+        // 正文取 getResults() 的最后一个(Anthropic 非流式下正文 Generation 排在最后)
+        String answer = ChatContentSupport.extractAnswer(cr);
+
+        // 只回写正文,不把思考链写进记忆
+        saveToMemory(chatId, message, answer);
+        return answer;
+    }
+
+    /**
+     * 流式对话:SSE 输出,浏览器 EventSource / 前端 fetch+ReadableStream 都能消费。
+     *
+     * <p>Spring AI 的 Anthropic 模块(minimax 走这条协议)会把「思考过程」文本直接放进
+     * AssistantMessage.content,并在 metadata 里打 {@code {"thinking": true}} 标记;
+     * OpenAI 协议(deepseek 等)则把思考内容放在 {@code metadata["reasoningContent"]} 里。
+     * 这里统一按这两个约定把「思考」和「正文」分流,避免思考草稿污染最终回答。
+     */
+    @GetMapping(value = "/generateStream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter generateStream(
+            @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
+            @RequestParam(value = "chatId", defaultValue = "default") String chatId) {
+        // 60 秒超时;AI 长时间无 chunk 触发客户端感知。也可传 -1L 表示永不超时。
+        SseEmitter emitter = new SseEmitter(60_000L);
+
+        List<Message> history = loadHistory(chatId);
+
+        // 只累积「正文」,思考链不落记忆。
+        // Reactor 的 onNext / onComplete 是同订阅下的顺序回调,不存在并发写。
+        StringBuilder body = new StringBuilder();
+
+        chatClient.prompt()
+                .messages(history) // 历史对话(记忆里存的只有干净的正文)
+                .user(message)     // 本轮用户消息
+                .stream()
+                .chatResponse() // 从 .content() 改为 .chatResponse(),才能拿到 metadata 做 thinking 分流
+                .mapNotNull(ChatContentSupport::extractChunk)
+                .subscribe(
+                        chunk -> {
+                            try {
+                                if (!chunk.thinking()) {
+                                    body.append(chunk.text()); // 只累积正文
+                                }
+                                emitter.send(SseEmitter.event()
+                                        .name(chunk.thinking() ? "thinking" : "message")
+                                        // 前置一个空格:SSE 规范会剥掉 data 值开头的第一个空格,
+                                        // 不补的话,分片文本自带的行首空格会被吃掉(代码缩进全毁)
+                                        .data(" " + chunk.text()));
+                            } catch (IOException e) {
+                                // 客户端断开时这里会抛 IOException,完成 emitter 让资源释放
+                                emitter.completeWithError(e);
+                            }
+                        },
+                        // 流异常 → 告诉浏览器出错了(此时不写回记忆,避免落盘半截内容)
+                        emitter::completeWithError,
+                        // 流正常结束 → 只把正文写回记忆
+                        () -> {
+                            saveToMemory(chatId, message, body.toString());
+                            emitter.complete();
+                        }
+                );
+
+        return emitter;
+    }
+
+    /** 读历史对话;chatId 不存在时返回空列表 */
+    private List<Message> loadHistory(String chatId) {
+        List<Message> history = chatMemory.get(chatId);
+        return (history == null) ? List.of() : history;
+    }
+
+    /** 写回记忆:只写「本轮提问 + 本轮正文」,思考链永不落盘 */
+    private void saveToMemory(String chatId, String userMessage, String assistantAnswer) {
+        chatMemory.add(chatId, List.of(
+                new UserMessage(userMessage),
+                new AssistantMessage(assistantAnswer)));
+    }
+}

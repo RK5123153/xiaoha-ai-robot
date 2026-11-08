@@ -1,0 +1,88 @@
+# 应用自定义配置:多 AI provider 统一登记
+#
+# 本文件由 application.yml 通过 spring.config.import 拉入,跟系统级配置分离。
+#
+# 加 alias / 加 model (99% 实际场景):下面 app.models.<provider>.aliases 加一行即可,Java 不动。
+#   ChatModelRegistry 启动期穷举构建 (provider, model) → ChatModel,新 alias 自动有对应 bean。
+#
+# 加全新 provider (罕见,如新接 DeepSeek):
+#   1. 本文件 app.models 下追加一段 provider 配置
+#   2. Java 在 ChatModelRegistry.buildChatModel 的 switch 加一个 case(provider type)
+#      (不同厂商 SDK 协议不同,这一步必须动 Java)
+#
+# 加新 provider type (anthropic → openai → 未来 gemini 等):仅需 ChatModelRegistry 加 case。
+#
+# 模型 ID 必须与各厂商文档完全一致(MiniMax / DeepSeek / Moonshot 命名规则各不同)。
+
+app:
+  default-provider: minimax   # 不传 ?model 时使用哪个 provider
+
+  models:
+
+    # ─── provider 1: MiniMax (Anthropic 兼容协议) ───────────────────────
+    minimax:
+      type: anthropic
+      base-url: https://api.minimaxi.com/anthropic
+      # 本地直接走 dev 默认值;生产环境 export MINIMAX_API_KEY=真 key 即生效
+      api-key: ${MINIMAX_API_KEY:sk-cp-EySd-3h6Bk1CIuWAaOXKNiMEz2_cWaXQXe5-Cg3nrZZtq7MgLLhRHWZsABHV58ROUGhG_QV-q4sJSddjKGpfxWJvCnE5mRZ9ZO51W3K-suKtL1xKb2biSBM}
+      temperature: 0.8
+      max-tokens: 4096
+      # Anthropic extended thinking 开启(M3.1-Flash 这种支持深度思考的模型会用,M3/M2.7 不支持就忽略)
+      # 设置成 0 或去掉这一行即可关闭
+      thinking-budget-tokens: 4096
+      default-model: MiniMax-M3
+      aliases:
+        m3: MiniMax-M3
+        m2.7: MiniMax-M2.7
+        m3.1-flash: MiniMax-M3.1-Flash-Preview
+        # 想加新 alias 在这里追加一行,例如:
+        # m4: MiniMax-M4         ← 一行搞定,Java 不动
+
+    # 临时试一个新模型 ID 又不想动 yml? 直接 ?model=<完整模型ID> 走 passthrough 兜底,
+    # 会用 default-provider 的配置动态 build ChatModel,继承 apiKey / thinking budget 等所有 provider 字段。
+    # 兜底模式下启动日志会打 [model-registry] 动态构建 passthrough ChatModel ...,便于排查。
+
+    # ─── provider 2: DeepSeek (OpenAI 兼容协议) ─────────────────────────
+    # 准备好 API key 后把整段注释去掉、改 key、Java 侧 buildChatModel 加 'openai' case 即可。
+    # deepseek:
+    #   type: openai
+    #   base-url: https://api.deepseek.com
+    #   api-key: ${DEEPSEEK_API_KEY:sk-请填入}
+    #   temperature: 0.7
+    #   max-tokens: 4096
+    #   default-model: deepseek-chat
+    #   aliases:
+    #     ds: deepseek-chat
+    #     ds-r1: deepseek-reasoner
+    #     ds-v3: deepseek-chat
+
+    # ─── provider 3: Moonshot Kimi (OpenAI 兼容协议) ─────────────────────
+    # kimi:
+    #   type: openai
+    #   base-url: https://api.moonshot.cn
+    #   api-key: ${KIMI_API_KEY:sk-请填入}
+    #   temperature: 0.7
+    #   max-tokens: 4096
+    #   default-model: moonshot-v1-8k
+    #   aliases:
+    #     kimi: moonshot-v1-8k
+    #     kimi-32k: moonshot-v1-32k
+    #     kimi-128k: moonshot-v1-128k
+
+    # ─── provider 4: Ollama (本地大模型,需要先 ollama pull qwen3.5:9b) ──
+    # Ollama 跑在本地 http://localhost:11434,不需要真 api key,这里填个占位即可。
+    # 模型名按你 `ollama list` 里实际显示的填(包括 tag),比如 qwen3.5:9b。
+    ollama:
+      type: ollama
+      base-url: http://localhost:11434
+      api-key: ollama                   # 占位,Ollama 不验证
+      temperature: 0.7
+      max-tokens: 4096
+      default-model: qwen3.5:9b
+      aliases:
+        qwen: qwen3.5:9b
+        qwen-9b: qwen3.5:9b
+        # 想换别的本地模型(下完 `ollama pull xxx` 之后)直接加一行,Java 不动:
+        # llama: llama3.1:8b
+        # deepseek-r1: deepseek-r1:8b    ← Ollama 也支持 deepseek-r1
+        # gemma: gemma2:9b

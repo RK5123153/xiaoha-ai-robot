@@ -1,0 +1,39 @@
+spring:
+  application:
+    name: xiaoha-ai-robot
+
+  # 引入业务配置 —— 模型数据单独放在 application-models.yml
+  config:
+    import:
+      - classpath:application-models.yml
+
+  # 关闭 Spring AI 各 capability 的自动装配（每个 key 默认值是 'openai' 或 'anthropic'，
+  # matchIfMissing=true。空串 ≠ 任何 provider 值 → AutoConfiguration 不激活）。
+  # 用 6 个 capability key 替代硬编码的 AutoConfiguration 类名。
+  ai:
+    model:
+      chat: ""
+      embedding: ""
+      image: ""
+      audio.speech: ""
+      audio.transcription: ""
+      moderation: ""
+
+server:
+  port: 8080
+  servlet:
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
+
+logging:
+  level:
+    org.springframework.ai.chat.client.advisor: debug
+
+app:
+  # 聊天记忆持久化路径:每个 chatId 一个文件,服务重启不丢
+  # 想换 Redis/MySQL:实现一个 ChatMemoryRepository 接口的 @Bean 替换这里的就行
+  chat-memory:
+    storage-path: ./data/chat-memory
+

@@ -1,0 +1,213 @@
+package com.quanxiaoha.xiaohaairobot.controller;
+
+import com.quanxiaoha.xiaohaairobot.config.ChatModelRegistry;
+import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
+import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties.ProviderConfig;
+import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
+import jakarta.annotation.Resource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.io.IOException;
+import java.util.Map;
+
+/**
+ * 多模型统一对话入口。
+ *
+ * 通过 ?model=xxx 路由到不同 provider 的不同模型：
+ * <ol>
+ *   <li>不传或空       → app.default-provider 的 default-model</li>
+ *   <li>是 provider 名     → 该 provider 的 default-model</li>
+ *   <li>是某 provider 的 alias  → 该 provider 的实际模型 ID</li>
+ *   <li>都不是       → 走 default-provider,xxx 原样作为 model ID 兜底(动态 build ChatModel)</li>
+ * </ol>
+ *
+ * 调用示例：
+ * <ul>
+ *   <li>http://localhost:8080/ai/generateStream?message=现在是什么模型        （默认 minimax:M3）</li>
+ *   <li>http://localhost:8080/ai/generateStream?message=...&model=m2.7      （切 MiniMax-M2.7）</li>
+ *   <li>http://localhost:8080/ai/generateStream?message=...&model=m3.1-flash (深度思考版)</li>
+ *   <li>http://localhost:8080/ai/generateStream?message=...&model=minimax    （用 minimax provider 的默认）</li>
+ * </ul>
+ *
+ * <p><b>事件分流约定</b>(前端零改动即可正常工作):
+ * <ul>
+ *   <li>正文   → {@code event: message},浏览器 {@code EventSource.onmessage} 自动收到,渲染进气泡</li>
+ *   <li>思考链 → {@code event: thinking},只有显式 {@code addEventListener('thinking', ...)} 才收得到;
+ *       不监听就自动忽略,不会污染气泡</li>
+ * </ul>
+ *
+ * 注意：
+ *   - 默认端口 8080;中文 message 在浏览器/Postman 直接粘贴即可,不用手 URL 编码
+ *   - produces 必须是 {@code MediaType.TEXT_EVENT_STREAM_VALUE}(不能带 {@code ;charset=UTF-8} 参数):
+ *     浏览器原生 EventSource 固定发 {@code Accept: text/event-stream}(不带参数),
+ *     Spring MVC 的 ProducesRequestCondition 用含参数的 equals 语义比较,带参数会匹配失败 → 406
+ *   - 加新 alias / 加新 model:y 加一行,Java 不动(ChatModelRegistry 启动期穷举构建)
+ *   - 加新协议(Qwen / 智谱 / Doubao / ...) 在 ChatModelRegistry.buildChatModel 加 case
+ */
+@RestController
+@RequestMapping("/ai")
+public class ChatController {
+
+    private static final Logger log = LoggerFactory.getLogger(ChatController.class);
+
+    /**
+     * 统一的 system prompt,控制输出格式与「不输出思考过程」。
+     * 与 ChatClientConfig 中的 defaultSystem 保持一致。
+     */
+    private static final String SYSTEM_PROMPT = """
+            你是一个专业、友好的 AI 助手。请严格遵守以下规则：
+
+            1. 只输出最终给用户的回答,绝不输出任何思考过程、规划、草稿、自我对话,
+               也不复述用户的问题。
+            2. 使用 Markdown 格式组织内容:
+               - 章节/小节标题使用 `## ` 开头
+               - 无序列表使用 `- `,有序列表使用 `1. `
+               - 需要强调的重点使用 `**加粗**`
+               - 代码块使用 ``` 包裹并标注语言
+            3. 使用与用户提问相同的语言作答。
+            4. 回答简洁自然,不要重复同一段内容。
+            5. 在合适的时候给出代码示例。
+            """;
+
+    @Resource
+    private ModelCatalogProperties catalog;
+
+    @Resource
+    private ChatModelRegistry registry;
+
+    /**
+     * 把 ?model= 输入解析成（命中哪个 provider、用什么 model ID）。
+     * 解析规则见类注释的 4 条规则。
+     */
+    private Resolved resolve(String input) {
+        if (input == null || input.isBlank()) {
+            return resolveDefault();
+        }
+
+        String probe = input.toLowerCase();
+
+        // (2) 命中 provider 名
+        ProviderConfig byName = catalog.getModels().get(probe);
+        if (byName != null) {
+            return new Resolved(probe, byName.getDefaultModel());
+        }
+
+        // (3) 命中任意 provider 的 alias
+        for (Map.Entry<String, ProviderConfig> e : catalog.getModels().entrySet()) {
+            Map<String, String> aliases = e.getValue().getAliases();
+            if (aliases == null) continue;
+            String actual = aliases.get(probe);
+            if (actual != null) {
+                return new Resolved(e.getKey(), actual);
+            }
+        }
+
+        // (4) 兜底:走 default-provider,原输入原样作为 model ID 透传
+        Resolved fb = resolveDefault();
+        return new Resolved(fb.provider, input);
+    }
+
+    private Resolved resolveDefault() {
+        String dp = catalog.getDefaultProvider();
+        if (dp == null) {
+            throw new IllegalStateException(
+                    "app.default-provider 未配置,且 ?model 也未传入,无法路由");
+        }
+        ProviderConfig cfg = catalog.getModels().get(dp);
+        if (cfg == null) {
+            throw new IllegalStateException(
+                    "app.default-provider='" + dp + "' 在 app.models 里找不到对应配置");
+        }
+        return new Resolved(dp, cfg.getDefaultModel());
+    }
+
+    private ChatModel chatModelOf(String providerName, String modelId) {
+        ChatModel cm = registry.getOrBuild(providerName, modelId);
+        if (cm == null) {
+            throw new IllegalStateException(
+                    "provider '" + providerName + "' 在 app.models 里找不到配置,无法路由到模型 '" + modelId + "'");
+        }
+        return cm;
+    }
+
+    /** 构造带 system 角色设定的 Prompt */
+    private Prompt buildPrompt(String message) {
+        return new Prompt(
+                new SystemMessage(SYSTEM_PROMPT),
+                new UserMessage(message));
+    }
+
+    /** 普通对话:一次性返回结果 */
+    @GetMapping("/generate")
+    public String generate(
+            @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
+            @RequestParam(value = "model", defaultValue = "") String model) {
+        Resolved r = resolve(model);
+        log.info("[sync] provider={} model={} message='{}'", r.provider, r.model, abbr(message));
+        ChatResponse response = chatModelOf(r.provider, r.model).call(buildPrompt(message));
+        // 正文取 getResults() 的最后一个(Anthropic 非流式下思考 Generation 排在前面)
+        return ChatContentSupport.extractAnswer(response);
+    }
+
+    /**
+     * 流式对话:SSE 输出,浏览器 EventSource / 前端 fetch+ReadableStream 都能消费。
+     *
+     * <p>Spring MVC 原生 SSE 用 {@link SseEmitter},在 webmvc starter 栈上 content-type 协商最稳
+     * (比 {@code Flux<String>} 在 servlet 栈上更可靠 —— Flux 在 servlet 栈上 Spring 内部走的是
+     * ReactiveTypeHandler,曾出现过 produces 与 Accept 协商失败的 406)。
+     */
+    @GetMapping(value = "/generateStream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter generateStream(
+            @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
+            @RequestParam(value = "model", defaultValue = "") String model) {
+        Resolved r = resolve(model);
+        log.info("[stream] provider={} model={} message='{}'", r.provider, r.model, abbr(message));
+
+        // 60 秒超时;流式 AI 长间无 chunk 时让客户端能感知
+        SseEmitter emitter = new SseEmitter(60_000L);
+
+        chatModelOf(r.provider, r.model).stream(buildPrompt(message))
+                .mapNotNull(ChatContentSupport::extractChunk)
+                .subscribe(
+                        chunk -> {
+                            try {
+                                // 正文 → event: message(EventSource.onmessage 自动收到)
+                                // 思考 → event: thinking(需前端显式监听,否则自动忽略)
+                                emitter.send(SseEmitter.event()
+                                        .name(chunk.thinking() ? "thinking" : "message")
+                                        // 前置一个空格:SSE 规范会剥掉 data 值开头的第一个空格,
+                                        // 不补的话,分片文本自带的行首空格会被吃掉(代码缩进全毁)
+                                        .data(" " + chunk.text()));
+                            } catch (IOException e) {
+                                // 客户端断开时这里会抛,完成 emitter 让资源释放
+                                emitter.completeWithError(e);
+                            }
+                        },
+                        emitter::completeWithError,
+                        emitter::complete
+                );
+
+        return emitter;
+    }
+
+    /** 解析结果:用到的 provider 和最终落到 API 的实际模型 ID */
+    private record Resolved(String provider, String model) {}
+
+    /** 日志里 message 太长容易刷屏,32 字符截断 */
+    private static String abbr(String s) {
+        if (s == null) return "";
+        return s.length() <= 32 ? s : s.substring(0, 32) + "...";
+    }
+}
