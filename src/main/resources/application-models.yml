@@ -26,9 +26,19 @@ app:
       # 本地直接走 dev 默认值;生产环境 export MINIMAX_API_KEY=真 key 即生效
       api-key: ${MINIMAX_API_KEY:sk-cp-EySd-3h6Bk1CIuWAaOXKNiMEz2_cWaXQXe5-Cg3nrZZtq7MgLLhRHWZsABHV58ROUGhG_QV-q4sJSddjKGpfxWJvCnE5mRZ9ZO51W3K-suKtL1xKb2biSBM}
       temperature: 0.8
-      max-tokens: 4096
+      # max_tokens 是「思考 + 正文」的**总**预算(硬上限),不是正文单独的预算。
+      # 历史故障:max-tokens 和 thinking-budget-tokens 都写 4096 → 思考链把额度吃光,
+      # 模型以 stop_reason=max_tokens 结束、**正文一个字都没输出**,前端渲染出一个空气泡。
+      # 实测 MiniMax-M3 思考一次要 5k~8k tokens,所以 max-tokens 必须留足余量(现在 32768)。
+      max-tokens: 32768
+      # 上游 HTTP 请求超时(秒)。Spring AI 的 Anthropic 客户端默认只有 60 秒,
+      # 开着思考链的 M3 回答长问题要 100s+,60 秒会直接掐断连接(InterruptedIOException: timeout)。
+      # 这个值要小于 app.sse-timeout-ms,让上游先超时,SSE 还有时间把错误事件发给前端。
+      timeout-seconds: 240
       # Anthropic extended thinking 开启(M3.1-Flash 这种支持深度思考的模型会用,M3/M2.7 不支持就忽略)
       # 设置成 0 或去掉这一行即可关闭
+      # 注意:minimax 把它当「软提示」,给 2048 也会思考 5k~8k tokens;
+      #      它必须显著小于 max-tokens,否则正文被挤掉(启动期会校验,配错直接起不来)。
       thinking-budget-tokens: 4096
       default-model: MiniMax-M3
       aliases:

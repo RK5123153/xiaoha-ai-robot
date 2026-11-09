@@ -59,6 +59,14 @@ public class ModelCatalogProperties {
         private Double temperature;
         /** 该 provider 默认最大输出 token,builder 时塞进 defaultOptions。 */
         private Integer maxTokens;
+        /**
+         * 该 provider 的上游 HTTP 请求超时(秒)。
+         *
+         * <p>Spring AI 的 Anthropic 客户端默认只有 <b>60 秒</b>请求超时,长回答(尤其是
+         * 开着思考链的 MiniMax-M3)会被掐断成 {@code InterruptedIOException: timeout},
+         * 正文一个字都拿不到 —— 表现同样是「前端报错」。这里默认放大到 240 秒。
+         */
+        private Integer timeoutSeconds;
         /** 该 provider 内部的默认模型 ID(?model=provider 名 时使用)。 */
         private String defaultModel;
         /** 用户别名 → 真实模型 ID 的映射,key 不区分大小写。 */
@@ -81,6 +89,9 @@ public class ModelCatalogProperties {
         public void setTemperature(Double temperature) { this.temperature = temperature; }
         public Integer getMaxTokens() { return maxTokens; }
         public void setMaxTokens(Integer maxTokens) { this.maxTokens = maxTokens; }
+
+        public Integer getTimeoutSeconds() { return timeoutSeconds; }
+        public void setTimeoutSeconds(Integer timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }
         public String getDefaultModel() { return defaultModel; }
         public void setDefaultModel(String defaultModel) { this.defaultModel = defaultModel; }
         public Map<String, String> getAliases() { return aliases; }

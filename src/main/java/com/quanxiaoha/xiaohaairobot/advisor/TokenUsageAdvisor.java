@@ -10,6 +10,7 @@ import org.springframework.ai.chat.client.advisor.api.StreamAdvisor;
 import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.Usage;
+import org.springframework.ai.chat.model.Generation;
 import reactor.core.publisher.Flux;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -32,6 +33,7 @@ public class TokenUsageAdvisor implements CallAdvisor, StreamAdvisor {
     public ChatClientResponse adviseCall(ChatClientRequest request, CallAdvisorChain chain) {
         ChatClientResponse response = chain.nextCall(request);
         logUsage("call", response);
+        warnIfTruncated("call", response);
         return response;
     }
 
@@ -42,22 +44,31 @@ public class TokenUsageAdvisor implements CallAdvisor, StreamAdvisor {
         // 做法:doOnNext 只更新缓存(AtomicReference),不在中间 chunk 打日志;
         //      doOnComplete 时读最后一次的值,打一条最终日志。
         AtomicReference<Usage> lastUsage = new AtomicReference<>();
+        // 结束原因同理:只有最后一个 chunk 才有 max_tokens / end_turn
+        AtomicReference<String> finishReason = new AtomicReference<>();
         return chain.nextStream(request)
                 .doOnNext(cr -> {
                     // 仅缓存,不打印
                     Usage u = extractUsage(cr);
                     if (u != null) lastUsage.set(u);
+                    String fr = extractFinishReason(cr);
+                    if (fr != null) finishReason.set(fr);
                 })
                 .doOnComplete(() -> {
                     Usage u = lastUsage.get();
                     if (u == null) {
                         log.info("[TokenUsage] stream 完成(无 token 元数据,可能是 provider 没回传 usage)");
-                        return;
+                    } else {
+                        log.info("[TokenUsage] [stream] prompt={} completion={} total={}",
+                                u.getPromptTokens(),
+                                u.getCompletionTokens(),
+                                u.getTotalTokens());
                     }
-                    log.info("[TokenUsage] [stream] prompt={} completion={} total={}",
-                            u.getPromptTokens(),
-                            u.getCompletionTokens(),
-                            u.getTotalTokens());
+                    if ("max_tokens".equalsIgnoreCase(finishReason.get())) {
+                        log.warn("[TokenUsage] 模型输出被 max_tokens 截断 —— "
+                                + "思考链可能吃光了输出预算,正文很可能是空的。"
+                                + "调大 app.models.<provider>.max-tokens 或调小 thinking-budget-tokens。");
+                    }
                     log.info("[TokenUsage] stream 完成");
                 });
     }
@@ -87,6 +98,20 @@ public class TokenUsageAdvisor implements CallAdvisor, StreamAdvisor {
     }
 
     /**
+     * 输出被 max_tokens 截断时打 WARN。
+     *
+     * <p>这是「答不出来」最常见的原因:思考链把 max_tokens(思考+正文的总预算)吃光,
+     * 模型以 stop_reason=max_tokens 结束,响应里只有思考内容、没有正文。
+     */
+    private void warnIfTruncated(String callType, ChatClientResponse response) {
+        String reason = extractFinishReason(response);
+        if ("max_tokens".equalsIgnoreCase(reason)) {
+            log.warn("[TokenUsage] [{}] 模型输出被 max_tokens 截断,正文很可能是空的。"
+                    + "调大 app.models.<provider>.max-tokens 或调小 thinking-budget-tokens。", callType);
+        }
+    }
+
+    /**
      * 从 ChatClientResponse 安全取出 Usage。
      * 链路: ChatClientResponse.chatResponse() → ChatResponse.getMetadata() → ChatResponseMetadata.getUsage()
      * 任何一环为 null 都返回 null,不抛。中间 chunk 也会调到这里,只是返回的 Usage 字段是 0。
@@ -97,5 +122,14 @@ public class TokenUsageAdvisor implements CallAdvisor, StreamAdvisor {
         ChatResponseMetadata meta = cr.chatResponse().getMetadata();
         if (meta == null) return null;
         return meta.getUsage();
+    }
+
+    /** 取模型的结束原因(stop_reason):end_turn / max_tokens …… 拿不到返回 null */
+    private static String extractFinishReason(ChatClientResponse cr) {
+        if (cr == null || cr.chatResponse() == null) return null;
+        Generation gen = cr.chatResponse().getResult();
+        if (gen == null || gen.getMetadata() == null) return null;
+        String reason = gen.getMetadata().getFinishReason();
+        return (reason == null || reason.isBlank()) ? null : reason;
     }
 }

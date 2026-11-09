@@ -2,21 +2,27 @@ package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import jakarta.annotation.Resource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * ChatClient 入口 —— Spring AI 的高层门面写法。
@@ -34,6 +40,8 @@ import java.util.List;
  *   <li>正文   → {@code event: message},浏览器 {@code EventSource.onmessage} 自动收到,渲染进气泡</li>
  *   <li>思考链 → {@code event: thinking},只有显式 {@code addEventListener('thinking', ...)} 才收得到;
  *       不监听就自动忽略,不会污染气泡</li>
+ *   <li>错误   → {@code event: error},模型没吐出正文时(如思考链把 max_tokens 吃光)补发,
+ *       data 是中文原因说明;前端 {@code addEventListener('error', ...)} 可选监听</li>
  * </ul>
  *
  * <p><b>记忆策略(为什么不用 MessageChatMemoryAdvisor)</b>:
@@ -66,12 +74,23 @@ import java.util.List;
 @RequestMapping("/v2/ai")
 public class ChatClientController {
 
+    private static final Logger log = LoggerFactory.getLogger(ChatClientController.class);
+
     @Resource
     private ChatClient chatClient;
 
     /** 聊天记忆 —— 由本类显式管理(只回写正文),不再依赖 MessageChatMemoryAdvisor */
     @Resource
     private ChatMemory chatMemory;
+
+    /**
+     * SSE 整条流的超时(毫秒),来自 {@code app.sse-timeout-ms}。
+     *
+     * <p>注意这是**总时限**不是空闲时限:模型先思考再吐字,中间可能一两分钟不出 chunk,
+     * 超时值太小会把流掐断,前端看到的是「连接错误」而不是内容。
+     */
+    @Value("${app.sse-timeout-ms:300000}")
+    private long sseTimeoutMs;
 
     /**
      * 普通对话:一次性返回结果
@@ -94,6 +113,15 @@ public class ChatClientController {
         // 正文取 getResults() 的最后一个(Anthropic 非流式下正文 Generation 排在最后)
         String answer = ChatContentSupport.extractAnswer(cr);
 
+        // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens)。
+        // 这种情况下返回空串前端只能看到空气泡,不如直接报错说清楚。
+        if (answer.isBlank()) {
+            String reason = ChatContentSupport.extractFinishReason(cr);
+            log.warn("[sync] 没有正文输出,chatId={} finishReason={}", chatId, reason);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    ChatContentSupport.emptyAnswerTip(reason));
+        }
+
         // 只回写正文,不把思考链写进记忆
         saveToMemory(chatId, message, answer);
         return answer;
@@ -111,20 +139,28 @@ public class ChatClientController {
     public SseEmitter generateStream(
             @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
             @RequestParam(value = "chatId", defaultValue = "default") String chatId) {
-        // 60 秒超时;AI 长时间无 chunk 触发客户端感知。也可传 -1L 表示永不超时。
-        SseEmitter emitter = new SseEmitter(60_000L);
+        // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
+        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
 
         List<Message> history = loadHistory(chatId);
 
         // 只累积「正文」,思考链不落记忆。
         // Reactor 的 onNext / onComplete 是同订阅下的顺序回调,不存在并发写。
         StringBuilder body = new StringBuilder();
+        // 记下模型的结束原因(max_tokens 截断时能定位问题)
+        AtomicReference<String> finishReason = new AtomicReference<>();
 
         chatClient.prompt()
                 .messages(history) // 历史对话(记忆里存的只有干净的正文)
                 .user(message)     // 本轮用户消息
                 .stream()
                 .chatResponse() // 从 .content() 改为 .chatResponse(),才能拿到 metadata 做 thinking 分流
+                .doOnNext(cr -> {
+                    String fr = ChatContentSupport.extractFinishReason(cr);
+                    if (fr != null) {
+                        finishReason.set(fr);
+                    }
+                })
                 .mapNotNull(ChatContentSupport::extractChunk)
                 .subscribe(
                         chunk -> {
@@ -146,7 +182,22 @@ public class ChatClientController {
                         emitter::completeWithError,
                         // 流正常结束 → 只把正文写回记忆
                         () -> {
-                            saveToMemory(chatId, message, body.toString());
+                            String answer = body.toString();
+                            // 一条正文分片都没有 = 思考链吃光了 max_tokens(stop_reason=max_tokens)。
+                            // 补发一个 error 事件说明原因,前端可以据此提示用户,而不是显示空气泡。
+                            if (answer.isBlank()) {
+                                String reason = finishReason.get();
+                                String tip = ChatContentSupport.emptyAnswerTip(reason);
+                                log.warn("[stream] 没有正文输出,chatId={} finishReason={} → {}", chatId, reason, tip);
+                                try {
+                                    emitter.send(SseEmitter.event().name("error").data(" " + tip));
+                                } catch (IOException e) {
+                                    // 客户端已经断开,忽略
+                                }
+                                emitter.complete();
+                                return;
+                            }
+                            saveToMemory(chatId, message, answer);
                             emitter.complete();
                         }
                 );

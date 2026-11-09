@@ -109,4 +109,42 @@ public final class ChatContentSupport {
         }
         return sb.toString();
     }
+
+    /**
+     * 取模型的结束原因(stop_reason),例如 {@code end_turn} / {@code max_tokens}。
+     *
+     * <p>Anthropic 协议下这个值挂在最后一个分片 / 最后一个 Generation 上;
+     * 拿不到时返回 null(别把它当成 "max_tokens",两者含义完全不同)。
+     */
+    public static String extractFinishReason(ChatResponse cr) {
+        if (cr == null) {
+            return null;
+        }
+        Generation gen = cr.getResult();
+        if (gen == null || gen.getMetadata() == null) {
+            return null;
+        }
+        String reason = gen.getMetadata().getFinishReason();
+        return (reason == null || reason.isBlank()) ? null : reason;
+    }
+
+    /**
+     * 「模型没吐出正文」时给前端的诊断说明。
+     *
+     * <p>典型场景:思考链把 max_tokens 吃光 → stop_reason=max_tokens → 响应里只有 thinking 块,
+     * 正文为空。前端如果只监听 {@code event: message},表现就是「空气泡」,完全看不出发生了什么,
+     * 所以这里要把原因显式告诉前端。
+     *
+     * @param finishReason 结束原因,可为 null
+     */
+    public static String emptyAnswerTip(String finishReason) {
+        if ("max_tokens".equalsIgnoreCase(finishReason)) {
+            return "⚠️ 模型输出被 max_tokens 截断(思考链吃光了输出预算),本次没有返回正文。"
+                    + "请调大 app.models.<provider>.max-tokens,或调小 thinking-budget-tokens。";
+        }
+        if (finishReason == null || finishReason.isBlank()) {
+            return "⚠️ 模型没有返回任何内容,请重试或换一个模型。";
+        }
+        return "⚠️ 模型没有返回正文(finishReason=" + finishReason + "),请重试或换一个模型。";
+    }
 }

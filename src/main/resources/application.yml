@@ -19,6 +19,15 @@ spring:
       audio.transcription: ""
       moderation: ""
 
+  # Spring Boot 4 里错误页属性挪到了 spring.web.error.*(旧名 server.error.* 已失效)。
+  # 让 500 响应体带上异常信息:模型输出被 max_tokens 截断时,
+  # 前端能直接看到「为什么没答上来」,而不是一个光秃秃的 Internal Server Error。
+  # 生产环境注意:这会把异常细节暴露给客户端。
+  web:
+    error:
+      include-message: always
+      include-exception: true
+
 server:
   port: 8080
   servlet:
@@ -36,4 +45,10 @@ app:
   # 想换 Redis/MySQL:实现一个 ChatMemoryRepository 接口的 @Bean 替换这里的就行
   chat-memory:
     storage-path: ./data/chat-memory
+
+  # SSE 流式输出的超时(毫秒)。
+  # 这是**整条流**的总时限(不是空闲时限):模型思考 + 生成可能一两分钟没有 chunk,
+  # 原来的 60s 会把流掐断 → 前端看到连接错误/内容截断。
+  # MiniMax-M3 一次长回答实测 100s+,这里给 5 分钟。想彻底不超时可以填 -1。
+  sse-timeout-ms: 300000
 

@@ -12,15 +12,19 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 多模型统一对话入口。
@@ -46,6 +50,8 @@ import java.util.Map;
  *   <li>正文   → {@code event: message},浏览器 {@code EventSource.onmessage} 自动收到,渲染进气泡</li>
  *   <li>思考链 → {@code event: thinking},只有显式 {@code addEventListener('thinking', ...)} 才收得到;
  *       不监听就自动忽略,不会污染气泡</li>
+ *   <li>错误   → {@code event: error},模型没吐出正文时(如思考链把 max_tokens 吃光)补发,
+ *       data 是中文原因说明;前端 {@code addEventListener('error', ...)} 可选监听</li>
  * </ul>
  *
  * 注意：
@@ -86,6 +92,15 @@ public class ChatController {
 
     @Resource
     private ChatModelRegistry registry;
+
+    /**
+     * SSE 整条流的超时(毫秒),来自 {@code app.sse-timeout-ms}。
+     *
+     * <p>注意这是**总时限**不是空闲时限:模型先思考再吐字,中间可能一两分钟不出 chunk,
+     * 超时值太小会把流掐断,前端看到的是「连接错误」而不是内容。
+     */
+    @Value("${app.sse-timeout-ms:300000}")
+    private long sseTimeoutMs;
 
     /**
      * 把 ?model= 输入解析成（命中哪个 provider、用什么 model ID）。
@@ -158,7 +173,17 @@ public class ChatController {
         log.info("[sync] provider={} model={} message='{}'", r.provider, r.model, abbr(message));
         ChatResponse response = chatModelOf(r.provider, r.model).call(buildPrompt(message));
         // 正文取 getResults() 的最后一个(Anthropic 非流式下思考 Generation 排在前面)
-        return ChatContentSupport.extractAnswer(response);
+        String answer = ChatContentSupport.extractAnswer(response);
+
+        // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens)。
+        // 这种情况下返回空串前端只能看到空气泡,不如直接报错说清楚。
+        if (answer.isBlank()) {
+            String reason = ChatContentSupport.extractFinishReason(response);
+            log.warn("[sync] 没有正文输出,finishReason={}", reason);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    ChatContentSupport.emptyAnswerTip(reason));
+        }
+        return answer;
     }
 
     /**
@@ -175,14 +200,28 @@ public class ChatController {
         Resolved r = resolve(model);
         log.info("[stream] provider={} model={} message='{}'", r.provider, r.model, abbr(message));
 
-        // 60 秒超时;流式 AI 长间无 chunk 时让客户端能感知
-        SseEmitter emitter = new SseEmitter(60_000L);
+        // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
+        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
+
+        // 记下模型的结束原因(max_tokens 截断时能定位问题)
+        AtomicReference<String> finishReason = new AtomicReference<>();
+        // 只累积正文,用来判断「模型是不是压根没吐正文」
+        StringBuilder body = new StringBuilder();
 
         chatModelOf(r.provider, r.model).stream(buildPrompt(message))
+                .doOnNext(cr -> {
+                    String fr = ChatContentSupport.extractFinishReason(cr);
+                    if (fr != null) {
+                        finishReason.set(fr);
+                    }
+                })
                 .mapNotNull(ChatContentSupport::extractChunk)
                 .subscribe(
                         chunk -> {
                             try {
+                                if (!chunk.thinking()) {
+                                    body.append(chunk.text());
+                                }
                                 // 正文 → event: message(EventSource.onmessage 自动收到)
                                 // 思考 → event: thinking(需前端显式监听,否则自动忽略)
                                 emitter.send(SseEmitter.event()
@@ -196,7 +235,21 @@ public class ChatController {
                             }
                         },
                         emitter::completeWithError,
-                        emitter::complete
+                        () -> {
+                            // 一条正文分片都没有 = 思考链吃光了 max_tokens(stop_reason=max_tokens)。
+                            // 补发一个 error 事件说明原因,前端可以据此提示用户,而不是显示空气泡。
+                            if (body.length() == 0) {
+                                String reason = finishReason.get();
+                                String tip = ChatContentSupport.emptyAnswerTip(reason);
+                                log.warn("[stream] 没有正文输出,finishReason={} → {}", reason, tip);
+                                try {
+                                    emitter.send(SseEmitter.event().name("error").data(" " + tip));
+                                } catch (IOException e) {
+                                    // 客户端已经断开,忽略
+                                }
+                            }
+                            emitter.complete();
+                        }
                 );
 
         return emitter;

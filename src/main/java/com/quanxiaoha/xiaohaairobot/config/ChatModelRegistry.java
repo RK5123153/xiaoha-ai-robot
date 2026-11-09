@@ -14,6 +14,7 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.stereotype.Component;
 
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -41,6 +42,13 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ChatModelRegistry {
 
     private static final Logger log = LoggerFactory.getLogger(ChatModelRegistry.class);
+
+    /**
+     * 上游 HTTP 请求超时的兜底值(秒)。
+     *
+     * <p>Spring AI 的 Anthropic 客户端默认 60 秒就掐断,长回答(尤其开着思考链)必挂。
+     */
+    private static final int DEFAULT_TIMEOUT_SECONDS = 240;
 
     /** 整个配置树,要保留给"未在 yml 预注册但需要 passthrough"的动态构建用 */
     private final ModelCatalogProperties props;
@@ -74,7 +82,7 @@ public class ChatModelRegistry {
     /** 把 (provider, model) -> ChatModel 装进 map(去重) */
     private void register(String providerName, String modelId, ProviderConfig cfg) {
         String key = keyOf(providerName, modelId);
-        chatModels.computeIfAbsent(key, k -> buildChatModel(cfg, modelId));
+        chatModels.computeIfAbsent(key, k -> buildChatModel(providerName, cfg, modelId));
     }
 
     /** 按 (provider, model) 二元组取 ChatModel;未预注册返回 null(配合 getOrBuild 兜底用) */
@@ -95,7 +103,7 @@ public class ChatModelRegistry {
 
         log.info("[model-registry] 动态构建 passthrough ChatModel: provider='{}' model='{}'",
                 providerName, modelId);
-        cm = buildChatModel(cfg, modelId);
+        cm = buildChatModel(providerName, cfg, modelId);
         chatModels.put(keyOf(providerName, modelId), cm);
         return cm;
     }
@@ -104,10 +112,21 @@ public class ChatModelRegistry {
         return provider + ":" + model;
     }
 
+    /**
+     * 上游 HTTP 请求超时(秒)。
+     *
+     * <p>yml 没配就退回 {@link #DEFAULT_TIMEOUT_SECONDS}(240 秒)——
+     * 不能用 Spring AI 的 60 秒默认值,长回答会被掐断。
+     */
+    private static int resolveTimeoutSeconds(ProviderConfig cfg) {
+        Integer configured = cfg.getTimeoutSeconds();
+        return (configured != null && configured > 0) ? configured : DEFAULT_TIMEOUT_SECONDS;
+    }
+
     /** 把 ProviderConfig + 具体 modelId 翻译成真正的 ChatModel。加新协议就在这里加 case。 */
-    private ChatModel buildChatModel(ProviderConfig cfg, String modelId) {
+    private ChatModel buildChatModel(String providerName, ProviderConfig cfg, String modelId) {
         return switch (cfg.getType()) {
-            case "anthropic" -> buildAnthropic(cfg, modelId);
+            case "anthropic" -> buildAnthropic(providerName, cfg, modelId);
             case "openai"    -> buildOpenAi(cfg, modelId);
             case "ollama"    -> buildOllama(cfg, modelId);
             default -> throw new IllegalStateException(
@@ -116,17 +135,33 @@ public class ChatModelRegistry {
         };
     }
 
-    private static AnthropicChatModel buildAnthropic(ProviderConfig cfg, String modelId) {
+    private static AnthropicChatModel buildAnthropic(String providerName, ProviderConfig cfg, String modelId) {
         AnthropicChatOptions.Builder builder = AnthropicChatOptions.builder()
                 .apiKey(cfg.getApiKey())
                 .baseUrl(cfg.getBaseUrl())
                 .model(modelId)
                 .temperature(cfg.getTemperature())
-                .maxTokens(cfg.getMaxTokens());
+                .maxTokens(cfg.getMaxTokens())
+                // Spring AI 的 Anthropic 客户端默认请求超时只有 60 秒。
+                // M3 开着思考链回答一个长问题要 100s+,60 秒会把连接掐断,
+                // 报 InterruptedIOException: timeout,正文同样一个字都拿不到。
+                .timeout(Duration.ofSeconds(resolveTimeoutSeconds(cfg)));
 
         // Anthropic extended thinking:>= 1024 tokens 才会真正激活,小于会被 SDK 拒绝
         Long thinkingBudget = cfg.getThinkingBudgetTokens();
         if (thinkingBudget != null && thinkingBudget > 0) {
+            // 思考预算是 max_tokens 的一部分,两者必须留出正文的空间。
+            // 历史故障:两个都写 4096 → 思考链吃光额度,模型以 stop_reason=max_tokens 结束、
+            // 响应里只有 thinking 块没有 text 块,前端渲染出一个空气泡。
+            // 这里启动期直接失败,别等到线上才出现「答非所问的空回复」。
+            Integer maxTokens = cfg.getMaxTokens();
+            if (maxTokens != null && thinkingBudget >= maxTokens) {
+                throw new IllegalStateException(String.format(
+                        "provider '%s' 配置有误:thinking-budget-tokens(%d) 必须小于 max-tokens(%d)。"
+                                + "max_tokens 是「思考 + 正文」的总预算,两者相等会把额度全让给思考链,"
+                                + "模型将以 stop_reason=max_tokens 结束且不返回任何正文。",
+                        providerName, thinkingBudget, maxTokens));
+            }
             builder.thinkingEnabled(thinkingBudget);
         }
 
