@@ -2,6 +2,7 @@ HELP.md
 target/
 docs/
 deploy/
+data/
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
