@@ -52,18 +52,44 @@ app:
 
   # TTS 语音合成(可选功能:前端默认用浏览器内置 TTS,这里只是"更好听"的升级)
   # enabled=false 时 /v2/ai/speech 返回 501,前端会继续用浏览器 TTS
+  #
+  # 2026-11-10 起前端改成「后端优先,失败自动退回浏览器」:
+  #   前端 src/utils/tts.js 先打这个接口,拿到 501/报错/非音频就静默退回 speechSynthesis。
+  # 所以这里开关关掉也不会坏,只是音质回到 Windows 系统的 SAPI5 声音(微软 Huihui,机械感重)。
+  # ⚠️ 打开后每次点「朗读」都会调一次 MiniMax(按量计费),改回 false 就立刻停。
   tts:
-    enabled: false
+    enabled: true
     base-url: https://api.minimaxi.com
     api-key: ${MINIMAX_API_KEY:sk-cp-EySd-3h6Bk1CIuWAaOXKNiMEz2_cWaXQXe5-Cg3nrZZtq7MgLLhRHWZsABHV58ROUGhG_QV-q4sJSddjKGpfxWJvCnE5mRZ9ZO51W3K-suKtL1xKb2biSBM}
     model: speech-02-hd
-    # 可选音色:female-shaonv / male-qn-qingse / presentor_female / presenter_male 等
+    # 音色 id(MiniMax 的 voice_id,不是音色名字):
+    #   female-shaonv(少女音) / male-qn-qingse(青年男声) / presentor_female / presenter_male
+    #   更多见 https://platform.minimaxi.com/document/T2A%20V2
     voice: female-shaonv
     speed: 1.0
+    # 单次合成最多多少字(超了截断)
+    max-chars: 5000
 
   # SSE 流式输出的超时(毫秒)。
   # 这是**整条流**的总时限(不是空闲时限):模型思考 + 生成可能一两分钟没有 chunk,
   # 原来的 60s 会把流掐断 → 前端看到连接错误/内容截断。
   # MiniMax-M3 一次长回答实测 100s+,这里给 5 分钟。想彻底不超时可以填 -1。
   sse-timeout-ms: 300000
+
+# ── OpenAPI 接口文档(Springdoc + Scalar UI)────────────────────────────
+#   UI   http://localhost:8080/scalar          人看的(左侧分组 + 右侧 Try it 直接发请求)
+#   spec http://localhost:8080/v3/api-docs      OpenAPI 3.1 JSON(Apifox/Postman/SDK 生成吃这个)
+# ⚠️ 上线前记得关:springdoc.api-docs.enabled=false + scalar.enabled=false
+#    (Spring Boot 启动日志里也会 WARN 提醒这件事)
+springdoc:
+  api-docs:
+    enabled: true
+    path: /v3/api-docs
+  # 别把 actuator 的端点混进接口文档
+  show-actuator: false
+
+scalar:
+  enabled: true
+  page-title: 小哈 AI 机器人 API
+  dark-mode: true
 

@@ -19,6 +19,14 @@
         <java.version>21</java.version>
         <!-- Spring AI 版本 -->
         <spring-ai.version>2.0.0</spring-ai.version>
+        <!--
+            OpenAPI 文档(springdoc)版本:
+            2.x 只支持 Spring Boot 3,3.x 才支持 Spring Boot 4(本项目是 Boot 4.1.x,别降级)。
+            换 UI 只改 artifactId:
+              springdoc-openapi-starter-webmvc-scalar → /scalar          (Scalar,推荐)
+              springdoc-openapi-starter-webmvc-ui    → /swagger-ui.html  (经典 Swagger UI)
+        -->
+        <springdoc-openapi.version>3.2.0</springdoc-openapi.version>
     </properties>
 
     <dependencyManagement>
@@ -71,6 +79,18 @@
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
             <version>${lombok.version}</version>
+        </dependency>
+
+        <!--
+            接口文档:自动生成 OpenAPI 3 spec + Scalar UI。
+              UI    http://localhost:8080/scalar
+              spec  http://localhost:8080/v3/api-docs   (机器可读,Apifox/Postman/前端代码生成都吃这个)
+            只在 webmvc(servlet)栈上生效 —— 本项目是 spring-boot-starter-webmvc,别用 webflux 那个。
+        -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-scalar</artifactId>
+            <version>${springdoc-openapi.version}</version>
         </dependency>
     </dependencies>
 

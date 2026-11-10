@@ -4,6 +4,7 @@ import com.quanxiaoha.xiaohaairobot.config.FeedbackRepository;
 import com.quanxiaoha.xiaohaairobot.config.FileChatMemoryRepository;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.StreamPayload;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -87,6 +88,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @RestController
 @RequestMapping("/v2/ai")
+@Tag(name = "对话 · ChatClient + 会话记忆", description = "/v2/ai/** —— 带记忆的对话、回滚、历史查询、点赞点踩")
 public class ChatClientController {
 
     private static final Logger log = LoggerFactory.getLogger(ChatClientController.class);

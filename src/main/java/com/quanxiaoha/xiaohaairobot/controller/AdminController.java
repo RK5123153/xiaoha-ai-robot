@@ -1,6 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.config.FileChatMemoryRepository;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,6 +19,7 @@ import java.util.Map;
  */
 @RestController
 @RequestMapping("/admin")
+@Tag(name = "管理 · 内部运维", description = "/admin/** —— dev/ops 专用,生产环境务必加鉴权")
 public class AdminController {
 
     @Resource

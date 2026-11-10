@@ -66,6 +66,13 @@ public class FeedbackRepository {
         entry.put("createdAt", Instant.now().toString());
         synchronized (lock) {
             try {
+                // ⚠️ 写之前确保目录还在:构造函数里的 createDirectories 只在启动时跑一次,
+                //    运行期目录被清理脚本删掉的话,后面每次写都会 NoSuchFileException,
+                //    而且目录不会自己长回来 —— 只能重启服务,反馈功能就哑了。
+                Path parent = file.getParent();
+                if (parent != null) {
+                    Files.createDirectories(parent);
+                }
                 String line = mapper.writeValueAsString(entry);
                 // 用 "\n" 而不是 System.lineSeparator():JSONL 是行分隔格式,
                 // 固定用 LF 才能在任何平台上被同一套工具读(Windows 上也是)
