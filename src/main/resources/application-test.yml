@@ -1,0 +1,38 @@
+# ══════════════════════════════════════════════════════════════════════
+# 测试 / 联调环境
+# ══════════════════════════════════════════════════════════════════════
+# 特点:不烧 token(不真的调模型)、数据落到 target/ 不污染真实数据、日志安静。
+# 启动:SPRING_PROFILES_ACTIVE=test java -jar app.jar
+#
+# 注意:这里的 api-key 是占位串,调真实模型会 401。
+# 需要真跑一次模型时:export MINIMAX_API_KEY=xxx 再启动,环境变量会覆盖占位串。
+
+logging:
+  level:
+    root: WARN
+    com.quanxiaoha.xiaohaairobot: INFO
+
+app:
+  # 测试环境不调 TTS(按量计费,而且没必要)
+  tts:
+    enabled: false
+    api-key: test-dummy-key
+
+  models:
+    minimax:
+      # 占位 key:避免没配环境变量时启动就失败(测试环境不真的发请求)
+      api-key: ${MINIMAX_API_KEY:test-dummy-key}
+
+  # 数据落到 target/ 下,mvn clean 一起清掉,不污染 ./data
+  chat-memory:
+    storage-path: ./target/test-data/chat-memory
+  feedback:
+    storage-path: ./target/test-data/feedback/feedback.jsonl
+
+# 文档在测试环境也关掉:省内存、免得测试环境的端口被外部扫到
+springdoc:
+  api-docs:
+    enabled: false
+
+scalar:
+  enabled: false

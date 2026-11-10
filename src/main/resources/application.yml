@@ -1,13 +1,48 @@
+# ══════════════════════════════════════════════════════════════════════
+# 公共配置 —— 所有环境共享的部分
+# ══════════════════════════════════════════════════════════════════════
+# 环境差异(端口 / 日志级别 / 文档开关 / TTS 开关 / CORS 白名单 / 密钥来源)
+# 一律放 application-{profile}.yml,本文件只放「所有环境都一样」的内容。
+#
+# 环境文件一览:
+#   application-dev.yml    开发(默认,不指定 profile 就是它)
+#   application-prod.yml   生产
+#   application-test.yml   测试/联调(不烧 token、不落真实数据)
+#   application-local.yml  本机个人覆盖(已 gitignore,配合 SPRING_PROFILES_ACTIVE=dev,local 使用)
+#
+# 激活方式:
+#   开发(默认)  mvn spring-boot:run
+#   生产        java -jar app.jar --spring.profiles.active=prod
+#              或  SPRING_PROFILES_ACTIVE=prod java -jar app.jar
+#   测试        SPRING_PROFILES_ACTIVE=test java -jar app.jar
+#   本机覆盖    SPRING_PROFILES_ACTIVE=dev,local java -jar app.jar
+#              ⚠️ local 必须放最后(多个 profile 时靠后的优先级更高,详见 spring.profiles 处的说明)
+#
+# ⚠️ 这里用 spring.profiles.default 而不是 spring.profiles.active:
+#    active 一旦写进 jar,生产环境忘记覆盖就会以 dev 启动(接口文档全开、
+#    密钥用 dev 的、日志 debug)—— 这是最常见的「上线翻车」姿势。
+#    default 只在「一个 profile 都没指定」时兜底,生产显式传 prod 一定会覆盖它。
+
 spring:
   application:
     name: xiaoha-ai-robot
 
+  profiles:
+    # 没显式指定 profile 时用 dev;生产务必显式传 --spring.profiles.active=prod
+    default: dev
+    # ⚠️ 不要用 spring.profiles.group.local: dev 来「自动带上 dev」——
+    #    group 会把 dev 排在 local 后面,而 Spring Boot 里**靠后的 profile 优先级更高**,
+    #    结果 local 的覆盖被 dev 反超,本机覆盖等于没生效(实测过)。
+    #    正确写法是把 local 放在最后:SPRING_PROFILES_ACTIVE=dev,local
+
   # 引入业务配置 —— 模型数据单独放在 application-models.yml
+  # 优先级实测结论:application-{profile}.yml 的值会覆盖这里引入的文件,
+  # 所以各环境文件里可以安全地覆盖 app.models.*.api-key。
   config:
     import:
       - classpath:application-models.yml
 
-  # 关闭 Spring AI 各 capability 的自动装配（每个 key 默认值是 'openai' 或 'anthropic'，
+  # 关闭 Spring AI 各 capability 的自动装配（每个 key 默认值是 'openai' 或 'anthropic',
   # matchIfMissing=true。空串 ≠ 任何 provider 值 → AutoConfiguration 不激活）。
   # 用 6 个 capability key 替代硬编码的 AutoConfiguration 类名。
   ai:
@@ -22,14 +57,13 @@ spring:
   # Spring Boot 4 里错误页属性挪到了 spring.web.error.*(旧名 server.error.* 已失效)。
   # 让 500 响应体带上异常信息:模型输出被 max_tokens 截断时,
   # 前端能直接看到「为什么没答上来」,而不是一个光秃秃的 Internal Server Error。
-  # 生产环境注意:这会把异常细节暴露给客户端。
+  # ⚠️ 这会把异常细节暴露给客户端 —— 生产环境在 application-prod.yml 里关成 never。
   web:
     error:
       include-message: always
       include-exception: true
 
 server:
-  port: 8080
   servlet:
     encoding:
       charset: UTF-8
@@ -38,7 +72,8 @@ server:
 
 logging:
   level:
-    org.springframework.ai.chat.client.advisor: debug
+    # 各环境的日志级别在 application-{profile}.yml 里覆盖
+    root: INFO
 
 app:
   # 聊天记忆持久化路径:每个 chatId 一个文件,服务重启不丢
@@ -57,10 +92,9 @@ app:
   #   前端 src/utils/tts.js 先打这个接口,拿到 501/报错/非音频就静默退回 speechSynthesis。
   # 所以这里开关关掉也不会坏,只是音质回到 Windows 系统的 SAPI5 声音(微软 Huihui,机械感重)。
   # ⚠️ 打开后每次点「朗读」都会调一次 MiniMax(按量计费),改回 false 就立刻停。
+  # enabled 和 api-key 是环境相关的,在各环境文件里配;下面是所有环境都一样的部分。
   tts:
-    enabled: true
     base-url: https://api.minimaxi.com
-    api-key: ${MINIMAX_API_KEY:sk-cp-EySd-3h6Bk1CIuWAaOXKNiMEz2_cWaXQXe5-Cg3nrZZtq7MgLLhRHWZsABHV58ROUGhG_QV-q4sJSddjKGpfxWJvCnE5mRZ9ZO51W3K-suKtL1xKb2biSBM}
     model: speech-02-hd
     # 音色 id(MiniMax 的 voice_id,不是音色名字):
     #   female-shaonv(少女音) / male-qn-qingse(青年男声) / presentor_female / presenter_male
@@ -76,20 +110,25 @@ app:
   # MiniMax-M3 一次长回答实测 100s+,这里给 5 分钟。想彻底不超时可以填 -1。
   sse-timeout-ms: 300000
 
+  # 跨域(CORS)配置 —— 被 CorsConfig 读取
+  # 开发环境放开所有来源;生产环境在 application-prod.yml 里收紧成具体域名。
+  cors:
+    allowed-origin-patterns: "*"
+    allowed-methods: "GET,POST,PUT,DELETE,OPTIONS"
+    allow-credentials: true
+    # 预检请求缓存时长(秒),减少 OPTIONS 噪音
+    max-age-seconds: 3600
+
 # ── OpenAPI 接口文档(Springdoc + Scalar UI)────────────────────────────
 #   UI   http://localhost:8080/scalar          人看的(左侧分组 + 右侧 Try it 直接发请求)
 #   spec http://localhost:8080/v3/api-docs      OpenAPI 3.1 JSON(Apifox/Postman/SDK 生成吃这个)
-# ⚠️ 上线前记得关:springdoc.api-docs.enabled=false + scalar.enabled=false
-#    (Spring Boot 启动日志里也会 WARN 提醒这件事)
+# enabled 的开关按环境配:开发开、生产关(见各环境文件)。
 springdoc:
   api-docs:
-    enabled: true
     path: /v3/api-docs
   # 别把 actuator 的端点混进接口文档
   show-actuator: false
 
 scalar:
-  enabled: true
   page-title: 小哈 AI 机器人 API
   dark-mode: true
-

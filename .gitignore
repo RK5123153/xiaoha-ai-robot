@@ -7,6 +7,10 @@ data/
 !**/src/main/**/target/
 !**/src/test/**/target/
 
+### 本机个人配置(不进版本库)###
+# 配合 SPRING_PROFILES_ACTIVE=local 使用,见 src/main/resources/application-local.yml
+application-local.yml
+
 ### STS ###
 .apt_generated
 .classpath

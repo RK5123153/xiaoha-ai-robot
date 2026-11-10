@@ -1,0 +1,36 @@
+# ══════════════════════════════════════════════════════════════════════
+# 开发环境 —— 默认 profile(不指定任何 profile 时就是它)
+# ══════════════════════════════════════════════════════════════════════
+# 特点:日志最啰嗦、接口文档全开、错误详情全露、CORS 全放开、密钥带默认值(免配置)。
+# 启动:mvn spring-boot:run
+
+logging:
+  level:
+    root: INFO
+    com.quanxiaoha.xiaohaairobot: DEBUG
+    org.springframework.ai.chat.client.advisor: DEBUG
+    # 排查 springdoc 本身的问题(哪些配置文件被加载、谁覆盖了谁)时打开:
+    # org.springframework.boot.context.config: TRACE
+
+app:
+  # TTS 在开发环境开着,方便测音色/语速。
+  # ⚠️ 按量计费 —— 每次点「朗读」都真的调 MiniMax。
+  tts:
+    enabled: true
+    api-key: ${MINIMAX_API_KEY:sk-cp-EySd-3h6Bk1CIuWAaOXKNiMEz2_cWaXQXe5-Cg3nrZZtq7MgLLhRHWZsABHV58ROUGhG_QV-q4sJSddjKGpfxWJvCnE5mRZ9ZO51W3K-suKtL1xKb2biSBM}
+
+  models:
+    minimax:
+      # 开发环境带默认值,克隆下来不配任何环境变量也能直接跑。
+      # 想用自己账号的 key:export MINIMAX_API_KEY=xxx 就会覆盖掉默认值。
+      api-key: ${MINIMAX_API_KEY:sk-cp-EySd-3h6Bk1CIuWAaOXKNiMEz2_cWaXQXe5-Cg3nrZZtq7MgLLhRHWZsABHV58ROUGhG_QV-q4sJSddjKGpfxWJvCnE5mRZ9ZO51W3K-suKtL1xKb2biSBM}
+
+# 接口文档:开发环境全开
+#   UI   http://localhost:8080/scalar
+#   spec http://localhost:8080/v3/api-docs
+springdoc:
+  api-docs:
+    enabled: true
+
+scalar:
+  enabled: true
