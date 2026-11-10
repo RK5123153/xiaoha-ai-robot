@@ -122,6 +122,21 @@ app:
     max-conversations: 200
     max-messages: 50
 
+  # 提示词模板的附属配置(/v7/ai/**)。
+  #
+  # aliases:模板变量名 → 别名(调用方实际传的参数名)。
+  #   接口参数名和模板占位符名经常不是一回事:
+  #     模板 code-assistant.st 里写的是 {description},
+  #     而接口习惯用 ?message=... 传功能描述。
+  #   这里配一次,就不用在 Java 里为每个模板手写 Map.of("description", message, ...)。
+  #   同名参数优先:同时传了 description 和 message 时,以 description 为准。
+  #
+  # 加新模板 = 往 src/main/resources/prompts/ 放一个 .st 文件,需要别名映射时在这里加一段。
+  prompt-templates:
+    aliases:
+      code-assistant:
+        description: message
+
   # 跨域(CORS)配置 —— 被 CorsConfig 读取
   # 开发环境放开所有来源;生产环境在 application-prod.yml 里收紧成具体域名。
   cors:
