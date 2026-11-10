@@ -3,18 +3,23 @@ package com.quanxiaoha.xiaohaairobot.controller;
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
+import com.quanxiaoha.xiaohaairobot.config.PromptTemplateProperties;
 import com.quanxiaoha.xiaohaairobot.config.PromptTemplateRegistry;
 import com.quanxiaoha.xiaohaairobot.config.PromptTemplateRegistry.MissingVariableException;
+import com.quanxiaoha.xiaohaairobot.config.PromptTemplateRegistry.RenderedSection;
+import com.quanxiaoha.xiaohaairobot.config.PromptTemplateRegistry.RenderedTemplate;
 import com.quanxiaoha.xiaohaairobot.config.PromptTemplateRegistry.TemplateDefinition;
 import com.quanxiaoha.xiaohaairobot.config.PromptTemplateRegistry.TemplateNotFoundException;
+import com.quanxiaoha.xiaohaairobot.config.PromptTemplateRegistry.TemplateRenderException;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
+import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
-import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -51,37 +56,48 @@ import java.util.Set;
  *   <li>渲染用 Spring AI 的 {@code PromptTemplate}(底层是 StringTemplate)</li>
  * </ul>
  *
+ * <p><b>模板文件支持两个指令行</b>(以 {@code #!} 开头,渲染前会被剥掉):
+ * <pre>
+ * #!delimiters=&lt;&gt;     ← 自定义占位符定界符(默认 {});可选 curly / angle / square / hash
+ * #!role=system           ← 从这里开始是「系统角色」段
+ * #!role=user             ← 从这里开始是「用户角色」段
+ * </pre>
+ * 一个文件可以承载<b>多个角色</b>(系统角色 + 用户角色,甚至 user/assistant 交替的 few-shot 示例)。
+ * 没有 {@code #!role=} 指令时,整个文件就是一段用户角色模板。
+ *
  * <p><b>接口</b>:
  * <ul>
- *   <li>{@code GET /v7/ai/generateStream} —— 智能代码生成(流式)。
+ *   <li>{@code GET /v7/ai/generateStream} —— 流式对话。
  *       <b>除保留参数外的所有 query 参数都会当作模板变量</b>,
  *       所以教程里的写法原样可用:
  *       {@code ?template=code-assistant&message=编写一个冒泡排序&lang=Java}</li>
  *   <li>{@code POST /v7/ai/generate} —— 同步版,变量放 JSON body(适合多行文本)</li>
  *   <li>{@code GET /v7/ai/template} —— 只渲染、不调模型,预览最终提示词</li>
- *   <li>{@code GET /v7/ai/templates} —— 模板清单(名字 + 占位符)</li>
+ *   <li>{@code GET /v7/ai/templates} —— 模板清单(名字 / 定界符 / 角色 / 占位符)</li>
  * </ul>
  *
  * <p><b>保留参数</b>(不会当成模板变量):{@code template}(选哪个模板)、{@code model}(选模型)、
  * {@code system}(换系统角色)。
  *
- * <p><b>提示词长什么样</b>:渲染结果作为<b>用户角色消息</b>发出去,
- * 前面再拼上本项目统一的系统角色(输出格式约定):
- * <pre>
- *   [SystemMessage] 你是一个专业、友好的 AI 助手 + 输出格式规则
- *   [UserMessage]   你是一位资深 Java 开发工程师。请严格遵循以下要求编写代码:...
- * </pre>
+ * <p><b>提示词长什么样</b>:
+ * <ul>
+ *   <li><b>系统角色</b> = 「身份」+ 本项目统一的输出格式规则。
+ *       身份来自:① {@code ?system=} 参数 ② 模板里的 {@code #!role=system} 段 ③ 默认身份(依次优先)</li>
+ *   <li><b>其它角色段</b>(user / assistant)按模板里的顺序原样带上</li>
+ * </ul>
  *
  * <p>调用示例:
  * <ul>
  *   <li>http://localhost:8080/v7/ai/generateStream?message=编写一个冒泡排序&amp;lang=Java</li>
+ *   <li>http://localhost:8080/v7/ai/generateStream?template=code-assistant-angle&amp;message=...&amp;lang=Java(尖括号占位符)</li>
+ *   <li>http://localhost:8080/v7/ai/generateStream?template=code-assistant-multi&amp;message=...&amp;lang=Java(多角色)</li>
  *   <li>http://localhost:8080/v7/ai/generateStream?template=translator&amp;sourceLang=中文&amp;targetLang=英文&amp;text=你好</li>
  *   <li>http://localhost:8080/v7/ai/templates</li>
  * </ul>
  */
 @RestController
 @RequestMapping("/v7/ai")
-@Tag(name = "对话 · 提示词模板", description = "/v7/ai/** —— 从 .st 文件加载提示词模板,填变量后发给模型")
+@Tag(name = "对话 · 提示词模板", description = "/v7/ai/** —— 从 .st 文件加载提示词模板,支持自定义占位符与多角色")
 public class PromptTemplateController {
 
     private static final Logger log = LoggerFactory.getLogger(PromptTemplateController.class);
@@ -112,12 +128,12 @@ public class PromptTemplateController {
     private long sseTimeoutMs;
 
     /**
-     * 智能代码生成(流式)—— 教程里的「智能代码生成器」。
+     * 模板化对话(流式)。
      *
      * <p>调用示例:
      * <pre>
      *   GET /v7/ai/generateStream?message=编写一个冒泡排序&amp;lang=Java
-     *   GET /v7/ai/generateStream?template=code-assistant&amp;message=...&amp;lang=Java
+     *   GET /v7/ai/generateStream?template=code-assistant-angle&amp;message=...&amp;lang=Java
      * </pre>
      *
      * <p>除保留参数外的所有 query 参数都会当作模板变量,所以换模板只要改 {@code template},
@@ -125,7 +141,7 @@ public class PromptTemplateController {
      *
      * @param template 模板名(默认 code-assistant)
      * @param model    模型标识,与其他路径同一套路由规则
-     * @param system   系统角色(可选):不传用全局默认身份
+     * @param system   系统角色(可选):临时替换身份;不传则用模板自带的系统角色段,再没有就用默认身份
      * @param params   其余 query 参数 = 模板变量
      */
     @GetMapping(value = "/generateStream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -135,7 +151,7 @@ public class PromptTemplateController {
             @RequestParam(value = "system", defaultValue = "") String system,
             @RequestParam Map<String, String> params) {
         Map<String, Object> variables = variablesOf(params);
-        String rendered = render(template, variables);
+        RenderedTemplate rendered = render(template, variables);
 
         Resolved r = router.resolve(model);
         log.info("[v7-stream] template={} provider={} model={} variables={}",
@@ -176,7 +192,7 @@ public class PromptTemplateController {
         String model = String.valueOf(body.getOrDefault("model", ""));
         String system = String.valueOf(body.getOrDefault("system", ""));
 
-        String rendered = render(template, variables);
+        RenderedTemplate rendered = render(template, variables);
 
         Resolved r = router.resolve(model);
         log.info("[v7-sync] template={} provider={} model={} variables={}",
@@ -198,30 +214,43 @@ public class PromptTemplateController {
     /**
      * 只渲染、不调模型 —— 预览这次会发给模型的完整提示词。
      *
-     * <p>排查模板问题(变量填错、格式不对)时比看日志方便:返回模板原文、填进去的变量、
-     * 渲染结果三样都在。
+     * <p>返回:模板原文(按角色分段)、渲染后的每段文本、以及最终 Prompt 的消息结构
+     * (和 {@code /v3/ai/prompt} 一个口径)。
      */
     @GetMapping("/template")
     public Map<String, Object> template(
             @RequestParam(value = "template", defaultValue = DEFAULT_TEMPLATE) String name,
+            @RequestParam(value = "system", defaultValue = "") String system,
             @RequestParam Map<String, String> params) {
         Map<String, Object> variables = variablesOf(params);
-        String rendered = render(name, variables);
+        RenderedTemplate rendered = render(name, variables);
         TemplateDefinition definition = registry.get(name);
+
+        List<Map<String, Object>> sections = new ArrayList<>();
+        for (RenderedSection section : rendered.sections()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("role", section.role());
+            item.put("content", section.text());
+            sections.add(item);
+        }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("template", name);
+        out.put("delimiters", delimiterLabel(definition));
+        out.put("roles", definition.sections().stream().map(TemplateDefinition.Section::role).toList());
         out.put("requiredVariables", definition.variables());
         out.put("variables", variables);
         // 归一化后的变量表:别名补齐之后,模板里每个变量都有值了
         out.put("resolvedVariables", registry.resolve(name, variables));
-        out.put("content", definition.content());
-        out.put("rendered", rendered);
+        out.put("sections", sections);
+        out.put("rendered", rendered.sections().isEmpty() ? "" : rendered.sections().get(0).text());
+        // 最终 Prompt 的消息结构(系统角色 + 各角色段)
+        out.put("prompt", PromptSupport.describe(buildPrompt(rendered, system)));
         return out;
     }
 
     /**
-     * 模板清单 —— 每个模板的名字、占位符、原文。
+     * 模板清单 —— 每个模板的名字、定界符、角色、占位符、原文。
      *
      * <p>「加模板 = 放文件」:往 {@code src/main/resources/prompts/} 丢一个 {@code xxx.st},
      * 重启后这里就会多一条,Java 不用改。
@@ -233,8 +262,11 @@ public class PromptTemplateController {
             TemplateDefinition definition = registry.get(name);
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("name", definition.name());
+            item.put("delimiters", delimiterLabel(definition));
+            item.put("roles", definition.sections().stream().map(TemplateDefinition.Section::role).toList());
             item.put("variables", definition.variables());
-            item.put("content", definition.content());
+            item.put("content", definition.sections().stream()
+                    .map(TemplateDefinition.Section::content).toList());
             out.add(item);
         }
         return out;
@@ -243,17 +275,49 @@ public class PromptTemplateController {
     // ────────────────────────── 内部方法 ──────────────────────────
 
     /**
-     * 组装 Prompt:系统角色 + 渲染出来的模板文本(用户角色)。
+     * 组装 Prompt:系统角色 + 模板的其它角色段。
      *
-     * <p>模板文本走<b>用户角色</b> —— 这跟教程里 {@code promptTemplate.create(map)} 的行为一致
-     * ({@code new Prompt(String)} 内部就是包成 UserMessage)。
-     * 想要「角色说明」落在系统消息上,Spring AI 也提供了 {@code SystemPromptTemplate},
-     * 换成它 {@code create()} 出来的就是 SystemMessage。
+     * <p><b>系统角色消息 = 「身份」+ 输出格式规则</b>,身份按这个顺序取:
+     * <ol>
+     *   <li>{@code ?system=} 参数(临时换角色,优先级最高 —— 传了就等于替换模板自带的身份)</li>
+     *   <li>模板里的 {@code #!role=system} 段</li>
+     *   <li>默认身份({@link ChatClientConfig#DEFAULT_ROLE})</li>
+     * </ol>
+     * 输出格式规则({@link ChatClientConfig#FORMAT_RULES})永远保留 ——
+     * 那几条是跟前端渲染器对着写的,丢了页面排版就散架了。
+     *
+     * <p><b>其它角色段</b>(user / assistant)按模板里的顺序原样带上:
+     * user 是本轮输入,assistant 可以是 few-shot 示例里的「示范回答」。
      */
-    private Prompt buildPrompt(String rendered, String system) {
-        return new Prompt(List.of(
-                new SystemMessage(ChatClientConfig.composeSystem(system)), // 系统角色:输出格式约定
-                new UserMessage(rendered)));                             // 用户角色:模板渲染出来的正文
+    private Prompt buildPrompt(RenderedTemplate rendered, String system) {
+        List<Message> messages = new ArrayList<>();
+
+        String identity = null;
+        if (system != null && !system.isBlank()) {
+            identity = system.trim();
+        } else {
+            for (RenderedSection section : rendered.sections()) {
+                if ("system".equals(section.role())) {
+                    identity = section.text();
+                    break;
+                }
+            }
+        }
+        if (identity == null) {
+            // 没有自定义身份 → 用全局默认身份(已经是「身份 + 格式规则」拼好的)
+            messages.add(new SystemMessage(ChatClientConfig.DEFAULT_SYSTEM));
+        } else {
+            messages.add(new SystemMessage(identity + "\n\n" + ChatClientConfig.FORMAT_RULES));
+        }
+
+        // 模板的其它角色段:user / assistant 原样带上(系统段已经作为身份消费掉了)
+        for (RenderedSection section : rendered.sections()) {
+            if ("system".equals(section.role())) {
+                continue;
+            }
+            messages.add(section.message());
+        }
+        return new Prompt(messages);
     }
 
     /** 把 query 参数转成模板变量(剔除保留参数) */
@@ -273,13 +337,21 @@ public class PromptTemplateController {
      * <p>走 {@code ResponseStatusException} 的话,Spring Boot 的错误页会带上 message,
      * 前端能直接看到「缺少变量: lang」这种提示,而不是 500 + 一坨堆栈。
      */
-    private String render(String name, Map<String, Object> variables) {
+    private RenderedTemplate render(String name, Map<String, Object> variables) {
         try {
             return registry.render(name, variables);
         } catch (TemplateNotFoundException e) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage(), e);
         } catch (MissingVariableException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        } catch (TemplateRenderException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
         }
+    }
+
+    /** 定界符的人话描述 */
+    private static String delimiterLabel(TemplateDefinition definition) {
+        char[] delimiters = definition.delimiters();
+        return String.valueOf(delimiters[0]) + delimiters[1];
     }
 }

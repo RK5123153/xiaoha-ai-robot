@@ -38,8 +38,12 @@ public class PromptTemplateProperties {
      * 变量别名表:模板名 → (模板变量名 → 可替代的参数名)。
      *
      * <p>key 是模板名(文件名去掉扩展名),value 是「变量名 → 别名参数名」的映射。
+     * key 用 {@value #GLOBAL_ALIAS_KEY} 表示<b>对所有模板生效</b>的公共别名。
      */
     private Map<String, Map<String, String>> aliases = new LinkedHashMap<>();
+
+    /** 公共别名的 key(对所有模板生效) */
+    public static final String GLOBAL_ALIAS_KEY = "default";
 
     public Map<String, Map<String, String>> getAliases() {
         return aliases;
@@ -49,8 +53,15 @@ public class PromptTemplateProperties {
         this.aliases = aliases;
     }
 
-    /** 取某个模板的别名表(没有就是空表) */
+    /**
+     * 取某个模板的别名表(公共别名 + 该模板自己的别名,后者覆盖前者)。
+     *
+     * @param templateName 模板名
+     * @return 「模板变量名 → 别名参数名」的映射;没有就是空表
+     */
     public Map<String, String> aliasesOf(String templateName) {
-        return aliases.getOrDefault(templateName, Map.of());
+        Map<String, String> merged = new LinkedHashMap<>(aliases.getOrDefault(GLOBAL_ALIAS_KEY, Map.of()));
+        merged.putAll(aliases.getOrDefault(templateName, Map.of()));
+        return merged;
     }
 }

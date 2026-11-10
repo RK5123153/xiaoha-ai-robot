@@ -45,7 +45,9 @@ public class OpenApiConfig {
                                 - `/v3/ai/**`   —— Prompt 说明书(`/v3/ai/prompt` 看结构、`/v3/ai/roles` 看角色)
                                 - `/v4/ai/**`   —— 手写版聊天记忆(不依赖 Spring AI 的 ChatMemory),
                                                   内存版、重启即丢;`/v4/ai/chats/{chatId}` 能直接看存了什么
-                                - `/v7/ai/**`   —— 提示词模板(`.st` 文件 + `{占位符}`),
+                                - `/v7/ai/**`   —— 提示词模板(`.st` 文件 + 占位符),
+                                                  支持自定义占位符定界符(`#!delimiters=<>`)与多角色
+                                                  (`#!role=system/user/assistant`);
                                                   `/v7/ai/templates` 看模板清单、`/v7/ai/template` 预览渲染结果
 
                                 **流式接口说明**:`/ai/generateStream`、`/v2/ai/generateStream`、

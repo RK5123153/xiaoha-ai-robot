@@ -131,10 +131,14 @@ app:
   #   这里配一次,就不用在 Java 里为每个模板手写 Map.of("description", message, ...)。
   #   同名参数优先:同时传了 description 和 message 时,以 description 为准。
   #
+  # key 用 "default" 表示对所有模板生效的公共别名;
+  # 单个模板名可以再配一份,覆盖公共别名。
+  # (别用 "*" 当 key —— Spring Boot 的宽松绑定不认,启动会报 ConverterNotFound)
+  #
   # 加新模板 = 往 src/main/resources/prompts/ 放一个 .st 文件,需要别名映射时在这里加一段。
   prompt-templates:
     aliases:
-      code-assistant:
+      default:
         description: message
 
   # 跨域(CORS)配置 —— 被 CorsConfig 读取
