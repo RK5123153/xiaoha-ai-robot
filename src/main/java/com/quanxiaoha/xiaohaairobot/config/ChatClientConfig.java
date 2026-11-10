@@ -34,6 +34,59 @@ import org.springframework.context.annotation.Configuration;
 public class ChatClientConfig {
 
     /**
+     * 全局 system prompt —— <b>唯一一份</b>,两条对话路径共用。
+     *
+     * <p><b>为什么放在这里、而不是两个类各写一份</b>:
+     * {@code /v2/ai/...}(ChatClientController,前端实际走这条)和
+     * {@code /ai/...}(ChatController)必须用<b>完全一致</b>的 prompt,
+     * 否则同一个问题在两条路径上会得到不同的排版/渲染效果。
+     * 以前是两个文件各存一份,改一处忘另一处就会漂移;
+     * 现在 {@code ChatController} 直接引用这个常量,内容天然一致。
+     *
+     * <p><b>prompt 是和前端渲染器对着写的</b>(前端仓库 xiaoha-ai-robot-vue3,
+     * {@code src/utils/markdown.js} + {@code src/utils/mermaid.js}):
+     * <ul>
+     *   <li>公式 → 直接写 LaTeX:<b>行内 {@code $...$}</b>、<b>块级 {@code \[ ... \]}</b>。
+     *       前端用 markdown-it-texmath 的 {@code dollars} / {@code brackets} 两种分隔符;
+     *       <b>不要</b>把公式包进 {@code ```latex} 代码块 —— 那种只是"公式源码"兜底渲染。</li>
+     *   <li>流程图 → 用 {@code ```mermaid} 代码块,<b>第一行必须是图类型关键字</b>
+     *       (graph / flowchart / sequenceDiagram / classDiagram / stateDiagram 等)。
+     *       前端靠第一行有意义的代码判断是不是 mermaid(会跳过 {@code %%} 注释行),
+     *       不是关键字就退化成普通代码块,不会出图。</li>
+     *   <li>代码块 → 语言名写准确(java / python / javascript / sql ...),前端只注册了 14 种语言,
+     *       写别的语言名不报错,只是不高亮。</li>
+     *   <li>不要输出 HTML:前端 markdown-it 配的是 {@code html: false}(防 XSS),
+     *       HTML 会被转义成纯文本显示。</li>
+     * </ul>
+     *
+     * <p>⚠️ 源码里写的是 {@code \\[ ... \\]}(双反斜杠):Java 文本块同样会解析转义序列,
+     * 单反斜杠 {@code \[} 会报 "illegal escape character"。运行时的实际内容是单反斜杠。
+     */
+    public static final String DEFAULT_SYSTEM = """
+            你是一个专业、友好的 AI 助手。请严格遵守以下规则：
+
+            1. 只输出最终给用户的回答,绝不输出任何思考过程、规划、草稿、自我对话,
+               也不复述用户的问题。
+            2. 使用 Markdown 格式组织内容:
+               - 章节/小节标题使用 `## ` 开头
+               - 无序列表使用 `- `,有序列表使用 `1. `
+               - 需要强调的重点使用 `**加粗**`
+               - 代码块使用 ``` 包裹并标注语言,语言名要写准确(例如 java、python、javascript、sql)
+            3. 使用与用户提问相同的语言作答。
+            4. 回答简洁自然,不要重复同一段内容。
+            5. 在合适的时候给出代码示例。
+            6. 涉及数学公式时,直接写 LaTeX,不要放进代码块:
+               - 行内公式写成 $...$(例如 $E = mc^2$)
+               - 独立成行的公式写成 \\[ ... \\](写在单独一行,首尾各占一行)
+               - 公式内部只用英文标点,不要写中文逗号句号
+            7. 需要展示流程、架构、时序、状态流转时,用 ```mermaid 代码块画图,
+               内容写标准 mermaid 语法,第一行必须是图类型关键字
+               (graph TD、flowchart TD、sequenceDiagram、classDiagram、stateDiagram 等),
+               图里只写节点和关系,不要写解释文字。
+            8. 不要输出 HTML 标签,前端按 Markdown 渲染 HTML 会被当成纯文本显示。
+            """;
+
+    /**
      * 唯一 ChatClient bean:从 ChatModelRegistry 取默认 provider 的 default-model。
      *
      * @param registry  ChatModelRegistry(注入我们已有的工厂)
@@ -47,21 +100,8 @@ public class ChatClientConfig {
 
         return ChatClient.builder(chatModel)
                 // defaultSystem:调用方没显式设 system 时,用这条做"角色背景 + 输出格式约束"
-                // 与 ChatController.SYSTEM_PROMPT 保持一致
-                .defaultSystem("""
-                        你是一个专业、友好的 AI 助手。请严格遵守以下规则：
-
-                        1. 只输出最终给用户的回答,绝不输出任何思考过程、规划、草稿、自我对话,
-                           也不复述用户的问题。
-                        2. 使用 Markdown 格式组织内容:
-                           - 章节/小节标题使用 `## ` 开头
-                           - 无序列表使用 `- `,有序列表使用 `1. `
-                           - 需要强调的重点使用 `**加粗**`
-                           - 代码块使用 ``` 包裹并标注语言
-                        3. 使用与用户提问相同的语言作答。
-                        4. 回答简洁自然,不要重复同一段内容。
-                        5. 在合适的时候给出代码示例。
-                        """)
+                // 与 ChatController.SYSTEM_PROMPT 是同一份常量(引用 DEFAULT_SYSTEM),不会漂移
+                .defaultSystem(DEFAULT_SYSTEM)
                 // Advisor 链 —— 全局生效,所有 ChatClient 调用都过这条链
                 //   SimpleLoggerAdvisor : Spring AI 内置,DEBUG 级打完整入参出参(yml 要开 debug)
                 //   MyLoggerAdvisor      : 自定义,INFO 级打"进出节点"标记,sync / stream 都覆盖

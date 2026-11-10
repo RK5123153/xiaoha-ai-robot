@@ -1,9 +1,11 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
+import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRegistry;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties.ProviderConfig;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
+import com.quanxiaoha.xiaohaairobot.support.StreamPayload;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +56,10 @@ import java.util.concurrent.atomic.AtomicReference;
  *       data 是中文原因说明;前端 {@code addEventListener('error', ...)} 可选监听</li>
  * </ul>
  *
+ * <p><b>data 的格式是 JSON 信封</b>:{@code {"v":"分片原文"}}(见 {@link StreamPayload})。
+ * 三种事件的 data 统一是这个格式 —— 与 {@code ChatClientController} 保持一致,
+ * 前端 {@code parseChunkPayload} 新旧格式都认。别再往信封外面补前置空格。
+ *
  * 注意：
  *   - 默认端口 8080;中文 message 在浏览器/Postman 直接粘贴即可,不用手 URL 编码
  *   - produces 必须是 {@code MediaType.TEXT_EVENT_STREAM_VALUE}(不能带 {@code ;charset=UTF-8} 参数):
@@ -70,22 +76,11 @@ public class ChatController {
 
     /**
      * 统一的 system prompt,控制输出格式与「不输出思考过程」。
-     * 与 ChatClientConfig 中的 defaultSystem 保持一致。
+     *
+     * <p>直接引用 {@link ChatClientConfig#DEFAULT_SYSTEM}:两条路径(/ai/... 与 /v2/ai/...)
+     * 必须用完全一致的 prompt,引用同一个常量就不会出现「改了一处忘了另一处」的漂移。
      */
-    private static final String SYSTEM_PROMPT = """
-            你是一个专业、友好的 AI 助手。请严格遵守以下规则：
-
-            1. 只输出最终给用户的回答,绝不输出任何思考过程、规划、草稿、自我对话,
-               也不复述用户的问题。
-            2. 使用 Markdown 格式组织内容:
-               - 章节/小节标题使用 `## ` 开头
-               - 无序列表使用 `- `,有序列表使用 `1. `
-               - 需要强调的重点使用 `**加粗**`
-               - 代码块使用 ``` 包裹并标注语言
-            3. 使用与用户提问相同的语言作答。
-            4. 回答简洁自然,不要重复同一段内容。
-            5. 在合适的时候给出代码示例。
-            """;
+    private static final String SYSTEM_PROMPT = ChatClientConfig.DEFAULT_SYSTEM;
 
     @Resource
     private ModelCatalogProperties catalog;
@@ -226,9 +221,10 @@ public class ChatController {
                                 // 思考 → event: thinking(需前端显式监听,否则自动忽略)
                                 emitter.send(SseEmitter.event()
                                         .name(chunk.thinking() ? "thinking" : "message")
-                                        // 前置一个空格:SSE 规范会剥掉 data 值开头的第一个空格,
-                                        // 不补的话,分片文本自带的行首空格会被吃掉(代码缩进全毁)
-                                        .data(" " + chunk.text()));
+                                        // ⚠️ 同上:包成 JSON 信封后不要再补前置空格,
+                                        //    补了会变成正文里真的多一个空格。
+                                        //    原因见 StreamPayload 的类注释。
+                                        .data(StreamPayload.envelope(chunk.text())));
                             } catch (IOException e) {
                                 // 客户端断开时这里会抛,完成 emitter 让资源释放
                                 emitter.completeWithError(e);
@@ -243,7 +239,8 @@ public class ChatController {
                                 String tip = ChatContentSupport.emptyAnswerTip(reason);
                                 log.warn("[stream] 没有正文输出,finishReason={} → {}", reason, tip);
                                 try {
-                                    emitter.send(SseEmitter.event().name("error").data(" " + tip));
+                                    emitter.send(SseEmitter.event().name("error")
+                                            .data(StreamPayload.envelope(tip)));
                                 } catch (IOException e) {
                                     // 客户端已经断开,忽略
                                 }

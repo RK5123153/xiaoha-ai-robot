@@ -1,6 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
+import com.quanxiaoha.xiaohaairobot.support.StreamPayload;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,6 +44,10 @@ import java.util.concurrent.atomic.AtomicReference;
  *   <li>错误   → {@code event: error},模型没吐出正文时(如思考链把 max_tokens 吃光)补发,
  *       data 是中文原因说明;前端 {@code addEventListener('error', ...)} 可选监听</li>
  * </ul>
+ *
+ * <p><b>data 的格式是 JSON 信封</b>:{@code {"v":"分片原文"}}(见 {@link StreamPayload})。
+ * 三种事件的 data 统一是这个格式 —— 前端 {@code parseChunkPayload} 新旧格式都认,
+ * 所以前后端可以任意顺序上线。别再往信封外面补前置空格,那会让正文里真的多一个空格。
  *
  * <p><b>记忆策略(为什么不用 MessageChatMemoryAdvisor)</b>:
  * {@code MessageChatMemoryAdvisor.after()} 会把响应的<b>所有 Generation</b> 无差别写进 ChatMemory。
@@ -170,9 +175,10 @@ public class ChatClientController {
                                 }
                                 emitter.send(SseEmitter.event()
                                         .name(chunk.thinking() ? "thinking" : "message")
-                                        // 前置一个空格:SSE 规范会剥掉 data 值开头的第一个空格,
-                                        // 不补的话,分片文本自带的行首空格会被吃掉(代码缩进全毁)
-                                        .data(" " + chunk.text()));
+                                        // ⚠️ 内容包成 JSON 信封了,这里**不要**再补前置空格:
+                                        //    补了会变成正文里真的多一个空格。
+                                        //    原因见 StreamPayload 的类注释。
+                                        .data(StreamPayload.envelope(chunk.text())));
                             } catch (IOException e) {
                                 // 客户端断开时这里会抛 IOException,完成 emitter 让资源释放
                                 emitter.completeWithError(e);
@@ -190,7 +196,8 @@ public class ChatClientController {
                                 String tip = ChatContentSupport.emptyAnswerTip(reason);
                                 log.warn("[stream] 没有正文输出,chatId={} finishReason={} → {}", chatId, reason, tip);
                                 try {
-                                    emitter.send(SseEmitter.event().name("error").data(" " + tip));
+                                    emitter.send(SseEmitter.event().name("error")
+                                            .data(StreamPayload.envelope(tip)));
                                 } catch (IOException e) {
                                     // 客户端已经断开,忽略
                                 }
