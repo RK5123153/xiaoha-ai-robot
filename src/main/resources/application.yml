@@ -46,6 +46,21 @@ app:
   chat-memory:
     storage-path: ./data/chat-memory
 
+  # 点赞/点踩的落盘路径(JSONL,一行一条)
+  feedback:
+    storage-path: ./data/feedback/feedback.jsonl
+
+  # TTS 语音合成(可选功能:前端默认用浏览器内置 TTS,这里只是"更好听"的升级)
+  # enabled=false 时 /v2/ai/speech 返回 501,前端会继续用浏览器 TTS
+  tts:
+    enabled: false
+    base-url: https://api.minimaxi.com
+    api-key: ${MINIMAX_API_KEY:sk-cp-EySd-3h6Bk1CIuWAaOXKNiMEz2_cWaXQXe5-Cg3nrZZtq7MgLLhRHWZsABHV58ROUGhG_QV-q4sJSddjKGpfxWJvCnE5mRZ9ZO51W3K-suKtL1xKb2biSBM}
+    model: speech-02-hd
+    # 可选音色:female-shaonv / male-qn-qingse / presentor_female / presenter_male 等
+    voice: female-shaonv
+    speed: 1.0
+
   # SSE 流式输出的超时(毫秒)。
   # 这是**整条流**的总时限(不是空闲时限):模型思考 + 生成可能一两分钟没有 chunk,
   # 原来的 60s 会把流掐断 → 前端看到连接错误/内容截断。

@@ -113,11 +113,59 @@ public class FileChatMemoryRepository implements ChatMemoryRepository {
         }
     }
 
+    /**
+     * 回滚最后一轮对话(删掉最后一条 assistant 和它前面那条 user)。
+     *
+     * <p>用途:前端的「重新生成」按钮 —— 重新生成前必须先把上一版问答从记忆里去掉,
+     * 否则模型会带着上一版答案重答(变成改写而不是重答),而且每点一次记忆文件就多脏一轮。
+     *
+     * <p>实现说明:直接操作文件即可 —— Spring AI 2.0 的 MessageWindowChatMemory
+     * 没有内存缓存({@code get}/{@code add} 都是直接读写 repository),
+     * 不存在缓存与文件不一致的问题。
+     *
+     * @param conversationId 对话 ID
+     * @return 被删掉的消息条数(0 = 本来就没有可删的)
+     */
+    public int deleteLastTurn(String conversationId) {
+        Path file = storageDir.resolve(safeName(conversationId) + ".json");
+        synchronized (lock) {
+            try {
+                if (!Files.exists(file)) return 0;
+                String json = Files.readString(file, StandardCharsets.UTF_8);
+                TypeReference<List<Map<String, String>>> typeRef = new TypeReference<>() {};
+                List<Map<String, String>> rawList = mapper.readValue(json, typeRef);
+                if (rawList.isEmpty()) return 0;
+
+                // 从尾部往前找:最后一条 assistant,以及它前面那条 user。
+                // 正常结构是 [u1,a1,u2,a2,…],所以要删的是最后两条;
+                // 但如果最后一条不是 assistant(比如上一轮流被中断,只存了 user),
+                // 就只删那一条 user —— 宁可少删,不能把更早的对话删掉。
+                int end = rawList.size();
+                if ("assistant".equals(rawList.get(end - 1).get("type"))) {
+                    end = end - 1; // 删 assistant
+                    if (end > 0 && "user".equals(rawList.get(end - 1).get("type"))) {
+                        end = end - 1; // 再删它前面的 user
+                    }
+                } else {
+                    end = end - 1; // 最后一条不是 assistant,只删它自己
+                }
+
+                // kept 可以是空列表(比如文件里只剩一条被中断的 user):
+                // 这时应该把它删掉 —— 否则「重新生成」重发同一个提问后,
+                // 记忆里会同时留着上一轮那条没答完的提问,模型会看到重复的问题。
+                List<Map<String, String>> kept = rawList.subList(0, end);
+                Files.write(file, mapper.writeValueAsString(kept).getBytes(StandardCharsets.UTF_8));
+                return rawList.size() - kept.size();
+            } catch (IOException e) {
+                throw new RuntimeException("Failed to rollback last turn: " + file, e);
+            }
+        }
+    }
+
     /** 防止 chatId 包含 / 等特殊字符逃出 storageDir */
     private static String safeName(String chatId) {
         return chatId.replaceAll("[^a-zA-Z0-9_\\-]", "_");
     }
-
     private static String typeOf(Message m) {
         if (m instanceof UserMessage) return "user";
         if (m instanceof AssistantMessage) return "assistant";

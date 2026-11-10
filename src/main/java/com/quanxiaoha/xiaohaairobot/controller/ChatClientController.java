@@ -1,5 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
+import com.quanxiaoha.xiaohaairobot.config.FeedbackRepository;
+import com.quanxiaoha.xiaohaairobot.config.FileChatMemoryRepository;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.StreamPayload;
 import jakarta.annotation.Resource;
@@ -7,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.messages.AbstractMessage;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -14,7 +17,11 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -22,7 +29,10 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -87,6 +97,21 @@ public class ChatClientController {
     /** 聊天记忆 —— 由本类显式管理(只回写正文),不再依赖 MessageChatMemoryAdvisor */
     @Resource
     private ChatMemory chatMemory;
+
+    /**
+     * 记忆仓库(直接操作文件,做记忆的精确增删)。
+     *
+     * <p>和上面的 {@code chatMemory} 分工:
+     * {@code chatMemory} 负责「读历史 + 写回正文」,{@code repository} 负责「精确改文件」
+     * (回滚最后一轮)。Spring AI 2.0 的 MessageWindowChatMemory 没有内存缓存,
+     * 所以直接改文件是安全的。
+     */
+    @Resource
+    private FileChatMemoryRepository repository;
+
+    /** 点赞/点踩的落盘仓库 */
+    @Resource
+    private FeedbackRepository feedbackRepository;
 
     /**
      * SSE 整条流的超时(毫秒),来自 {@code app.sse-timeout-ms}。
@@ -223,5 +248,90 @@ public class ChatClientController {
         chatMemory.add(chatId, List.of(
                 new UserMessage(userMessage),
                 new AssistantMessage(assistantAnswer)));
+    }
+
+    // ────────────────────────── 消息操作栏配套接口 ──────────────────────────
+    // 前端操作栏:🔊 朗读 / 📋 复制 / ⟳ 重新生成 / 👍 点赞 / 👎 点踩
+    // 「重新生成」和「点赞点踩」需要后端配合,契约见前端 Index.vue。
+    //
+    // ⚠️ 安全:这几个接口目前是裸的,任何人拿到 chatId 就能读别人的会话历史。
+    //    生产环境必须加鉴权(至少校验 chatId 的归属)——
+    //    chatId 本身是 UUID,只能算"不好猜",不能算访问控制。
+
+    /**
+     * 回滚最后一轮记忆 —— 前端「重新生成」按钮的前置动作。
+     *
+     * <p>前端调用顺序:先 DELETE 这个接口,成功(2xx)后再重新发一次
+     * {@code GET /v2/ai/generateStream?message=<同一个提问>&chatId=<同一个 chatId>}。
+     * 本接口返回非 2xx 时,前端会弹提示并**放弃重新生成**(不会硬发请求),
+     * 避免模型带着上一版答案重答、也避免记忆文件被写脏。
+     *
+     * <p>只删最后一轮,前面的上下文留着 —— 重新生成的是「这一轮的回答」,不是清空会话。
+     *
+     * @param chatId 对话 ID
+     */
+    @DeleteMapping("/chats/{chatId}/last-turn")
+    public Map<String, Object> rollbackLastTurn(@PathVariable String chatId) {
+        int deleted = repository.deleteLastTurn(chatId);
+        log.info("[memory] 回滚最后一轮 chatId={} deletedMessages={}", chatId, deleted);
+        return Map.of("chatId", chatId, "deletedMessages", deleted);
+    }
+
+    /**
+     * 查某个会话的历史消息 —— 前端「分享链接」和「刷新页面恢复对话」用。
+     *
+     * <p>返回的消息顺序与记忆文件一致:[u1,a1,u2,a2,…]。
+     * 前端按 role 渲染:user 靠右(问),assistant 靠左(答)。
+     *
+     * <p>turn 是「第几轮」:第 k 轮 = 第 k 条 user + 第 k 条 assistant。
+     * assistant 那条带当前轮次(user 那条固定 0)—— 前端用它把「点赞/点踩」
+     * 关联到具体某一条回答,{@code turnIndexOf()} 取的就是这个值。
+     *
+     * @param chatId 对话 ID
+     */
+    @GetMapping("/chats/{chatId}")
+    public List<Map<String, Object>> chatHistory(@PathVariable String chatId) {
+        List<Message> messages = repository.findByConversationId(chatId);
+        List<Map<String, Object>> out = new ArrayList<>(messages.size());
+        int turn = 0;
+        for (Message m : messages) {
+            String role = (m instanceof UserMessage) ? "user"
+                    : (m instanceof AssistantMessage) ? "assistant" : "system";
+            if ("user".equals(role)) turn++;
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("role", role);
+            item.put("content", ((AbstractMessage) m).getText());
+            // user 那条给 turn=0,assistant 那条给当前轮次 —— 前端按 role 取用
+            item.put("turn", "assistant".equals(role) ? turn : 0);
+            out.add(item);
+        }
+        return out;
+    }
+
+    /**
+     * 点赞/点踩上报。
+     *
+     * <p>前端只上报「点了」,不上报「取消」—— 取消属于前端本地状态。
+     * 统计时按「同一 chatId + turnIndex 的最后一条记录为准」处理即可。
+     *
+     * <p>前端会忽略本接口的失败(try/catch 吞掉),所以这里出错不要抛 5xx,
+     * 记日志返回 200 更合适 —— 用户点了赞,不该看到报错。
+     */
+    @PostMapping("/feedback")
+    public Map<String, Object> feedback(@RequestBody Map<String, Object> body) {
+        String chatId = String.valueOf(body.getOrDefault("chatId", ""));
+        int turnIndex = body.get("turnIndex") instanceof Number n ? n.intValue() : 0;
+        String rating = String.valueOf(body.getOrDefault("rating", ""));
+        if (!"up".equals(rating) && !"down".equals(rating)) {
+            return Map.of("ok", false, "message", "rating 必须是 up 或 down");
+        }
+        try {
+            feedbackRepository.append(chatId, turnIndex, rating);
+        } catch (RuntimeException e) {
+            log.warn("[feedback] 落盘失败 chatId={} turn={} rating={}: {}", chatId, turnIndex, rating, e.getMessage());
+            return Map.of("ok", false, "message", "落盘失败");
+        }
+        log.info("[feedback] chatId={} turn={} rating={}", chatId, turnIndex, rating);
+        return Map.of("ok", true);
     }
 }
