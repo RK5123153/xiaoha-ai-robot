@@ -110,6 +110,18 @@ app:
   # MiniMax-M3 一次长回答实测 100s+,这里给 5 分钟。想彻底不超时可以填 -1。
   sse-timeout-ms: 300000
 
+  # 手写版聊天记忆(/v4/ai/**)的容量限制 —— 只作用于内存版,落盘版(/v2/ai/**)不受影响。
+  #
+  # max-conversations:同时保留多少个会话。chatId 是客户端传的,
+  #   不设上限的话,恶意传一堆随机 chatId 就能把内存吃光(OOM)。
+  #   超了以后按 LRU 淘汰最久没访问的那个。
+  # max-messages:单个会话最多保留多少条消息(滑动窗口)。
+  #   每轮对话占 2 条(user + assistant),所以 50 条 ≈ 25 轮。
+  #   不设窗口的话,聊得越久每次请求塞给模型的 token 越多,迟早撑爆上下文。
+  manual-memory:
+    max-conversations: 200
+    max-messages: 50
+
   # 跨域(CORS)配置 —— 被 CorsConfig 读取
   # 开发环境放开所有来源;生产环境在 application-prod.yml 里收紧成具体域名。
   cors:

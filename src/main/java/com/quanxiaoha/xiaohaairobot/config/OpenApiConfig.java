@@ -37,10 +37,17 @@ public class OpenApiConfig {
                         .title("小哈 AI 机器人 API")
                         .version("v1")
                         .description("""
-                                多模型对话 / 会话记忆 / 反馈上报 的 HTTP 接口。
+                                多模型对话 / 会话记忆 / 提示词角色 / 反馈上报 的 HTTP 接口。
 
-                                **流式接口说明**:`/ai/generateStream`、`/v2/ai/generateStream` 返回 SSE
-                                (`text/event-stream`),事件名分三种:
+                                **四条对话路径**:
+                                - `/ai/**`      —— ChatModel 直连,多模型路由(`?model=`),无记忆
+                                - `/v2/ai/**`   —— ChatClient + 会话记忆(`?chatId=`),落盘版,重启不丢
+                                - `/v3/ai/**`   —— Prompt 说明书(`/v3/ai/prompt` 看结构、`/v3/ai/roles` 看角色)
+                                - `/v4/ai/**`   —— 手写版聊天记忆(不依赖 Spring AI 的 ChatMemory),
+                                                  内存版、重启即丢;`/v4/ai/chats/{chatId}` 能直接看存了什么
+
+                                **流式接口说明**:`/ai/generateStream`、`/v2/ai/generateStream`、
+                                `/v3/ai/generateStream`、`/v4/ai/generateStream` 返回 SSE(`text/event-stream`),事件名分三种:
                                 - `message`  —— 正文分片,data 是 JSON 信封 `{"v":"分片原文"}`
                                 - `thinking` —— 思考链分片(可选监听,不监听会被浏览器忽略)
                                 - `error`    —— 错误说明(模型没吐出正文时补发)

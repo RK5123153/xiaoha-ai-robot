@@ -1,9 +1,11 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
+import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.FeedbackRepository;
 import com.quanxiaoha.xiaohaairobot.config.FileChatMemoryRepository;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
-import com.quanxiaoha.xiaohaairobot.support.StreamPayload;
+import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
+import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
@@ -29,12 +31,10 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * ChatClient 入口 —— Spring AI 的高层门面写法。
@@ -56,7 +56,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *       data 是中文原因说明;前端 {@code addEventListener('error', ...)} 可选监听</li>
  * </ul>
  *
- * <p><b>data 的格式是 JSON 信封</b>:{@code {"v":"分片原文"}}(见 {@link StreamPayload})。
+ * <p><b>data 的格式是 JSON 信封</b>:{@code {"v":"分片原文"}}(见 {@code StreamPayload})。
  * 三种事件的 data 统一是这个格式 —— 前端 {@code parseChunkPayload} 新旧格式都认,
  * 所以前后端可以任意顺序上线。别再往信封外面补前置空格,那会让正文里真的多一个空格。
  *
@@ -71,12 +71,19 @@ import java.util.concurrent.atomic.AtomicReference;
  * </ul>
  * 记忆里因此永远只有干净的正文对话,换任何模型都不会复发。
  *
+ * <p><b>系统角色可以按请求动态指定</b>:{@code ?system=...} 就是教程里
+ * {@code chatClient.prompt().system("...")} 那一行 —— 不传用全局默认身份,
+ * 传了则<b>本次请求</b>临时换一套角色(输出格式规则保留,详见 {@link ChatClientConfig#composeSystem})。
+ * ⚠️ 这个角色只对本次请求生效,<b>不会写进记忆</b>:记忆里只有「用户提问 + 助手正文」,
+ * 下一轮如果还想用这个角色,前端继续带上 system 参数即可。
+ *
  * 调用示例:
  * <ul>
  *   <li>普通(无记忆) http://localhost:8080/v2/ai/generate?message=用 Java 写个单例模式 (用默认 chatId="default")</li>
  *   <li>流式(无记忆) http://localhost:8080/v2/ai/generateStream?message=用 Java 写个单例模式</li>
  *   <li>多轮对话      http://localhost:8080/v2/ai/generateStream?message=你是谁&chatId=1
  *       → 同一 chatId 后续请求会自动记住上文</li>
+ *   <li>临时换角色    http://localhost:8080/v2/ai/generateStream?message=你好&system=请你扮演一名客服人员</li>
  * </ul>
  *
  * 前端 SSE 消费(EventSource):
@@ -129,16 +136,16 @@ public class ChatClientController {
      *
      * @param chatId 对话 ID;相同的 ID 会共享历史,不同的 ID 互不干扰。传空或缺省时落到 "default",适合 dev 直连;
      *             上线建议改必填并做 ID 生成策略(UUID/用户 ID)
+     * @param system 系统角色消息(可选):不传用全局默认身份,传了则本次请求临时换一套角色
      */
     @GetMapping("/generate")
     public String generate(
             @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
-            @RequestParam(value = "chatId", defaultValue = "default") String chatId) {
+            @RequestParam(value = "chatId", defaultValue = "default") String chatId,
+            @RequestParam(value = "system", defaultValue = "") String system) {
         List<Message> history = loadHistory(chatId);
 
-        ChatResponse cr = chatClient.prompt()
-                .messages(history) // 历史对话(记忆里存的只有干净的正文)
-                .user(message)     // 本轮用户消息
+        ChatResponse cr = newSpec(history, system, message)
                 .call()
                 .chatResponse();
 
@@ -166,77 +173,62 @@ public class ChatClientController {
      * AssistantMessage.content,并在 metadata 里打 {@code {"thinking": true}} 标记;
      * OpenAI 协议(deepseek 等)则把思考内容放在 {@code metadata["reasoningContent"]} 里。
      * 这里统一按这两个约定把「思考」和「正文」分流,避免思考草稿污染最终回答。
+     *
+     * @param system 系统角色消息(可选):不传用全局默认身份,传了则本次请求临时换一套角色
      */
     @GetMapping(value = "/generateStream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter generateStream(
             @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
-            @RequestParam(value = "chatId", defaultValue = "default") String chatId) {
+            @RequestParam(value = "chatId", defaultValue = "default") String chatId,
+            @RequestParam(value = "system", defaultValue = "") String system) {
         // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
         SseEmitter emitter = new SseEmitter(sseTimeoutMs);
 
         List<Message> history = loadHistory(chatId);
 
-        // 只累积「正文」,思考链不落记忆。
-        // Reactor 的 onNext / onComplete 是同订阅下的顺序回调,不存在并发写。
-        StringBuilder body = new StringBuilder();
-        // 记下模型的结束原因(max_tokens 截断时能定位问题)
-        AtomicReference<String> finishReason = new AtomicReference<>();
-
-        chatClient.prompt()
-                .messages(history) // 历史对话(记忆里存的只有干净的正文)
-                .user(message)     // 本轮用户消息
-                .stream()
-                .chatResponse() // 从 .content() 改为 .chatResponse(),才能拿到 metadata 做 thinking 分流
-                .doOnNext(cr -> {
-                    String fr = ChatContentSupport.extractFinishReason(cr);
-                    if (fr != null) {
-                        finishReason.set(fr);
-                    }
-                })
-                .mapNotNull(ChatContentSupport::extractChunk)
-                .subscribe(
-                        chunk -> {
-                            try {
-                                if (!chunk.thinking()) {
-                                    body.append(chunk.text()); // 只累积正文
-                                }
-                                emitter.send(SseEmitter.event()
-                                        .name(chunk.thinking() ? "thinking" : "message")
-                                        // ⚠️ 内容包成 JSON 信封了,这里**不要**再补前置空格:
-                                        //    补了会变成正文里真的多一个空格。
-                                        //    原因见 StreamPayload 的类注释。
-                                        .data(StreamPayload.envelope(chunk.text())));
-                            } catch (IOException e) {
-                                // 客户端断开时这里会抛 IOException,完成 emitter 让资源释放
-                                emitter.completeWithError(e);
-                            }
-                        },
-                        // 流异常 → 告诉浏览器出错了(此时不写回记忆,避免落盘半截内容)
-                        emitter::completeWithError,
-                        // 流正常结束 → 只把正文写回记忆
-                        () -> {
-                            String answer = body.toString();
-                            // 一条正文分片都没有 = 思考链吃光了 max_tokens(stop_reason=max_tokens)。
-                            // 补发一个 error 事件说明原因,前端可以据此提示用户,而不是显示空气泡。
-                            if (answer.isBlank()) {
-                                String reason = finishReason.get();
-                                String tip = ChatContentSupport.emptyAnswerTip(reason);
-                                log.warn("[stream] 没有正文输出,chatId={} finishReason={} → {}", chatId, reason, tip);
-                                try {
-                                    emitter.send(SseEmitter.event().name("error")
-                                            .data(StreamPayload.envelope(tip)));
-                                } catch (IOException e) {
-                                    // 客户端已经断开,忽略
-                                }
-                                emitter.complete();
-                                return;
-                            }
-                            saveToMemory(chatId, message, answer);
-                            emitter.complete();
-                        }
-                );
+        // 事件分流(正文 / thinking / error)由 SseChatSupport 统一处理,三条路径行为一致;
+        // 回调里只拿到「正文」,思考链不会流进记忆。
+        SseChatSupport.pump(
+                newSpec(history, system, message)
+                        .stream()
+                        // 从 .content() 改为 .chatResponse(),才能拿到 metadata 做 thinking 分流
+                        .chatResponse(),
+                emitter,
+                // 流正常结束 → 只把正文写回记忆
+                answer -> saveToMemory(chatId, message, answer),
+                // 一条正文都没有 → 记日志(前端已经收到 error 事件了)
+                reason -> log.warn("[stream] 没有正文输出,chatId={} finishReason={} → {}",
+                        chatId, reason, ChatContentSupport.emptyAnswerTip(reason)));
 
         return emitter;
+    }
+
+    /**
+     * 组装本次请求的 ChatClient spec —— 消息的<b>角色</b>在这一步定下来。
+     *
+     * <p>Spring AI 的 ChatClient 会把 spec 拼成一条 Prompt,顺序固定:
+     * <pre>
+     *   [system 消息] + [messages(...) 里的历史] + [user 本轮提问]
+     * </pre>
+     *
+     * <p><b>关于 .system(...)</b>:{@code ChatClient.builder(...).defaultSystem(...)} 配的是「全局身份」,
+     * 而 {@code .system(text)} 是「本次请求的身份」。Spring AI 2.0 的实现里
+     * {@code prompt()} 先拷贝一份默认 spec,{@code system(text)} 直接改写其中的 systemText ——
+     * 所以<b>调用一次 .system() 就是整体替换</b>默认身份,不会变成两条 system 消息。
+     *
+     * <p>本项目把默认身份拆成了「身份」和「输出格式规则」两部分
+     * (见 {@link ChatClientConfig#composeSystem}),临时换角色时只换身份、
+     * 保留格式规则 —— 格式规则是跟前端渲染器对着写的,丢了页面排版就散架了。
+     *
+     * @param history 历史对话(记忆里存的只有干净的正文)
+     * @param system  本次请求的系统角色(空 → 用全局默认身份)
+     * @param message 本轮用户提问
+     */
+    private ChatClient.ChatClientRequestSpec newSpec(List<Message> history, String system, String message) {
+        return chatClient.prompt()
+                .messages(history) // 历史对话(记忆里存的只有干净的正文)
+                .system(ChatClientConfig.composeSystem(system)) // 系统角色:定行为与输出格式
+                .user(message);     // 本轮用户消息
     }
 
     /** 读历史对话;chatId 不存在时返回空列表 */
@@ -289,6 +281,10 @@ public class ChatClientController {
      * assistant 那条带当前轮次(user 那条固定 0)—— 前端用它把「点赞/点踩」
      * 关联到具体某一条回答,{@code turnIndexOf()} 取的就是这个值。
      *
+     * <p>每条消息还带一个 {@code messageType}(USER / ASSISTANT / SYSTEM / TOOL),
+     * 就是 Spring AI 的 {@code MessageType} 枚举名 —— 角色(role)在前端够用,
+     * messageType 是同一件事的「协议视角」,排查问题时对着日志看更直观。
+     *
      * @param chatId 对话 ID
      */
     @GetMapping("/chats/{chatId}")
@@ -302,6 +298,7 @@ public class ChatClientController {
             if ("user".equals(role)) turn++;
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("role", role);
+            item.put("messageType", PromptSupport.typeOf(m));
             item.put("content", ((AbstractMessage) m).getText());
             // user 那条给 turn=0,assistant 那条给当前轮次 —— 前端按 role 取用
             item.put("turn", "assistant".equals(role) ? turn : 0);

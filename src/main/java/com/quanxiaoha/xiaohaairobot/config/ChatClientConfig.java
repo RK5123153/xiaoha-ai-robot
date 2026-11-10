@@ -34,14 +34,16 @@ import org.springframework.context.annotation.Configuration;
 public class ChatClientConfig {
 
     /**
-     * 全局 system prompt —— <b>唯一一份</b>,两条对话路径共用。
+     * 系统角色的「身份」部分 —— <b>你是谁</b>。
      *
-     * <p><b>为什么放在这里、而不是两个类各写一份</b>:
-     * {@code /v2/ai/...}(ChatClientController,前端实际走这条)和
-     * {@code /ai/...}(ChatController)必须用<b>完全一致</b>的 prompt,
-     * 否则同一个问题在两条路径上会得到不同的排版/渲染效果。
-     * 以前是两个文件各存一份,改一处忘另一处就会漂移;
-     * 现在 {@code ChatController} 直接引用这个常量,内容天然一致。
+     * <p>和 {@link #FORMAT_RULES} 分开,是给「接口里临时换角色」用的:
+     * 调用方临时指定「扮演客服」时,换掉的是身份,{@code FORMAT_RULES} 保留
+     * (前端渲染器依赖它,丢了 Markdown / LaTeX / mermaid 的约定,页面就散架了)。
+     */
+    public static final String DEFAULT_ROLE = "你是一个专业、友好的 AI 助手。";
+
+    /**
+     * 系统角色的「输出格式」部分 —— <b>怎么回答</b>。
      *
      * <p><b>prompt 是和前端渲染器对着写的</b>(前端仓库 xiaoha-ai-robot-vue3,
      * {@code src/utils/markdown.js} + {@code src/utils/mermaid.js}):
@@ -62,8 +64,8 @@ public class ChatClientConfig {
      * <p>⚠️ 源码里写的是 {@code \\[ ... \\]}(双反斜杠):Java 文本块同样会解析转义序列,
      * 单反斜杠 {@code \[} 会报 "illegal escape character"。运行时的实际内容是单反斜杠。
      */
-    public static final String DEFAULT_SYSTEM = """
-            你是一个专业、友好的 AI 助手。请严格遵守以下规则：
+    public static final String FORMAT_RULES = """
+            请严格遵守以下规则：
 
             1. 只输出最终给用户的回答,绝不输出任何思考过程、规划、草稿、自我对话,
                也不复述用户的问题。
@@ -85,6 +87,45 @@ public class ChatClientConfig {
                图里只写节点和关系,不要写解释文字。
             8. 不要输出 HTML 标签,前端按 Markdown 渲染 HTML 会被当成纯文本显示。
             """;
+
+    /**
+     * 全局 system prompt —— <b>唯一一份</b>,所有对话路径共用。
+     *
+     * <p>结构 = {@link #DEFAULT_ROLE}(身份)+ {@link #FORMAT_RULES}(输出格式)。
+     *
+     * <p><b>为什么放在这里、而不是各个类各写一份</b>:
+     * {@code /v2/ai/...}(ChatClientController,前端实际走这条)、
+     * {@code /ai/...}(ChatController)、{@code /v3/ai/...}(PromptController)
+     * 必须用<b>完全一致</b>的 prompt,否则同一个问题在不同路径上会得到不同的排版/渲染效果。
+     * 以前是两个文件各存一份,改一处忘另一处就会漂移;
+     * 现在大家都引用这个常量,内容天然一致。
+     */
+    public static final String DEFAULT_SYSTEM = DEFAULT_ROLE + "\n" + FORMAT_RULES;
+
+    /**
+     * 拼一条 system prompt:调用方临时指定的角色 + 输出格式规则。
+     *
+     * <p>不传角色(空串 / null)→ 用全局默认({@link #DEFAULT_SYSTEM});
+     * 传了 → <b>换掉身份、保留格式规则</b>:
+     * <pre>
+     *   请你扮演一名犬小哈 Java 项目实战专栏的客服人员
+     *
+     *   请严格遵守以下规则：
+     *   1. 只输出最终给用户的回答,...
+     * </pre>
+     *
+     * <p>为什么保留格式规则:那几条是跟前端渲染器(markdown-it + texmath + mermaid)对着写的,
+     * 换角色不等于放弃排版约定 —— 否则模型开始吐纯文本,前端页面就散架了。
+     *
+     * @param customRole 调用方指定的角色;空 → 用默认身份
+     * @return 拼好的 system prompt
+     */
+    public static String composeSystem(String customRole) {
+        if (customRole == null || customRole.isBlank()) {
+            return DEFAULT_SYSTEM;
+        }
+        return customRole.trim() + "\n\n" + FORMAT_RULES;
+    }
 
     /**
      * 唯一 ChatClient bean:从 ChatModelRegistry 取默认 provider 的 default-model。
