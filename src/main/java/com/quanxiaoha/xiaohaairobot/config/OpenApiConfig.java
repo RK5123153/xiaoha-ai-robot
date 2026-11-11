@@ -39,7 +39,7 @@ public class OpenApiConfig {
                         .description("""
                                 多模型对话 / 会话记忆 / 提示词角色 / 反馈上报 的 HTTP 接口。
 
-                                **五条对话路径**:
+                                **六条对话路径**:
                                 - `/ai/**`      —— ChatModel 直连,多模型路由(`?model=`),无记忆
                                 - `/v2/ai/**`   —— ChatClient + 会话记忆(`?chatId=`),落盘版,重启不丢
                                 - `/v3/ai/**`   —— Prompt 说明书(`/v3/ai/prompt` 看结构、`/v3/ai/roles` 看角色)
@@ -49,6 +49,8 @@ public class OpenApiConfig {
                                                   支持自定义占位符定界符(`#!delimiters=<>`)与多角色
                                                   (`#!role=system/user/assistant`);
                                                   `/v7/ai/templates` 看模板清单、`/v7/ai/template` 预览渲染结果
+                                - `/v8/ai/**`   —— 结构化输出:模型吐 JSON,直接转成 Bean / Map / List
+                                                  (`BeanOutputConverter` / `MapOutputConverter` / `ListOutputConverter`)
 
                                 **流式接口说明**:`/ai/generateStream`、`/v2/ai/generateStream`、
                                 `/v3/ai/generateStream`、`/v4/ai/generateStream`、`/v7/ai/generateStream`

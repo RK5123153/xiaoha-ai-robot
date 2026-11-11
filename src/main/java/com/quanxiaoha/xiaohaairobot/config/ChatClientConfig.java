@@ -103,6 +103,27 @@ public class ChatClientConfig {
     public static final String DEFAULT_SYSTEM = DEFAULT_ROLE + "\n" + FORMAT_RULES;
 
     /**
+     * <b>结构化输出专用</b>的系统角色 —— 给 {@code /v8/ai/**} 用。
+     *
+     * <p>和 {@link #DEFAULT_SYSTEM} 分开,是因为两者要的东西正好相反:
+     * <ul>
+     *   <li>聊天场景要 Markdown / LaTeX / mermaid —— 好看、排版好</li>
+     *   <li>结构化输出要的是<b>能被程序直接 parse 的纯 JSON</b> ——
+     *       聊天式的排版规则反而是干扰(模型可能顺手加个「好的,以下是 JSON:」前缀)</li>
+     * </ul>
+     *
+     * <p>⚠️ 源码里写的是 {@code \\n}(双反斜杠):Java 文本块同样会解析转义序列,
+     * 单反斜杠会报 "illegal escape character"。运行时的实际内容是「反斜杠 + n」。
+     */
+    public static final String STRUCTURED_SYSTEM = """
+            你是一个结构化数据生成器。你的回答会被程序直接解析,因此必须严格遵守:
+            1. 只输出 JSON 数据本身:不要解释、不要前后缀、不要 markdown 代码块;
+            2. 严格遵守要求的 JSON Schema,字段名和字段类型都不能改;
+            3. 拿不准的字段填 null,不要编造,也不要用「未知」「暂无」这类字符串顶替;
+            4. 字符串里的换行写成 \\n 两个字符,不要输出真实换行。
+            """;
+
+    /**
      * 拼一条 system prompt:调用方临时指定的角色 + 输出格式规则。
      *
      * <p>不传角色(空串 / null)→ 用全局默认({@link #DEFAULT_SYSTEM});
