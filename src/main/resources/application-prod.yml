@@ -8,6 +8,7 @@
 # ⚠️ 必须提供的环境变量(缺一个就启动失败,这是故意的 —— fail fast 好过线上才发现):
 #   MINIMAX_API_KEY      MiniMax 的 api key(聊天 + TTS 都用它)
 #   CORS_ALLOWED_ORIGINS 允许跨域的前端域名,逗号分隔
+#   CASSANDRA_CONTACT_POINTS  Cassandra 节点地址(聊天记忆存这里,逗号分隔多个节点)
 #
 # 这份文件里的取舍:接口文档关掉、错误详情不外泄、CORS 收紧、TTS 关闭(按量计费)、
 # 优雅停机开启。日志级别保持 INFO,别在生产开 DEBUG(会打印用户提问内容)。
@@ -31,6 +32,18 @@ spring:
       #    include-exception → 布尔 true / false
       include-message: never
       include-exception: false
+
+  # ── Cassandra(聊天记忆存储)─────────────────────────────────────
+  # 没有默认值:生产必须显式给节点地址,填错 IP 的后果是「服务起不来」而不是
+  # 「悄悄把聊天记录写到别的地方」—— 后者更可怕。
+  cassandra:
+    contact-points: ${CASSANDRA_CONTACT_POINTS}
+    port: ${CASSANDRA_PORT:9042}
+    local-datacenter: ${CASSANDRA_LOCAL_DATACENTER:datacenter1}
+    # 集群开了认证的话用环境变量注入(自动映射成 spring.cassandra.username/password):
+    #   SPRING_CASSANDRA_USERNAME / SPRING_CASSANDRA_PASSWORD
+    # ⚠️ 别在这里写空串占位 —— Boot 只判断 username/password 是不是 null,
+    #    空串会被当成"有账号",驱动去做 SASL 握手,没开认证的集群会直接握手失败。
 
 logging:
   level:
@@ -56,6 +69,8 @@ app:
     allowed-origin-patterns: ${CORS_ALLOWED_ORIGINS:https://app.example.com}
 
   # 数据目录默认落在系统目录;容器部署时用 DATA_DIR 指到挂载卷
+  # (聊天记忆本体已经在 Cassandra 里,这里只是「旧版文件记忆」的归档目录,
+  #  仅供一次性迁移用;新数据不再落文件)
   chat-memory:
     storage-path: ${DATA_DIR:/var/lib/xiaoha}/chat-memory
   feedback:

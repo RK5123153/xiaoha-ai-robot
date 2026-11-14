@@ -50,7 +50,7 @@ import java.util.Map;
  * <table border="1">
  *   <caption>两条记忆路径对比</caption>
  *   <tr><th>维度</th><th>/v2/ai/**(生产用这条)</th><th>/v4/ai/**(本类,看底层)</th></tr>
- *   <tr><td>存储</td><td>{@code FileChatMemoryRepository} —— 落盘,重启不丢</td>
+ *   <tr><td>存储</td><td>{@code CassandraChatMemoryRepository} —— 落库,重启不丢</td>
  *       <td>{@code ManualChatMemoryStore} —— 纯内存,<b>重启即丢</b></td></tr>
  *   <tr><td>窗口</td><td>{@code MessageWindowChatMemory},50 条</td>
  *       <td>自己实现的滑动窗口,{@code app.manual-memory.max-messages}</td></tr>

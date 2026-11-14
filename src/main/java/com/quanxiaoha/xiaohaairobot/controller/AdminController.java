@@ -1,11 +1,13 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
-import com.quanxiaoha.xiaohaairobot.config.FileChatMemoryRepository;
+import com.quanxiaoha.xiaohaairobot.config.ChatMemoryMigration;
+import com.quanxiaoha.xiaohaairobot.config.ChatMemoryOperations;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -22,15 +24,20 @@ import java.util.Map;
 @Tag(name = "管理 · 内部运维", description = "/admin/** —— dev/ops 专用,生产环境务必加鉴权")
 public class AdminController {
 
+    /** 聊天记忆操作层(底层是 Cassandra) */
     @Resource
-    private FileChatMemoryRepository repository;
+    private ChatMemoryOperations memoryOps;
+
+    /** 旧版文件记忆 → Cassandra 的一次性迁移 */
+    @Resource
+    private ChatMemoryMigration migration;
 
     /**
-     * 列出所有对话 ID —— 看 ./data/chat-memory 下有哪些 .json 文件
+     * 列出所有对话 ID —— 看 Cassandra 里有哪些会话分区
      */
     @GetMapping("/chats")
     public List<String> listChats() {
-        return repository.findConversationIds();
+        return memoryOps.findConversationIds();
     }
 
     /**
@@ -38,20 +45,40 @@ public class AdminController {
      */
     @DeleteMapping("/chats/{chatId}")
     public Map<String, Object> clearChat(@PathVariable String chatId) {
-        int before = repository.findByConversationId(chatId).size();
-        repository.deleteByConversationId(chatId);
+        int before = memoryOps.findByConversationId(chatId).size();
+        memoryOps.deleteByConversationId(chatId);
         return Map.of("chatId", chatId, "deletedMessages", before);
     }
 
     /**
-     * 清空所有对话(慎用) —— 删 storage 目录下所有 .json
+     * 清空所有对话(慎用)
+     *
+     * <p>⚠️ Cassandra 版是「逻辑删除」:每个会话写一行空消息,旧行还留在表里,
+     * 靠 TTL(default_time_to_live)过期回收 —— 不是真的 DELETE 行。
      */
     @DeleteMapping("/chats")
     public Map<String, Object> clearAll() {
-        List<String> all = repository.findConversationIds();
+        List<String> all = memoryOps.findConversationIds();
         for (String id : all) {
-            repository.deleteByConversationId(id);
+            memoryOps.deleteByConversationId(id);
         }
         return Map.of("deletedChats", all.size());
+    }
+
+    /**
+     * 把旧版「文件记忆」迁移进 Cassandra(一次性)。
+     *
+     * <p>切到 Cassandra 之前,聊天记录是 {@code ./data/chat-memory/*.json};
+     * 这个接口把它们搬进 Cassandra,老会话就回来了。
+     * <p>只做加法、目标端已有的会话跳过 —— 可以重复调用。
+     */
+    @PostMapping("/chats/migrate-from-files")
+    public Map<String, Object> migrateFromFiles() {
+        ChatMemoryMigration.MigrationResult result = migration.migrate();
+        return Map.of(
+                "total", result.total(),
+                "migrated", result.migrated(),
+                "skipped", result.skipped(),
+                "empty", result.empty());
     }
 }

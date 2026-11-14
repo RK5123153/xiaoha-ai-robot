@@ -54,6 +54,32 @@ spring:
       audio.transcription: ""
       moderation: ""
 
+    # ── 聊天记忆落 Cassandra ──────────────────────────────────────
+    # /v2/ai/** 的多轮对话上下文存在 Cassandra,服务重启不丢。
+    # 这里配的是「存储布局」(所有环境一致);「数据库地址」在 application-{profile}.yml 里配。
+    #
+    # 启动时 Spring AI 会自动建好:键空间 → UDT 类型(ai_chat_message)→ 表,
+    # 所以本地第一次启动不用手动执行建表语句(initialize-schema: false 才会变成"只连不建")。
+    #
+    # ⚠️ 键空间/表名只能用小写字母、数字、下划线 —— 别用连接线(-),否则建表报错。
+    # ⚠️ 这套表是「每轮写一行快照」:同一会话每问一轮就多一行,靠 TTL 过期回收,
+    #    所以 time-to-live 别设太大,否则磁盘会被历史快照吃满。
+    chat:
+      memory:
+        repository:
+          cassandra:
+            keyspace: xiaoha_ai_robot # 键空间(相当于数据库名)
+            table: t_ai_chat_memory # 表名
+            time-to-live: 1095d # 数据自动过期时间(1095 天 ≈ 3 年)
+            initialize-schema: true # 启动时自动建键空间/表
+
+  # ── Cassandra 连接参数(地址在各环境文件里配)────────────────────
+  cassandra:
+    request:
+      # 单条 CQL 的超时。默认 2s 对「建键空间/改表」这类 schema 操作偏紧 ——
+      # 节点上已有压力时会 AllNodesFailedException,表现成「启动随机失败」。
+      timeout: 30s
+
   # Spring Boot 4 里错误页属性挪到了 spring.web.error.*(旧名 server.error.* 已失效)。
   # 让 500 响应体带上异常信息:模型输出被 max_tokens 截断时,
   # 前端能直接看到「为什么没答上来」,而不是一个光秃秃的 Internal Server Error。
@@ -76,9 +102,16 @@ logging:
     root: INFO
 
 app:
-  # 聊天记忆持久化路径:每个 chatId 一个文件,服务重启不丢
-  # 想换 Redis/MySQL:实现一个 ChatMemoryRepository 接口的 @Bean 替换这里的就行
+  # 聊天记忆 —— 存储后端是 Cassandra(见上面 spring.ai.chat.memory.repository.cassandra),
+  # 这里只管「策略」和「旧数据在哪」。
   chat-memory:
+    # 滑动窗口最多保留多少条消息(用户 + 助手算 2 条 → 50 条 ≈ 25 轮)。
+    # 超出的老消息从窗口里淘汰,避免每次请求塞给模型的 token 越滚越多。
+    max-messages: 50
+
+    # ⚠️ 旧版「文件版记忆」的目录 —— 现在只作为<b>一次性迁移</b>的数据源:
+    #    POST /admin/chats/migrate-from-files 会把这里的 JSON 搬进 Cassandra。
+    #    迁移完这个目录就可以删了(新数据不再落文件)。
     storage-path: ./data/chat-memory
 
   # 点赞/点踩的落盘路径(JSONL,一行一条)

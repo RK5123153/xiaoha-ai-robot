@@ -19,11 +19,16 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 /**
- * 文件版 {@link ChatMemoryRepository} —— 把多轮对话持久化到磁盘,服务重启不丢。
+ * 文件版 {@link ChatMemoryRepository} —— <b>旧版实现,现已不再作为存储后端</b>。
  *
- * <p>每个 chatId 一个文件: <code>{chatId}.json</code>
- * 文件内容是 JSON 数组,每条形如 <code>{"type":"user|assistant|system","content":"..."}</code>。
- * 重启时全量 list 即可,运行期所有 saveAll 同步落盘(简单稳,代价是 IO 频繁,生产可换异步 + 批量)。
+ * <p><b>现状</b>:聊天记忆已经改用 Cassandra(见 {@link ChatMemoryConfig}),
+ * 本类现在只作为<b>一次性迁移的数据源</b>被 {@link ChatMemoryMigration} 使用:
+ * 把 {@code ./data/chat-memory/*.json} 里的老会话读出来,写进 Cassandra。
+ * 迁移完这个目录就可以删了 —— 它<b>不是</b> bean,新的对话不会再落到文件里。
+ *
+ * <p>格式说明(迁移要读它,所以留着):
+ * 每个 chatId 一个文件 <code>{chatId}.json</code>,
+ * 内容是 JSON 数组,每条形如 <code>{"type":"user|assistant|system","content":"..."}</code>。
  *
  * <p>线程安全:所有读写共用一个 lock 对象,避免并发写冲突;
  * 单文件粒度也小,锁竞争影响忽略。

@@ -26,7 +26,7 @@ import java.util.Objects;
  * <p>为什么用文件而不是数据库:本地演示够用、不引额外依赖、能直接 tail 看。
  * 换 MySQL 只需把这个类里的读写换掉,Controller 那层契约不变。
  *
- * <p>用的 Jackson 2({@code com.fasterxml.jackson})和 {@link FileChatMemoryRepository} 保持一致 ——
+ * <p>用的 Jackson 2({@code com.fasterxml.jackson})和项目里其他落盘代码保持一致 ——
  * classpath 上 Jackson 2 / Jackson 3 都在,自己 new 一个不受 Spring 的自动配置影响。
  *
  * <p>并发:所有追加操作共用一把锁,避免多线程同时写导致行内容交叉。

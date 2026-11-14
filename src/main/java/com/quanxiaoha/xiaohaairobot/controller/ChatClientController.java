@@ -1,8 +1,8 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
+import com.quanxiaoha.xiaohaairobot.config.ChatMemoryOperations;
 import com.quanxiaoha.xiaohaairobot.config.FeedbackRepository;
-import com.quanxiaoha.xiaohaairobot.config.FileChatMemoryRepository;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
@@ -108,15 +108,15 @@ public class ChatClientController {
     private ChatMemory chatMemory;
 
     /**
-     * 记忆仓库(直接操作文件,做记忆的精确增删)。
+     * 记忆仓库(直接操作存储,做记忆的精确增删)。
      *
      * <p>和上面的 {@code chatMemory} 分工:
-     * {@code chatMemory} 负责「读历史 + 写回正文」,{@code repository} 负责「精确改文件」
+     * {@code chatMemory} 负责「读历史 + 写回正文」,{@code memoryOps} 负责「精确改存储」
      * (回滚最后一轮)。Spring AI 2.0 的 MessageWindowChatMemory 没有内存缓存,
-     * 所以直接改文件是安全的。
+     * 所以直接改存储是安全的。
      */
     @Resource
-    private FileChatMemoryRepository repository;
+    private ChatMemoryOperations memoryOps;
 
     /** 点赞/点踩的落盘仓库 */
     @Resource
@@ -258,7 +258,7 @@ public class ChatClientController {
      * <p>前端调用顺序:先 DELETE 这个接口,成功(2xx)后再重新发一次
      * {@code GET /v2/ai/generateStream?message=<同一个提问>&chatId=<同一个 chatId>}。
      * 本接口返回非 2xx 时,前端会弹提示并**放弃重新生成**(不会硬发请求),
-     * 避免模型带着上一版答案重答、也避免记忆文件被写脏。
+     * 避免模型带着上一版答案重答、也避免记忆被写脏。
      *
      * <p>只删最后一轮,前面的上下文留着 —— 重新生成的是「这一轮的回答」,不是清空会话。
      *
@@ -266,7 +266,7 @@ public class ChatClientController {
      */
     @DeleteMapping("/chats/{chatId}/last-turn")
     public Map<String, Object> rollbackLastTurn(@PathVariable String chatId) {
-        int deleted = repository.deleteLastTurn(chatId);
+        int deleted = memoryOps.deleteLastTurn(chatId);
         log.info("[memory] 回滚最后一轮 chatId={} deletedMessages={}", chatId, deleted);
         return Map.of("chatId", chatId, "deletedMessages", deleted);
     }
@@ -274,7 +274,7 @@ public class ChatClientController {
     /**
      * 查某个会话的历史消息 —— 前端「分享链接」和「刷新页面恢复对话」用。
      *
-     * <p>返回的消息顺序与记忆文件一致:[u1,a1,u2,a2,…]。
+     * <p>返回的消息顺序与记忆库里存的一致:[u1,a1,u2,a2,…]。
      * 前端按 role 渲染:user 靠右(问),assistant 靠左(答)。
      *
      * <p>turn 是「第几轮」:第 k 轮 = 第 k 条 user + 第 k 条 assistant。
@@ -289,7 +289,7 @@ public class ChatClientController {
      */
     @GetMapping("/chats/{chatId}")
     public List<Map<String, Object>> chatHistory(@PathVariable String chatId) {
-        List<Message> messages = repository.findByConversationId(chatId);
+        List<Message> messages = memoryOps.findByConversationId(chatId);
         List<Map<String, Object>> out = new ArrayList<>(messages.size());
         int turn = 0;
         for (Message m : messages) {

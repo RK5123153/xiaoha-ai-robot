@@ -44,7 +44,7 @@ import java.util.Map;
  *   <tr><td>重启即丢</td>
  *       <td>纯内存,进程退出全没了</td>
  *       <td>本类同样只放内存(<b>这是手写版的固有代价</b>);
- *           要落盘请用 {@link FileChatMemoryRepository}(/v2/ai/** 走的就是它)</td></tr>
+ *           要落库请用 /v2/ai/** 那条(Cassandra 版的记忆仓库)</td></tr>
  * </table>
  *
  * <p>另外比教程版多带一个 {@code updatedAt}:会话的最后活跃时间,

@@ -1,48 +1,62 @@
 package com.quanxiaoha.xiaohaairobot.config;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.memory.MessageWindowChatMemory;
+import org.springframework.ai.chat.memory.repository.cassandra.CassandraChatMemoryRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * 聊天记忆 (ChatMemory) 配置 —— 跨请求保留上下文。
+ * 聊天记忆 (ChatMemory) 配置 —— 跨请求保留上下文,<b>持久化到 Cassandra</b>。
  *
  * <p>Spring AI 把"记忆"拆成两层抽象:
  * <ul>
  *   <li>{@link org.springframework.ai.chat.memory.ChatMemoryRepository} ── 存储层(消息怎么落盘)
- *       本项目用 {@link FileChatMemoryRepository},每个 chatId 一个 JSON 文件,服务重启不丢</li>
+ *       本项目用 Spring AI 自带的 {@link CassandraChatMemoryRepository}:
+ *       每个 chatId 一个分区,重启不丢,多实例共享同一份记忆</li>
  *   <li>{@link org.springframework.ai.chat.memory.ChatMemory} ── 语义层(消息怎么读/写)。
- *       这里用 MessageWindowChatMemory 滑动窗口策略,超过 maxMessages 自动丢最老的(避免塞满 LLM 的上下文)</li>
+ *       这里用 MessageWindowChatMemory 滑动窗口策略,超过 maxMessages 自动丢最老的
+ *       (避免塞满 LLM 的上下文)</li>
  * </ul>
  *
- * <p>本 bean 接下来会被 {@link org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor}
- * 注入。Advisor 每次自动从历史里取消息拼进 prompt,业务代码不用手工管。
+ * <p>本 bean 会被 {@code ChatClientController} 注入 —— 记忆的读写由它显式管理
+ * (只回写正文,不把思考链写进去),不挂 {@code MessageChatMemoryAdvisor}。
+ *
+ * <p><b>存储层是 Spring AI 自动装配的</b>:加上
+ * {@code spring-ai-starter-model-chat-memory-repository-cassandra} 依赖后,
+ * {@code CassandraChatMemoryRepositoryAutoConfiguration} 会根据
+ * {@code spring.cassandra.*} + {@code spring.ai.chat.memory.repository.cassandra.*}
+ * 建好 {@link CassandraChatMemoryRepository} 这个 bean(顺带把键空间/表/UDT 建出来)。
+ * 本类<b>不用</b>再声明它 —— 重复声明反而会和自动装配打架。
+ *
+ * <p><b>为什么这里注入的是具体类 {@link CassandraChatMemoryRepository} 而不是接口
+ * {@code ChatMemoryRepository}</b>:
+ * 万一 Cassandra 没配好(没装驱动/连不上节点),自动装配不会产出这个 bean,
+ * 而 Spring AI 自带的 {@code ChatMemoryAutoConfiguration} 会"贴心地"退回到
+ * {@code InMemoryChatMemoryRepository} —— 服务照常启动,但重启一次记忆全丢,
+ * 而且日志里一句提示都没有。注入具体类能让这种情况<b>启动就失败</b>(fail fast),
+ * 而不是悄悄降级成内存存储。
  */
 @Configuration
 public class ChatMemoryConfig {
 
-    /**
-     * 文件版 ChatMemoryRepository —— 替换 Spring Boot 默认提供的 InMemoryChatMemoryRepository。
-     *
-     * <p>Spring AI 的 {@code ChatMemoryRepositoryAutoConfiguration} 上有
-     * {@code @ConditionalOnMissingBean},所以这个 @Bean 注册后,InMemory 的就不会再被装配。
-     *
-     * <p>想换 Redis/MySQL:实现一个 {@code ChatMemoryRepository} 接口的类,自己 @Bean 即可。
-     */
-    @Bean
-    public FileChatMemoryRepository fileChatMemoryRepository(
-            @Value("${app.chat-memory.storage-path:./data/chat-memory}") String storagePath) {
-        return new FileChatMemoryRepository(storagePath);
-    }
+    private static final Logger log = LoggerFactory.getLogger(ChatMemoryConfig.class);
 
     /**
      * 把 ChatMemoryRepository 包装成有"滑动窗口"语义的 ChatMemory。
+     *
+     * @param repository Cassandra 版仓库(Spring AI 自动装配)
+     * @param maxMessages 滑动窗口最多保留多少条消息(用户 + 助手算 2 条 → 50 条 ≈ 25 轮)
      */
     @Bean
-    public org.springframework.ai.chat.memory.ChatMemory chatMemory(
-            FileChatMemoryRepository repository) {
-        return org.springframework.ai.chat.memory.MessageWindowChatMemory.builder()
-                .maxMessages(50) // 滑动窗口最多保留 50 条消息(用户 + 助手算 2 条 → 约 25 轮对话)
+    public ChatMemory chatMemory(CassandraChatMemoryRepository repository,
+                                 @Value("${app.chat-memory.max-messages:50}") int maxMessages) {
+        log.info("[memory] 聊天记忆后端 = Cassandra,滑动窗口 = {} 条消息", maxMessages);
+        return MessageWindowChatMemory.builder()
+                .maxMessages(maxMessages)
                 .chatMemoryRepository(repository)
                 .build();
     }

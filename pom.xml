@@ -67,6 +67,22 @@
             <artifactId>spring-ai-starter-model-ollama</artifactId>
         </dependency>
 
+        <!--
+            Cassandra —— 聊天记忆持久化(替代文件版 FileChatMemoryRepository)。
+            spring-boot-starter-data-cassandra : 提供 CassandraTemplate / 连接工厂自动装配
+            spring-ai-starter-model-chat-memory-repository-cassandra : 提供
+                CassandraChatMemoryRepository(自动建 keyspace + 表,重启不丢记忆)
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-cassandra</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-model-chat-memory-repository-cassandra</artifactId>
+        </dependency>
+
         <!-- 常用工具类 -->
         <dependency>
             <groupId>org.apache.commons</groupId>

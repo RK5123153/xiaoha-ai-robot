@@ -4,6 +4,21 @@
 # 特点:日志最啰嗦、接口文档全开、错误详情全露、CORS 全放开、密钥带默认值(免配置)。
 # 启动:mvn spring-boot:run
 
+spring:
+  # ── Cassandra(聊天记忆存储)─────────────────────────────────────
+  # 默认值指向本机的 Cassandra 虚拟机;换机器用环境变量覆盖:
+  #   export CASSANDRA_CONTACT_POINTS=192.168.100.101:9042
+  cassandra:
+    contact-points: ${CASSANDRA_CONTACT_POINTS:192.168.100.101} # 集群节点地址(多个用逗号分隔)
+    port: ${CASSANDRA_PORT:9042}
+    # 本地数据中心名 —— 必须和集群实际配置的一致(大小写敏感),不一致启动直接失败:
+    #   "The local DC 'xxx' is not found in the contact points' DC list"
+    local-datacenter: ${CASSANDRA_LOCAL_DATACENTER:datacenter1}
+    # ⚠️ 账号密码别写在这里:本集群没开认证,填了空串反而会让驱动去做 SASL 握手然后失败。
+    #    万一以后集群开了认证,用环境变量(自动映射成 spring.cassandra.username/password):
+    #      export SPRING_CASSANDRA_USERNAME=xxx
+    #      export SPRING_CASSANDRA_PASSWORD=xxx
+
 logging:
   level:
     root: INFO
