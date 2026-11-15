@@ -179,6 +179,10 @@ public class ChatModelRegistry {
                 .model(modelId)
                 .temperature(cfg.getTemperature())
                 .maxTokens(cfg.getMaxTokens())
+                // Spring AI 的 OpenAI 客户端默认只给 60 秒请求超时。
+                // 多模态模型(要先「看」图再回答)比纯文本慢,60 秒容易掐断,
+                // 表现是「前端连接错误」而不是内容 —— 和 Anthropic 那边同一个坑。
+                .timeout(Duration.ofSeconds(resolveTimeoutSeconds(cfg)))
                 .build();
 
         return OpenAiChatModel.builder()

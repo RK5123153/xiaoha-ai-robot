@@ -55,6 +55,28 @@ app:
     # 会用 default-provider 的配置动态 build ChatModel,继承 apiKey / thinking budget 等所有 provider 字段。
     # 兜底模式下启动日志会打 [model-registry] 动态构建 passthrough ChatModel ...,便于排查。
 
+    # ─── provider: 阿里百炼 (OpenAI 兼容协议)—— 多模态 / 视觉模型 ────────
+    # 百炼的 OpenAI 兼容端点。base-url 要带 /v1,SDK 自己往后拼 /chat/completions:
+    #   完整地址 = https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
+    # 密钥:export DASHSCOPE_API_KEY=sk-xxx(百炼控制台申请)
+    # base-url 也可以用环境变量换(走网关 / 代理 / 本地 mock 时用得上)。
+    #
+    # ⚠️ 这个 provider 是给 /v9/ai/**(多模态)用的:
+    #    minimax:M3、deepseek 这些是**纯文本模型**,发图片过去会被厂商拒。
+    #    支持图片的模型才配进 app.multimodal.vision-providers。
+    bailian:
+      type: openai
+      base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      api-key: ${DASHSCOPE_API_KEY:}
+      temperature: 0.7
+      max-tokens: 4096
+      # 多模态模型要先「看」图再回答,比纯文本慢;Spring AI 的 OpenAI 客户端默认只给 60 秒
+      timeout-seconds: 240
+      default-model: qwen3.5-omni-flash
+      aliases:
+        qwen-omni: qwen3.5-omni-flash
+        qwen3.5-omni: qwen3.5-omni-flash
+
 #     ─── provider 2: DeepSeek (OpenAI 兼容协议) ─────────────────────────
 #     准备好 API key 后把整段注释去掉、改 key、Java 侧 buildChatModel 加 'openai' case 即可。
 #     deepseek:
