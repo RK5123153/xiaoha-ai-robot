@@ -155,6 +155,18 @@ app:
     max-conversations: 200
     max-messages: 50
 
+  # 文生图配置 —— /v10/ai/text2img
+  #
+  # default-provider:用哪个 provider 的图片模型(要在 app.models.<provider>.image 里配过)。
+  # storage-path:生成图落盘目录。
+  #   为什么落盘:厂商返回的是 OSS 签名链接,实测**只有 24 小时有效期** ——
+  #   直接返回给前端,第二天图就全裂了。所以生成后立刻下载存本地,对外给我们的链接。
+  # persist:false 的话就不落盘,只返回厂商的临时链接(省磁盘,但链接会过期)。
+  image-generation:
+    default-provider: minimax
+    storage-path: ./data/generated-images
+    persist: true
+
   # 多模态(看图说话)配置 —— /v9/ai/**
   #
   # default-model:默认用哪个多模态模型(走 app.models 的路由规则:

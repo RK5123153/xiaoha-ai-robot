@@ -51,6 +51,23 @@ app:
         # 想加新 alias 在这里追加一行,例如:
         # m4: MiniMax-M4         ← 一行搞定,Java 不动
 
+      # ─── 图片生成(文生图 /v10/ai/text2img)──────────────────────────
+      # 聊天模型和图片模型是两套东西:接口路径不同(/chat/completions vs /images/generations)、
+      # 模型名不同、参数不同,所以单独开一个节点,不跟上面的 chat 字段混着配。
+      #
+      # ⚠️ base-url 必须带 /v1:OpenAI Java SDK 在后面自己拼 /images/generations,
+      #    写成 https://api.minimaxi.com 会打到 .../images/generations → 404。
+      # ⚠️ 图片模型走 OpenAI 兼容协议,所以**不用**引 dashscope-sdk-java 那种厂商 SDK。
+      image:
+        base-url: https://api.minimaxi.com/v1
+        model: MiniMax-H3-Image        # 另一个可选:MiniMax-H3-Image-Highspeed(更快)
+        size: 1024x1024                # 默认分辨率(宽x高)
+        n: 1                           # 默认生成张数
+        # 图片模型自己的别名(和上面的聊天别名分开,避免两边撞名)
+        aliases:
+          h3-image: MiniMax-H3-Image
+          h3-image-fast: MiniMax-H3-Image-Highspeed
+
     # 临时试一个新模型 ID 又不想动 yml? 直接 ?model=<完整模型ID> 走 passthrough 兜底,
     # 会用 default-provider 的配置动态 build ChatModel,继承 apiKey / thinking budget 等所有 provider 字段。
     # 兜底模式下启动日志会打 [model-registry] 动态构建 passthrough ChatModel ...,便于排查。

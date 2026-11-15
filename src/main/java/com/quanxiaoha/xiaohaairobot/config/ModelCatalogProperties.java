@@ -72,6 +72,17 @@ public class ModelCatalogProperties {
         /** 用户别名 → 真实模型 ID 的映射,key 不区分大小写。 */
         private Map<String, String> aliases = new LinkedHashMap<>();
         /**
+         * 该 provider 的<b>图片生成</b>配置(文生图等,见 {@code /v10/ai/text2img})。
+         *
+         * <p>为什么单独开一个节点、而不是复用上面的 chat 字段:
+         * 聊天模型和图片模型是两套东西 —— 接口路径不同(OpenAI 兼容的
+         * {@code /chat/completions} vs {@code /images/generations})、模型名不同、
+         * 参数不同(分辨率 vs 温度)。混在一起迟早会配串。
+         *
+         * <p>没配这个节点的 provider 就是「不支持图片生成」。
+         */
+        private ImageConfig image;
+        /**
          * Anthropic extended thinking 的 token 预算。
          * <p>null 或 0 → 不启用;>= 1024 → 启用 thinking 并分配该数量的独立 thinking budget。
          * <p>目前 Spring AI 2.0 只对 AnthropicChatOptions 有意义(provider type=anthropic 时生效)。
@@ -99,5 +110,45 @@ public class ModelCatalogProperties {
 
         public Long getThinkingBudgetTokens() { return thinkingBudgetTokens; }
         public void setThinkingBudgetTokens(Long thinkingBudgetTokens) { this.thinkingBudgetTokens = thinkingBudgetTokens; }
+
+        public ImageConfig getImage() { return image; }
+        public void setImage(ImageConfig image) { this.image = image; }
+    }
+
+    /**
+     * 一个 provider 的图片生成配置(对应 yml 里 {@code models.<name>.image.*})。
+     *
+     * <p>用 OpenAI 兼容协议调用 {@code POST {base-url}/images/generations}。
+     * MiniMax 实测可用(模型 {@code MiniMax-H3-Image} / {@code MiniMax-H3-Image-Highspeed}),
+     * 所以<b>不需要</b>引入厂商 SDK,直接用 Spring AI 的 {@code OpenAiImageModel} 就行。
+     */
+    public static class ImageConfig {
+        /**
+         * 图片生成接口的根地址。
+         *
+         * <p>⚠️ <b>必须带 {@code /v1}</b>:OpenAI Java SDK 在 base-url 后面自己拼
+         * {@code /images/generations},写成 {@code https://api.minimaxi.com} 会打到
+         * {@code https://api.minimaxi.com/images/generations} → 404。
+         */
+        private String baseUrl;
+        /** 图片模型 ID(比如 {@code MiniMax-H3-Image}) */
+        private String model;
+        /** 默认分辨率,格式「宽x高」(比如 {@code 1024x1024}) */
+        private String size;
+        /** 默认生成张数 */
+        private Integer n;
+        /** 别名 → 真实图片模型 ID(和聊天模型的 aliases 分开,避免两边撞名) */
+        private Map<String, String> aliases = new LinkedHashMap<>();
+
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
+        public String getModel() { return model; }
+        public void setModel(String model) { this.model = model; }
+        public String getSize() { return size; }
+        public void setSize(String size) { this.size = size; }
+        public Integer getN() { return n; }
+        public void setN(Integer n) { this.n = n; }
+        public Map<String, String> getAliases() { return aliases; }
+        public void setAliases(Map<String, String> aliases) { this.aliases = aliases; }
     }
 }
