@@ -157,7 +157,20 @@ public class ChatClientConfig {
     @Bean
     public ChatClient chatClient(ChatModelRegistry registry, ModelCatalogProperties catalog) {
         String dp = catalog.getDefaultProvider();
+        // ⚠️ 这里原来没判空:default-provider 没配 / 配错名字 → 启动期 NPE,
+        //    报错信息完全看不出是「配置漏了」。改成明确的启动失败提示。
+        if (dp == null || dp.isBlank()) {
+            throw new IllegalStateException("app.default-provider 没配,无法确定默认模型");
+        }
         ProviderConfig cfg = catalog.getModels().get(dp);
+        if (cfg == null) {
+            throw new IllegalStateException(
+                    "app.default-provider='" + dp + "' 在 app.models 里找不到对应配置");
+        }
+        if (cfg.getDefaultModel() == null || cfg.getDefaultModel().isBlank()) {
+            throw new IllegalStateException(
+                    "app.models." + dp + ".default-model 没配,无法确定默认模型");
+        }
         ChatModel chatModel = registry.getOrBuild(dp, cfg.getDefaultModel());
 
         return ChatClient.builder(chatModel)

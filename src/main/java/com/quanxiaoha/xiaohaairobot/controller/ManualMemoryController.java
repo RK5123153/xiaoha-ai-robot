@@ -1,12 +1,14 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
+import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
 import com.quanxiaoha.xiaohaairobot.config.ManualChatMemoryStore;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
+import com.quanxiaoha.xiaohaairobot.support.LogSupport;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
@@ -81,6 +83,10 @@ import java.util.Map;
 @Tag(name = "对话 · 手写聊天记忆", description = "/v4/ai/** —— 手写 Map<chatId, List<Message>> 实现记忆,内存版,重启即丢")
 public class ManualMemoryController {
 
+    /** SSE 超时配置(app.sse.timeout-ms) */
+    @Resource
+    private SseProperties sseProps;
+
     private static final Logger log = LoggerFactory.getLogger(ManualMemoryController.class);
 
     /** 手写版聊天记忆仓库(纯内存) */
@@ -91,11 +97,6 @@ public class ManualMemoryController {
     @Resource
     private ChatModelRouter router;
 
-    /**
-     * SSE 整条流的超时(毫秒),来自 {@code app.sse-timeout-ms}。
-     */
-    @Value("${app.sse-timeout-ms:300000}")
-    private long sseTimeoutMs;
 
     /**
      * 普通对话 —— 手写版聊天记忆的完整流程。
@@ -124,20 +125,14 @@ public class ManualMemoryController {
             @RequestParam(value = "model", defaultValue = "") String model) {
         Resolved r = router.resolve(model);
         log.info("[v4-sync] provider={} model={} chatId={} message='{}'",
-                r.provider(), r.model(), chatId, abbr(message));
+                r.provider(), r.model(), chatId, LogSupport.abbr(message));
         ChatModel chatModel = router.chatModelOf(r);
 
         Prompt prompt = buildPrompt(chatId, message, system);
         ChatResponse response = chatModel.call(prompt);
 
         // ⚠️ 取正文要用「最后一个 Generation」,不是 getResult()(那是思考草稿)
-        String answer = ChatContentSupport.extractAnswer(response);
-        if (answer.isBlank()) {
-            String reason = ChatContentSupport.extractFinishReason(response);
-            log.warn("[v4-sync] 没有正文输出,chatId={} finishReason={}", chatId, reason);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    ChatContentSupport.emptyAnswerTip(reason));
-        }
+        String answer = ChatContentSupport.requireAnswer(response);
 
         // 调通了才写回:用户提问 + 助手正文,成对存
         memoryStore.appendTurn(chatId, message, answer);
@@ -161,22 +156,18 @@ public class ManualMemoryController {
             @RequestParam(value = "model", defaultValue = "") String model) {
         Resolved r = router.resolve(model);
         log.info("[v4-stream] provider={} model={} chatId={} message='{}'",
-                r.provider(), r.model(), chatId, abbr(message));
+                r.provider(), r.model(), chatId, LogSupport.abbr(message));
         ChatModel chatModel = router.chatModelOf(r);
 
         Prompt prompt = buildPrompt(chatId, message, system);
 
-        // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
-        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
-
-        SseChatSupport.pump(chatModel.stream(prompt), emitter,
+        // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
+        return SseChatSupport.stream(chatModel, prompt, sseProps.getTimeoutMs(),
                 // 流正常结束 → 正文完整了,写回这一轮
                 answer -> memoryStore.appendTurn(chatId, message, answer),
                 // 一条正文都没有 → 不写回(别把「思考」当成助手回复存进去)
-                reason -> log.warn("[v4-stream] 没有正文输出,chatId={} finishReason={}",
-                        chatId, reason));
-
-        return emitter;
+                reason -> log.warn("[v4-stream] 没有正文输出,chatId={} finishReason={} → {}",
+                        chatId, reason, ChatContentSupport.emptyAnswerTip(reason)));
     }
 
     /**
@@ -268,9 +259,4 @@ public class ManualMemoryController {
         return out;
     }
 
-    /** 日志里 message 太长容易刷屏,32 字符截断 */
-    private static String abbr(String s) {
-        if (s == null) return "";
-        return s.length() <= 32 ? s : s.substring(0, 32) + "...";
-    }
 }

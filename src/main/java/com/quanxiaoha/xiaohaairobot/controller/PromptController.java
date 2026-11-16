@@ -1,11 +1,14 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
+import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
+import com.quanxiaoha.xiaohaairobot.support.PromptOptionsSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
+import com.quanxiaoha.xiaohaairobot.support.LogSupport;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
@@ -85,19 +88,16 @@ import java.util.Map;
 @Tag(name = "对话 · Prompt 与消息角色", description = "/v3/ai/** —— Prompt 容器结构、动态系统角色、MessageType 角色说明")
 public class PromptController {
 
+    /** SSE 超时配置(app.sse.timeout-ms) */
+    @Resource
+    private SseProperties sseProps;
+
     private static final Logger log = LoggerFactory.getLogger(PromptController.class);
 
     /** 模型路由:把 {@code ?model=} 解析成 (provider, 模型 ID),再取到对应的 ChatModel */
     @Resource
     private ChatModelRouter router;
 
-    /**
-     * SSE 整条流的超时(毫秒),来自 {@code app.sse-timeout-ms}。
-     *
-     * <p>注意这是**总时限**不是空闲时限:模型先思考再吐字,中间可能一两分钟不出 chunk。
-     */
-    @Value("${app.sse-timeout-ms:300000}")
-    private long sseTimeoutMs;
 
     /**
      * 把 Prompt 的内部结构摊开 —— <b>只构造 Prompt,不调用模型</b>(不烧 token)。
@@ -168,21 +168,15 @@ public class PromptController {
             @RequestParam(value = "temperature", required = false) Double temperature,
             @RequestParam(value = "maxTokens", required = false) Integer maxTokens) {
         Resolved r = router.resolve(model);
-        log.info("[v3-sync] provider={} model={} message='{}'", r.provider(), r.model(), abbr(message));
+        log.info("[v3-sync] provider={} model={} message='{}'", r.provider(), r.model(), LogSupport.abbr(message));
         ChatModel chatModel = router.chatModelOf(r);
 
         ChatResponse response = chatModel.call(buildPrompt(chatModel, r, message, system, temperature, maxTokens));
         // 正文取 getResults() 的最后一个(Anthropic 非流式下思考 Generation 排在前面)
-        String answer = ChatContentSupport.extractAnswer(response);
+        String answer = ChatContentSupport.requireAnswer(response);
 
         // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens)。
         // 这种情况下返回空串前端只能看到空气泡,不如直接报错说清楚。
-        if (answer.isBlank()) {
-            String reason = ChatContentSupport.extractFinishReason(response);
-            log.warn("[v3-sync] 没有正文输出,finishReason={}", reason);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    ChatContentSupport.emptyAnswerTip(reason));
-        }
         return answer;
     }
 
@@ -197,22 +191,18 @@ public class PromptController {
             @RequestParam(value = "temperature", required = false) Double temperature,
             @RequestParam(value = "maxTokens", required = false) Integer maxTokens) {
         Resolved r = router.resolve(model);
-        log.info("[v3-stream] provider={} model={} message='{}'", r.provider(), r.model(), abbr(message));
+        log.info("[v3-stream] provider={} model={} message='{}'", r.provider(), r.model(), LogSupport.abbr(message));
 
         ChatModel chatModel = router.chatModelOf(r);
         Prompt prompt = buildPrompt(chatModel, r, message, system, temperature, maxTokens);
 
-        // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
-        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
-
-        SseChatSupport.pump(chatModel.stream(prompt), emitter,
+        // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
+        return SseChatSupport.stream(chatModel, prompt, sseProps.getTimeoutMs(),
                 answer -> {
                     // 本路径无状态,不需要写回记忆
                 },
                 reason -> log.warn("[v3-stream] 没有正文输出,finishReason={} → {}",
                         reason, ChatContentSupport.emptyAnswerTip(reason)));
-
-        return emitter;
     }
 
     /**
@@ -242,28 +232,13 @@ public class PromptController {
     /**
      * 在模型默认选项的基础上,叠加本次请求临时指定的采样参数。
      *
-     * <p>⚠️ max_tokens 是「思考 + 正文」的<b>总预算</b>。Anthropic 开了 extended thinking 时,
-     * 如果本次请求把 max_tokens 改到小于等于思考预算,模型会把额度全用来思考,
-     * 一个字正文都不吐(stop_reason=max_tokens)—— 这里提前拦下来,报 400 说明原因。
+     * <p>实现挪到了 {@link PromptOptionsSupport} —— {@code /v9/ai/**} 也用同一份,
+     * 免得「思考预算校验」这种规则在一条路径有、另一条路径没有。
      */
     private ChatOptions mergeOptions(ChatModel chatModel, Resolved resolved,
                                      Double temperature, Integer maxTokens) {
-        ChatOptions.Builder<?> builder = chatModel.getOptions().mutate();
-        if (temperature != null) {
-            builder.temperature(temperature);
-        }
-        if (maxTokens != null) {
-            Long thinkingBudget = router.thinkingBudgetOf(resolved.provider());
-            if (thinkingBudget != null && thinkingBudget > 0 && thinkingBudget >= maxTokens) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, String.format(
-                        "maxTokens=%d 太小了:provider '%s' 开着思考链,思考预算就是 %d tokens,"
-                                + "而 max_tokens 是「思考 + 正文」的总预算,必须比思考预算大,"
-                                + "否则模型会把额度全用来思考、正文一个字都不吐。",
-                        maxTokens, resolved.provider(), thinkingBudget));
-            }
-            builder.maxTokens(maxTokens);
-        }
-        return builder.build();
+        return PromptOptionsSupport.merge(chatModel, router.thinkingBudgetOf(resolved.provider()),
+                temperature, maxTokens);
     }
 
     /** 把生效中的 ChatOptions 摊成一张表(方便看本次请求到底用了什么参数) */
@@ -279,9 +254,4 @@ public class PromptController {
         return view;
     }
 
-    /** 日志里 message 太长容易刷屏,32 字符截断 */
-    private static String abbr(String s) {
-        if (s == null) return "";
-        return s.length() <= 32 ? s : s.substring(0, 32) + "...";
-    }
 }

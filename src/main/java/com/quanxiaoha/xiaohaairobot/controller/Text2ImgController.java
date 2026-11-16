@@ -1,8 +1,12 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
+import com.quanxiaoha.xiaohaairobot.config.ImageGenerationProperties;
 import com.quanxiaoha.xiaohaairobot.config.ImageModelRegistry;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
-import com.quanxiaoha.xiaohaairobot.support.GeneratedImageStore;
+import com.quanxiaoha.xiaohaairobot.config.ProviderSupport;
+import com.quanxiaoha.xiaohaairobot.support.GeneratedMediaStore;
+import com.quanxiaoha.xiaohaairobot.support.LogSupport;
+import com.quanxiaoha.xiaohaairobot.support.GeneratedMediaStore.Kind;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
@@ -81,25 +85,19 @@ public class Text2ImgController {
     @Resource
     private ImageModelRegistry imageRegistry;
 
-    /** 模型目录(查 provider 有没有配 key) */
+    /** 文生图配置(app.image-generation.*) */
     @Resource
-    private ModelCatalogProperties catalog;
+    private ImageGenerationProperties imgProps;
 
-    /** 本地生成图仓库(下载落盘 + 读取) */
+    /** provider 守门人(统一做「配了没 / 支不支持 / 配 key 了没」检查) */
     @Resource
-    private GeneratedImageStore imageStore;
+    private ProviderSupport providerSupport;
 
-    /** 默认用哪个 provider 的图片模型 */
-    @Value("${app.image-generation.default-provider:minimax}")
-    private String defaultProvider;
+    /** 生成产物落盘仓库(图 / 音频 / 视频共用一个) */
+    @Resource
+    private GeneratedMediaStore mediaStore;
 
-    /**
-     * 是否把生成的图下载到本地保存。
-     *
-     * <p>关掉的话只返回厂商的临时链接(24 小时后失效)。
-     */
-    @Value("${app.image-generation.persist:true}")
-    private boolean persistByDefault;
+
 
     // ────────────────────────── 文生图 ──────────────────────────
 
@@ -132,11 +130,13 @@ public class Text2ImgController {
      */
     @PostMapping("/text2img")
     public Map<String, Object> text2imgPost(@RequestBody Text2ImgRequest request) {
-        if (request == null || request.prompt() == null || request.prompt().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "prompt 不能为空");
-        }
-        return generate(request.prompt(), request.provider(), request.model(),
-                request.size(), request.n(), request.persist());
+        // 空校验统一放在 generate 里(GET / POST 两个入口共用,避免写两遍)
+        return generate(request == null ? null : request.prompt(),
+                request == null ? null : request.provider(),
+                request == null ? null : request.model(),
+                request == null ? null : request.size(),
+                request == null ? null : request.n(),
+                request == null ? null : request.persist());
     }
 
     /** POST 请求体 */
@@ -149,12 +149,12 @@ public class Text2ImgController {
     /**
      * 读取本地保存的生成图。
      *
-     * <p>文件名只允许字母数字和 {@code . _ -}(在 {@code GeneratedImageStore} 里校验),
+     * <p>文件名只允许字母数字和 {@code . _ -}(在 {@code GeneratedMediaStore} 里校验),
      * 挡掉路径穿越。
      */
     @GetMapping("/image/{name}")
     public ResponseEntity<org.springframework.core.io.Resource> image(@PathVariable String name) {
-        org.springframework.core.io.Resource resource = imageStore.load(name);
+        org.springframework.core.io.Resource resource = mediaStore.load(Kind.IMAGE, name);
         if (resource == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "生成图不存在:" + name);
         }
@@ -188,20 +188,9 @@ public class Text2ImgController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "prompt 不能为空");
         }
 
-        String providerName = (providerParam == null || providerParam.isBlank()) ? defaultProvider : providerParam;
-        if (!imageRegistry.supports(providerName)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, String.format(
-                    "provider '%s' 没有配置图片生成(app.models.%s.image)。"
-                            + "当前支持图片生成的 provider:%s",
-                    providerName, providerName, supportedProviders()));
-        }
-
-        ModelCatalogProperties.ProviderConfig cfg = catalog.getModels().get(providerName);
-        if (cfg == null || cfg.getApiKey() == null || cfg.getApiKey().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "provider '" + providerName + "' 没有配置 API key(app.models." + providerName + ".api-key),"
-                            + "厂商会直接拒绝(401)");
-        }
+        String providerName = (providerParam == null || providerParam.isBlank()) ? imgProps.getDefaultProvider() : providerParam;
+        providerSupport.requireCapability(providerName, "图片生成");
+        providerSupport.requireApiKey(providerName);
 
         String modelId = imageRegistry.resolveModelId(providerName, modelParam);
         OpenAiImageModel imageModel = imageRegistry.getOrBuild(providerName, modelId);
@@ -213,7 +202,7 @@ public class Text2ImgController {
         ModelCatalogProperties.ImageConfig imgCfg = imageRegistry.imageConfigOf(providerName);
         String size = (sizeParam == null || sizeParam.isBlank()) ? imgCfg.getSize() : sizeParam;
         Integer n = (nParam != null) ? nParam : imgCfg.getN();
-        boolean persist = (persistParam != null) ? persistParam : persistByDefault;
+        boolean persist = (persistParam != null) ? persistParam : imgProps.isPersist();
 
         // 本次请求的选项 = 模型默认选项 + 本次覆盖。
         // ⚠️ 必须 from(默认选项) 再改:new 一个空 options 会把 apiKey / baseUrl / model 全丢掉,
@@ -229,7 +218,7 @@ public class Text2ImgController {
         OpenAiImageOptions options = optionsBuilder.build();
 
         log.info("[v10] 文生图 provider={} model={} size={} n={} persist={} prompt='{}'",
-                providerName, modelId, size, n, persist, abbr(prompt));
+                providerName, modelId, size, n, persist, LogSupport.abbr(prompt));
 
         ImageResponse response;
         try {
@@ -257,13 +246,19 @@ public class Text2ImgController {
             item.put("providerUrl", providerUrl);
 
             if (persist && b64 != null && !b64.isBlank()) {
-                // responseFormat 配成 b64_json 时厂商直接给 base64,不用下载,直接落盘
-                String saved = imageStore.save(Base64.getDecoder().decode(b64), "jpg");
+                // responseFormat 配成 b64_json 时厂商直接给 base64,不用下载,直接落盘。
+                // ⚠️ 扩展名按**文件头 magic**判断,不写死 "jpg":
+                //    厂商真返回 PNG 时,写死 jpg 会导致落盘文件后缀与真实格式不符,
+                //    读取时按后缀给 Content-Type: image/jpeg → 浏览器拿 JPEG 解 PNG → 坏图。
+                byte[] bytes = Base64.getDecoder().decode(b64);
+                String saved = mediaStore.save(Kind.IMAGE, bytes,
+                        GeneratedMediaStore.detectImageExtension(bytes));
                 item.put("url", "/v10/ai/image/" + saved);
                 item.put("saved", true);
             }
             else if (persist && providerUrl != null && !providerUrl.isBlank()) {
-                String saved = imageStore.downloadAndSave(providerUrl, "jpg");
+                // 扩展名同样靠 magic 判断(下载完才知道真实格式)
+                String saved = mediaStore.downloadAndSave(Kind.IMAGE, providerUrl, null);
                 if (saved != null) {
                     item.put("url", "/v10/ai/image/" + saved);
                     item.put("saved", true);
@@ -300,22 +295,5 @@ public class Text2ImgController {
         return result;
     }
 
-    /** 当前支持图片生成的 provider 列表(报错时提示用) */
-    private List<String> supportedProviders() {
-        List<String> names = new ArrayList<>();
-        catalog.getModels().forEach((name, cfg) -> {
-            if (cfg.getImage() != null) {
-                names.add(name);
-            }
-        });
-        return names;
-    }
 
-    /** 日志里 prompt 太长容易刷屏,40 字符截断 */
-    private static String abbr(String s) {
-        if (s == null) {
-            return "";
-        }
-        return s.length() <= 40 ? s : s.substring(0, 40) + "...";
-    }
 }

@@ -1,8 +1,11 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.content.Media;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.Resource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.MediaTypeFactory;
 import org.springframework.util.MimeType;
@@ -10,6 +13,9 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Base64;
 import java.util.Locale;
 
 /**
@@ -30,6 +36,8 @@ import java.util.Locale;
  */
 public final class MediaSupport {
 
+    private static final Logger log = LoggerFactory.getLogger(MediaSupport.class);
+
     private MediaSupport() {
     }
 
@@ -43,6 +51,40 @@ public final class MediaSupport {
 
     /** classpath 下内置示例图所在目录(不带前导斜杠) */
     private static final String DEFAULT_IMAGE_DIR = "images/";
+
+    /**
+     * 允许用 {@code file:} 读取的本地根目录。
+     *
+     * <p>为什么要有这个限制:{@code file:} 分支的入参来自 HTTP 参数
+     * ({@code ?image=file:/任意路径}),不限制根目录就是「任意本地文件读取」——
+     * 文件内容会被 base64 后发给第三方模型厂商,属于实打实的信息泄露。
+     */
+    private static final Path ALLOWED_LOCAL_ROOT = Paths.get("./data").toAbsolutePath().normalize();
+
+    /**
+     * 图片大小上限检查(按资源探大小)。
+     *
+     * <p>⚠️ 原来只有「上传」分支查大小,{@code file:} / {@code classpath:} 分支不查 ——
+     * 一张大图会被整个读进内存再 base64(体积膨胀 1/3),能直接把堆撑爆。
+     */
+    private static void requireSize(Resource resource) {
+        try {
+            requireSize(resource.contentLength());
+        }
+        catch (IOException e) {
+            // 读不到大小就不拦(交给后面的读取去报错),别因为一次探测失败把正常请求毙了
+            log.debug("[media] 读不到图片大小,跳过大小检查: {}", e.getMessage());
+        }
+    }
+
+    /** 图片大小上限检查 */
+    private static void requireSize(long size) {
+        if (size > MAX_IMAGE_BYTES) {
+            throw new IllegalArgumentException(String.format(
+                    "图片太大:%.1f MB,上限 %.0f MB", size / 1024.0 / 1024.0,
+                    MAX_IMAGE_BYTES / 1024.0 / 1024.0));
+        }
+    }
 
     /**
      * 按「引用」解析图片。支持四种写法:
@@ -78,16 +120,26 @@ public final class MediaSupport {
             if (!resource.exists()) {
                 throw new IllegalArgumentException("classpath 里没有这个图片:" + path);
             }
+            requireSize(resource);
             return new Media(guessMimeType(path, null), resource);
         }
 
         // 3) 本地文件
+        //    ⚠️ 必须限制在允许的根目录内:这个分支的入参是 HTTP 参数
+        //    (?image=file:/etc/xxx.png),不限制就等于开了一个「任意本地文件读取」的口子 ——
+        //    文件会被 base64 后发给第三方模型厂商。实测这类漏洞项目里踩过。
         if (s.startsWith("file:")) {
             String path = s.substring("file:".length());
-            FileSystemResource resource = new FileSystemResource(path);
+            Path resolved = Paths.get(path).toAbsolutePath().normalize();
+            if (!resolved.startsWith(ALLOWED_LOCAL_ROOT)) {
+                throw new IllegalArgumentException(String.format(
+                        "本地图片只允许从 %s 目录下读(防任意文件读取)", ALLOWED_LOCAL_ROOT));
+            }
+            FileSystemResource resource = new FileSystemResource(resolved);
             if (!resource.exists()) {
                 throw new IllegalArgumentException("本地文件不存在:" + path);
             }
+            requireSize(resource);
             return new Media(guessMimeType(path, null), resource);
         }
 
@@ -96,6 +148,7 @@ public final class MediaSupport {
         if (!resource.exists()) {
             throw new IllegalArgumentException("classpath 里没有这个图片:images/" + s);
         }
+        requireSize(resource);
         return new Media(guessMimeType(s, null), resource);
     }
 
@@ -131,6 +184,29 @@ public final class MediaSupport {
         }
         // ByteArrayResource → Media 构造时会把内容读成 byte[] → OpenAI 协议转成 base64 data URL
         return new Media(mimeType, new ByteArrayResource(bytes));
+    }
+
+    /**
+     * 把 {@link Media} 转成「可以直接发给厂商」的图片引用。
+     *
+     * <ul>
+     *   <li>本地图片({@code data} 是 byte[])→ base64 data URL
+     *       ({@code data:image/jpeg;base64,...})</li>
+     *   <li>网络图片({@code data} 是 URI / URL 字符串)→ 原样返回,让厂商自己去拉</li>
+     * </ul>
+     *
+     * <p>图生视频(首帧图)用的就是这个 —— 厂商的接口接受这两种形式。
+     */
+    public static String toDataUrl(Media media) {
+        Object data = media.getData();
+        if (data instanceof byte[] bytes) {
+            return "data:" + media.getMimeType() + ";base64,"
+                    + Base64.getEncoder().encodeToString(bytes);
+        }
+        if (data instanceof URI uri) {
+            return uri.toString();
+        }
+        return String.valueOf(data);
     }
 
     /**

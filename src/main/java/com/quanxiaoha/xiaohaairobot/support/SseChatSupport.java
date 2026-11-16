@@ -1,6 +1,8 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
 
@@ -28,7 +30,31 @@ import java.util.function.Consumer;
  */
 public final class SseChatSupport {
 
+    private static final org.slf4j.Logger logger =
+            org.slf4j.LoggerFactory.getLogger(SseChatSupport.class);
+
     private SseChatSupport() {
+    }
+
+    /**
+     * 「建 emitter + 订阅模型流」一步到位 —— 8 条对话路径都这么用。
+     *
+     * <p>抽出来的原因:每条路径原来都写一遍
+     * {@code new SseEmitter(timeout)} + {@code pump(chatModel.stream(prompt), emitter, …)},
+     * 只有超时值和两个回调不一样。样板重复 8 份,改一处行为要改 8 处。
+     *
+     * @param chatModel 模型
+     * @param prompt    本次请求
+     * @param timeoutMs SSE 超时(毫秒)
+     * @param onAnswer  流正常结束且有正文时的回调(参数是完整正文)
+     * @param onEmpty   流正常结束但没有正文时的回调(参数是结束原因)
+     * @return 已经开跑的 emitter
+     */
+    public static SseEmitter stream(ChatModel chatModel, Prompt prompt, long timeoutMs,
+                                    Consumer<String> onAnswer, Consumer<String> onEmpty) {
+        SseEmitter emitter = new SseEmitter(timeoutMs);
+        pump(chatModel.stream(prompt), emitter, onAnswer, onEmpty);
+        return emitter;
     }
 
     /**

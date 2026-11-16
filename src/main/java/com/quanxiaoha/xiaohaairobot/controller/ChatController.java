@@ -1,10 +1,12 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
+import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
+import com.quanxiaoha.xiaohaairobot.support.LogSupport;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
@@ -73,6 +75,10 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @Tag(name = "对话 · ChatModel 直连", description = "/ai/** —— 直接拿 ChatModel,可读 metadata(深度思考标记等)")
 public class ChatController {
 
+    /** SSE 超时配置(app.sse.timeout-ms) */
+    @Resource
+    private SseProperties sseProps;
+
     private static final Logger log = LoggerFactory.getLogger(ChatController.class);
 
     /**
@@ -92,14 +98,6 @@ public class ChatController {
     @Resource
     private ChatModelRouter router;
 
-    /**
-     * SSE 整条流的超时(毫秒),来自 {@code app.sse-timeout-ms}。
-     *
-     * <p>注意这是**总时限**不是空闲时限:模型先思考再吐字,中间可能一两分钟不出 chunk,
-     * 超时值太小会把流掐断,前端看到的是「连接错误」而不是内容。
-     */
-    @Value("${app.sse-timeout-ms:300000}")
-    private long sseTimeoutMs;
 
     /** 构造带 system 角色设定的 Prompt */
     private Prompt buildPrompt(String message) {
@@ -114,20 +112,14 @@ public class ChatController {
             @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
             @RequestParam(value = "model", defaultValue = "") String model) {
         Resolved r = router.resolve(model);
-        log.info("[sync] provider={} model={} message='{}'", r.provider(), r.model(), abbr(message));
+        log.info("[sync] provider={} model={} message='{}'", r.provider(), r.model(), LogSupport.abbr(message));
         ChatModel chatModel = router.chatModelOf(r);
         ChatResponse response = chatModel.call(buildPrompt(message));
         // 正文取 getResults() 的最后一个(Anthropic 非流式下思考 Generation 排在前面)
-        String answer = ChatContentSupport.extractAnswer(response);
+        String answer = ChatContentSupport.requireAnswer(response);
 
         // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens)。
         // 这种情况下返回空串前端只能看到空气泡,不如直接报错说清楚。
-        if (answer.isBlank()) {
-            String reason = ChatContentSupport.extractFinishReason(response);
-            log.warn("[sync] 没有正文输出,finishReason={}", reason);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    ChatContentSupport.emptyAnswerTip(reason));
-        }
         return answer;
     }
 
@@ -143,26 +135,18 @@ public class ChatController {
             @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
             @RequestParam(value = "model", defaultValue = "") String model) {
         Resolved r = router.resolve(model);
-        log.info("[stream] provider={} model={} message='{}'", r.provider(), r.model(), abbr(message));
+        log.info("[stream] provider={} model={} message='{}'", r.provider(), r.model(), LogSupport.abbr(message));
 
         // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
-        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
         ChatModel chatModel = router.chatModelOf(r);
 
         // 事件分流(正文 / thinking / error)由 SseChatSupport 统一处理,三条路径行为一致
-        SseChatSupport.pump(chatModel.stream(buildPrompt(message)), emitter,
+        return SseChatSupport.stream(chatModel, buildPrompt(message), sseProps.getTimeoutMs(),
                 answer -> {
                     // 本路径无状态,不需要写回记忆,正文留在这里只是为了让回调语义统一
                 },
                 reason -> log.warn("[stream] 没有正文输出,finishReason={} → {}",
                         reason, ChatContentSupport.emptyAnswerTip(reason)));
-
-        return emitter;
     }
 
-    /** 日志里 message 太长容易刷屏,32 字符截断 */
-    private static String abbr(String s) {
-        if (s == null) return "";
-        return s.length() <= 32 ? s : s.substring(0, 32) + "...";
-    }
 }

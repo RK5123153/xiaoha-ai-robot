@@ -1,6 +1,5 @@
 package com.quanxiaoha.xiaohaairobot.config;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
@@ -32,35 +31,20 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @Configuration
 public class CorsConfig implements WebMvcConfigurer {
 
-    /**
-     * 允许的来源,逗号分隔。{@code *} 表示不限制。
-     *
-     * <p>Spring 的 String → String[] 转换按逗号切分,所以
-     * {@code app.cors.allowed-origin-patterns: "https://a.com,https://b.com"}
-     * 会变成两个 pattern。
-     */
-    @Value("${app.cors.allowed-origin-patterns:*}")
-    private String[] allowedOriginPatterns;
+    /** CORS 配置(app.cors.*) */
+    private final CorsProperties props;
 
-    /** 允许的 HTTP 方法,逗号分隔。 */
-    @Value("${app.cors.allowed-methods:GET,POST,PUT,DELETE,OPTIONS}")
-    private String[] allowedMethods;
-
-    /** 是否允许携带 Cookie / 认证信息。 */
-    @Value("${app.cors.allow-credentials:true}")
-    private boolean allowCredentials;
-
-    /** 预检请求缓存时长(秒)。 */
-    @Value("${app.cors.max-age-seconds:3600}")
-    private long maxAgeSeconds;
+    public CorsConfig(CorsProperties props) {
+        this.props = props;
+    }
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {
         registry.addMapping("/**") // 匹配所有路径
-                .allowedOriginPatterns(allowedOriginPatterns)
-                .allowedMethods(allowedMethods)
+                .allowedOriginPatterns(props.getAllowedOriginPatterns().toArray(new String[0]))
+                .allowedMethods(props.getAllowedMethods().toArray(new String[0]))
                 .allowedHeaders("*") // 允许所有请求头
-                .allowCredentials(allowCredentials)
-                .maxAge(maxAgeSeconds);
+                .allowCredentials(props.isAllowCredentials())
+                .maxAge(props.getMaxAgeSeconds());
     }
 }

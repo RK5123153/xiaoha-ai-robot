@@ -1,13 +1,16 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
+import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import com.quanxiaoha.xiaohaairobot.config.MultimodalProperties;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.MediaSupport;
+import com.quanxiaoha.xiaohaairobot.support.PromptOptionsSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
+import com.quanxiaoha.xiaohaairobot.support.LogSupport;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
@@ -91,6 +94,10 @@ import java.util.List;
 @Tag(name = "对话 · 多模态(看图说话)", description = "/v9/ai/** —— 带图片提问,让多模态模型识别 / 描述图片内容")
 public class MultimodalController {
 
+    /** SSE 超时配置(app.sse.timeout-ms) */
+    @Resource
+    private SseProperties sseProps;
+
     private static final Logger log = LoggerFactory.getLogger(MultimodalController.class);
 
     /** 模型路由:把 {@code ?model=} 解析成 (provider, 模型 ID) */
@@ -105,13 +112,6 @@ public class MultimodalController {
     @Resource
     private MultimodalProperties multimodal;
 
-    /**
-     * SSE 整条流的超时(毫秒),来自 {@code app.sse-timeout-ms}。
-     *
-     * <p>多模态模型要先「看」图再回答,比纯文本慢一些,这个时限是整条流的总时限。
-     */
-    @Value("${app.sse-timeout-ms:300000}")
-    private long sseTimeoutMs;
 
     // ────────────────────────── 流式 ──────────────────────────
 
@@ -139,18 +139,14 @@ public class MultimodalController {
         ChatModel chatModel = router.chatModelOf(r);
 
         log.info("[v9-stream] provider={} model={} image={} message='{}'",
-                r.provider(), r.model(), describe(image, media), abbr(message));
+                r.provider(), r.model(), describe(image, media), LogSupport.abbr(message));
 
         Prompt prompt = buildPrompt(chatModel, r, message, system, media, temperature, maxTokens);
-        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
-        SseChatSupport.pump(
-                chatModel.stream(prompt),
-                emitter,
+        return SseChatSupport.stream(chatModel, prompt, sseProps.getTimeoutMs(),
                 // 本路径无状态,没有记忆要写回
                 answer -> { },
                 reason -> log.warn("[v9-stream] 没有正文输出,finishReason={} → {}",
                         reason, ChatContentSupport.emptyAnswerTip(reason)));
-        return emitter;
     }
 
     /**
@@ -174,17 +170,13 @@ public class MultimodalController {
         ChatModel chatModel = router.chatModelOf(r);
 
         log.info("[v9-upload] provider={} model={} file={} size={}B message='{}'",
-                r.provider(), r.model(), file.getOriginalFilename(), file.getSize(), abbr(message));
+                r.provider(), r.model(), file.getOriginalFilename(), file.getSize(), LogSupport.abbr(message));
 
         Prompt prompt = buildPrompt(chatModel, r, message, system, media, temperature, maxTokens);
-        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
-        SseChatSupport.pump(
-                chatModel.stream(prompt),
-                emitter,
+        return SseChatSupport.stream(chatModel, prompt, sseProps.getTimeoutMs(),
                 answer -> { },
                 reason -> log.warn("[v9-upload] 没有正文输出,finishReason={} → {}",
                         reason, ChatContentSupport.emptyAnswerTip(reason)));
-        return emitter;
     }
 
     // ────────────────────────── 同步 ──────────────────────────
@@ -208,16 +200,10 @@ public class MultimodalController {
         ChatModel chatModel = router.chatModelOf(r);
 
         log.info("[v9-sync] provider={} model={} image={} message='{}'",
-                r.provider(), r.model(), describe(image, media), abbr(message));
+                r.provider(), r.model(), describe(image, media), LogSupport.abbr(message));
 
         ChatResponse response = chatModel.call(buildPrompt(chatModel, r, message, system, media, temperature, maxTokens));
-        String answer = ChatContentSupport.extractAnswer(response);
-        if (answer.isBlank()) {
-            String reason = ChatContentSupport.extractFinishReason(response);
-            log.warn("[v9-sync] 没有正文输出,finishReason={}", reason);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    ChatContentSupport.emptyAnswerTip(reason));
-        }
+        String answer = ChatContentSupport.requireAnswer(response);
         return answer;
     }
 
@@ -301,7 +287,7 @@ public class MultimodalController {
         return new Prompt(List.of(
                 new SystemMessage(ChatClientConfig.composeSystem(system)),
                 user.build()),
-                mergeOptions(chatModel, temperature, maxTokens));
+                mergeOptions(chatModel, r, temperature, maxTokens));
     }
 
     /**
@@ -315,16 +301,12 @@ public class MultimodalController {
      * Spring AI 的请求参数只从 {@code Prompt} 的 {@code ChatOptions} 里读,
      * 消息 metadata 里放 temperature 不会生效。这里走正规途径。
      */
-    private org.springframework.ai.chat.prompt.ChatOptions mergeOptions(ChatModel chatModel,
+    private org.springframework.ai.chat.prompt.ChatOptions mergeOptions(ChatModel chatModel, Resolved r,
                                                                       Double temperature, Integer maxTokens) {
-        var builder = chatModel.getOptions().mutate();
-        if (temperature != null) {
-            builder.temperature(temperature);
-        }
-        if (maxTokens != null) {
-            builder.maxTokens(maxTokens);
-        }
-        return builder.build();
+        // 与 /v3/ai/** 共用同一份实现 —— 以前这里漏了「思考预算校验」,
+        // 同一个坑在一条路径堵了、在另一条路径没堵。
+        return PromptOptionsSupport.merge(chatModel, router.thinkingBudgetOf(r.provider()),
+                temperature, maxTokens);
     }
 
     /** 日志里描述图片来源 */
@@ -339,9 +321,4 @@ public class MultimodalController {
         return requested + "(" + data + ")";
     }
 
-    /** 日志里 message 太长容易刷屏,32 字符截断 */
-    private static String abbr(String s) {
-        if (s == null) return "";
-        return s.length() <= 32 ? s : s.substring(0, 32) + "...";
-    }
 }

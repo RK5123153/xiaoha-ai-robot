@@ -103,9 +103,10 @@ public class ChatModelRegistry {
 
         log.info("[model-registry] 动态构建 passthrough ChatModel: provider='{}' model='{}'",
                 providerName, modelId);
-        cm = buildChatModel(providerName, cfg, modelId);
-        chatModels.put(keyOf(providerName, modelId), cm);
-        return cm;
+        // ⚠️ 用 computeIfAbsent 而不是 put:并发下两个线程会各建一个 ChatModel,
+        //    后写的覆盖先写的,先拿到返回值的那一方手里的对象不在 map 里。
+        return chatModels.computeIfAbsent(keyOf(providerName, modelId),
+                k -> buildChatModel(providerName, cfg, modelId));
     }
 
     private static String keyOf(String provider, String model) {

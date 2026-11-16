@@ -62,7 +62,7 @@ public class ChatModelRouter {
             if (aliases == null) {
                 continue;
             }
-            String actual = aliases.get(probe);
+            String actual = lookupAlias(aliases, probe);
             if (actual != null) {
                 return new Resolved(e.getKey(), actual);
             }
@@ -71,6 +71,31 @@ public class ChatModelRouter {
         // (4) 兜底:走 default-provider,原输入原样作为 model ID 透传
         Resolved fb = resolveDefault();
         return new Resolved(fb.provider(), input);
+    }
+
+    /**
+     * 在别名表里查一个别名 —— <b>大小写不敏感</b>。
+     *
+     * <p>⚠️ 别名表在 yml 里是用户手写的,可能写成 {@code M3} / {@code H3-Image};
+     * 而调用方传的 {@code ?model=} 我们统一转小写。
+     * 如果只转输入不转表,yml 里写大写的别名就永远匹配不上
+     * (而 {@code ModelCatalogProperties} 的注释明确写着「key 不区分大小写」)。
+     *
+     * @param aliases 别名表
+     * @param probe   已转小写的查找键
+     * @return 命中的真实模型 ID;没命中返回 null
+     */
+    private static String lookupAlias(Map<String, String> aliases, String probe) {
+        String actual = aliases.get(probe);
+        if (actual != null) {
+            return actual;
+        }
+        for (Map.Entry<String, String> e : aliases.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(probe)) {
+                return e.getValue();
+            }
+        }
+        return null;
     }
 
     /** 默认路由:app.default-provider 的 default-model */

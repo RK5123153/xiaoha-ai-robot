@@ -2,6 +2,7 @@ package com.quanxiaoha.xiaohaairobot.config;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quanxiaoha.xiaohaairobot.support.JsonSupport;
 import org.springframework.ai.chat.memory.ChatMemoryRepository;
 import org.springframework.ai.chat.messages.AbstractMessage;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -36,7 +37,8 @@ import java.util.stream.Stream;
 public class FileChatMemoryRepository implements ChatMemoryRepository {
 
     private final Path storageDir;
-    private final ObjectMapper mapper = new ObjectMapper();
+    /** 共享的 Jackson 2 mapper(见 JsonSupport) */
+    private final ObjectMapper mapper = JsonSupport.mapper();
     private final Object lock = new Object();
 
     public FileChatMemoryRepository(String storagePath) {

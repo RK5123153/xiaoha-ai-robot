@@ -1,6 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
+import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
 import com.quanxiaoha.xiaohaairobot.config.PromptTemplateProperties;
@@ -100,6 +101,10 @@ import java.util.Set;
 @Tag(name = "对话 · 提示词模板", description = "/v7/ai/** —— 从 .st 文件加载提示词模板,支持自定义占位符与多角色")
 public class PromptTemplateController {
 
+    /** SSE 超时配置(app.sse.timeout-ms) */
+    @Resource
+    private SseProperties sseProps;
+
     private static final Logger log = LoggerFactory.getLogger(PromptTemplateController.class);
 
     /**
@@ -121,11 +126,6 @@ public class PromptTemplateController {
     @Resource
     private ChatModelRouter router;
 
-    /**
-     * SSE 整条流的超时(毫秒),来自 {@code app.sse-timeout-ms}。
-     */
-    @Value("${app.sse-timeout-ms:300000}")
-    private long sseTimeoutMs;
 
     /**
      * 模板化对话(流式)。
@@ -158,17 +158,36 @@ public class PromptTemplateController {
                 template, r.provider(), r.model(), variables.keySet());
         ChatModel chatModel = router.chatModelOf(r);
 
-        // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
-        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
-
-        SseChatSupport.pump(chatModel.stream(buildPrompt(rendered, system)), emitter,
+        // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
+        return SseChatSupport.stream(chatModel, buildPrompt(rendered, system), sseProps.getTimeoutMs(),
                 answer -> {
                     // 本路径无状态,不需要写回记忆
                 },
-                reason -> log.warn("[v7-stream] 没有正文输出,template={} finishReason={}",
-                        template, reason));
+                reason -> log.warn("[v7-stream] 没有正文输出,template={} finishReason={} → {}",
+                        template, reason, ChatContentSupport.emptyAnswerTip(reason)));
+    }
 
-        return emitter;
+    /**
+     * 从请求体里取模板变量。
+     *
+     * <p>⚠️ 以前是直接强转 {@code (Map<String, Object>) body.getOrDefault("variables", Map.of())}:
+     * <ul>
+     *   <li>{@code "variables": null} → getOrDefault 返回 null → 后面 NPE</li>
+     *   <li>{@code "variables": ["a","b"]}(传成了数组)→ ClassCastException → 500</li>
+     * </ul>
+     * 现在类型不对就当没传,并给出明确提示。
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> variablesFromBody(Map<String, Object> body) {
+        Object raw = body.get("variables");
+        if (raw == null) {
+            return Map.of();
+        }
+        if (raw instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
+        }
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "variables 必须是一个对象(键值对),现在收到的是 " + raw.getClass().getSimpleName());
     }
 
     /**
@@ -187,8 +206,7 @@ public class PromptTemplateController {
     @PostMapping("/generate")
     public String generate(@RequestBody Map<String, Object> body) {
         String template = String.valueOf(body.getOrDefault("template", DEFAULT_TEMPLATE));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> variables = (Map<String, Object>) body.getOrDefault("variables", Map.of());
+        Map<String, Object> variables = variablesFromBody(body);
         String model = String.valueOf(body.getOrDefault("model", ""));
         String system = String.valueOf(body.getOrDefault("system", ""));
 
@@ -201,13 +219,7 @@ public class PromptTemplateController {
 
         ChatResponse response = chatModel.call(buildPrompt(rendered, system));
         // ⚠️ 取正文要取最后一个 Generation(见 ChatContentSupport),getResult() 拿到的是思考草稿
-        String answer = ChatContentSupport.extractAnswer(response);
-        if (answer.isBlank()) {
-            String reason = ChatContentSupport.extractFinishReason(response);
-            log.warn("[v7-sync] 没有正文输出,template={} finishReason={}", template, reason);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    ChatContentSupport.emptyAnswerTip(reason));
-        }
+        String answer = ChatContentSupport.requireAnswer(response);
         return answer;
     }
 

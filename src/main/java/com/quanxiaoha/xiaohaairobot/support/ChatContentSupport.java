@@ -52,7 +52,12 @@ public final class ChatContentSupport {
             return null;
         }
         AssistantMessage output = cr.getResult().getOutput();
+        // ⚠️ metadata 可能为 null(某些 provider 的空帧不带 metadata)——
+        //    这里之前没判空,直接 .get() 就是 NPE。
         Map<String, Object> metadata = output.getMetadata();
+        if (metadata == null) {
+            metadata = Map.of();
+        }
 
         // —— 情况 1:OpenAI 协议,思考文本在 metadata["reasoningContent"] ——
         Object reasoningObj = metadata.get("reasoningContent");
@@ -113,19 +118,47 @@ public final class ChatContentSupport {
     /**
      * 取模型的结束原因(stop_reason),例如 {@code end_turn} / {@code max_tokens}。
      *
-     * <p>Anthropic 协议下这个值挂在最后一个分片 / 最后一个 Generation 上;
-     * 拿不到时返回 null(别把它当成 "max_tokens",两者含义完全不同)。
+     * <p>Anthropic 协议下这个值挂在<b>最后一个</b> Generation 上
+     * (非流式响应里,思考 Generation 排在前面、正文 Generation 排在最后,
+     * finish_reason 跟着最后一个走)。
+     * ⚠️ 之前这里用的是 {@code getResult()}(<b>第一个</b> Generation)——
+     *    和本类自己的注释「非流式下不能用 getResult()」自相矛盾,
+     *    非流式路径下会取不到值(取成 null),于是「被 max_tokens 截断」这个诊断信息丢了。
+     *
+     * <p>拿不到时返回 null(别把它当成 "max_tokens",两者含义完全不同)。
      */
     public static String extractFinishReason(ChatResponse cr) {
-        if (cr == null) {
+        if (cr == null || cr.getResults() == null || cr.getResults().isEmpty()) {
             return null;
         }
-        Generation gen = cr.getResult();
-        if (gen == null || gen.getMetadata() == null) {
+        Generation last = cr.getResults().get(cr.getResults().size() - 1);
+        if (last == null || last.getMetadata() == null) {
             return null;
         }
-        String reason = gen.getMetadata().getFinishReason();
+        String reason = last.getMetadata().getFinishReason();
         return (reason == null || reason.isBlank()) ? null : reason;
+    }
+
+    /**
+     * 取正文;正文为空时直接抛异常 —— 各条对话路径的「模型没吐出正文」都是这 5 行,
+     * 抽到这里省掉 6 份重复。
+     *
+     * <p>⚠️ 分层上的取舍:support 层抛了 HTTP 异常。本项目所有控制器的错误出口
+     * 都是 {@code ResponseStatusException},统一在这里抛,错误形状才一致。
+     * (真要严格分层,应该抛业务异常,由 {@code @RestControllerAdvice} 翻译成 HTTP 状态码。)
+     *
+     * @param cr 模型响应
+     * @return 正文(非空)
+     * @throws org.springframework.web.server.ResponseStatusException 正文为空
+     */
+    public static String requireAnswer(ChatResponse cr) {
+        String answer = extractAnswer(cr);
+        if (!answer.isBlank()) {
+            return answer;
+        }
+        String reason = extractFinishReason(cr);
+        throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR, emptyAnswerTip(reason));
     }
 
     /**

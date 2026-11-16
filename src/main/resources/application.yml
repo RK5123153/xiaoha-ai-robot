@@ -130,18 +130,61 @@ app:
     base-url: https://api.minimaxi.com
     model: speech-02-hd
     # 音色 id(MiniMax 的 voice_id,不是音色名字):
-    #   female-shaonv(少女音) / male-qn-qingse(青年男声) / presentor_female / presenter_male
+    #   female-shaonv(少女音) / male-qn-qingse(青年男声) / presenter_female / presenter_male
+    #   ⚠️ 是 presenter_female(带 e)—— 写成 presentor_female(带 o)厂商不认,
+    #      会返回 status=2054「voice id not exist」。实测可用的清单见下面的 voices。
     #   更多见 https://platform.minimaxi.com/document/T2A%20V2
     voice: female-shaonv
     speed: 1.0
     # 单次合成最多多少字(超了截断)
     max-chars: 5000
 
-  # SSE 流式输出的超时(毫秒)。
+    # 可用音色清单 —— /v11/ai/voices 返回它,前端拿这个渲染「音色选择器」。
+    # 下面每一个 id 都是<b>实测</b>合成成功(厂商返回 status_code=0)的,
+    # 不会出现「前端选了、后台报 voice id not exist」。
+    # ⚠️ 厂商音色清单会变(有些要单独授权,比如 sweet_girl_2 当前 key 没权限 → status=2042),
+    #    换 key / 升级后建议重跑一遍校验,清单只留实测能用的。
+    voices:
+      - id: female-shaonv
+        name: 少女音
+        desc: 亲和清亮,通用场景
+      - id: male-qn-qingse
+        name: 青年男声
+        desc: 阳光亲和
+      - id: male-qn-jingying
+        name: 精英男声
+        desc: 低沉有力
+      - id: presenter_male
+        name: 主持人男声
+        desc: 沉稳专业
+      - id: presenter_female
+        name: 主持人女声
+        desc: 端庄清晰
+      - id: audiobook_male_1
+        name: 有声书男声1
+        desc: 旁白,长篇耐听
+      - id: audiobook_female_1
+        name: 有声书女声1
+        desc: 旁白,长篇耐听
+      - id: audiobook_male_2
+        name: 有声书男声2
+        desc: 旁白,偏成熟
+      - id: audiobook_female_2
+        name: 有声书女声2
+        desc: 旁白,偏温柔
+      - id: cute_boy
+        name: 萌系男声
+        desc: 年轻可爱
+      - id: cute_girl
+        name: 萌系女声
+        desc: 年轻可爱
+
+  # SSE 流式输出的超时(毫秒)—— 由 SseProperties 读取(6 个控制器共用这一份)。
   # 这是**整条流**的总时限(不是空闲时限):模型思考 + 生成可能一两分钟没有 chunk,
   # 原来的 60s 会把流掐断 → 前端看到连接错误/内容截断。
-  # MiniMax-M3 一次长回答实测 100s+,这里给 5 分钟。想彻底不超时可以填 -1。
-  sse-timeout-ms: 300000
+  # MiniMax-M3 一次长回答实测 100s+,这里给 5 分钟。
+  sse:
+    timeout-ms: 300000
 
   # 手写版聊天记忆(/v4/ai/**)的容量限制 —— 只作用于内存版,落盘版(/v2/ai/**)不受影响。
   #
@@ -155,16 +198,32 @@ app:
     max-conversations: 200
     max-messages: 50
 
+  # 生成产物(图 / 音频 / 视频)的落盘根目录 —— 由 GeneratedMediaStore 统一管,
+  # 下面是 images/ audio/ video/ 三个子目录。
+  #
+  # ⚠️ 为什么必须落盘:厂商给的下载地址都是 OSS 签名链接,实测**只有 24 小时有效期** ——
+  #   直接返回给前端,第二天产物全 404(用户的聊天记录里全是裂图/失效音频)。
+  media:
+    storage-path: ./data/media
+
+  # 图生视频配置 —— /v12/ai/text2video
+  #
+  # default-provider:用哪个 provider 的视频模型(要在 app.models.<provider>.video 里配过)。
+  # default-image:不传 ?image= 时用哪张图当首帧。
+  # poll-interval-seconds / max-poll-seconds:SSE 轮询节奏和最长等待时间。
+  #   (视频生成很慢,实测 5 秒的片子要 154~270 秒)
+  video:
+    default-provider: minimax
+    default-image: classpath:images/multimodal-test.jpg
+    poll-interval-seconds: 5
+    max-poll-seconds: 900
+
   # 文生图配置 —— /v10/ai/text2img
   #
   # default-provider:用哪个 provider 的图片模型(要在 app.models.<provider>.image 里配过)。
-  # storage-path:生成图落盘目录。
-  #   为什么落盘:厂商返回的是 OSS 签名链接,实测**只有 24 小时有效期** ——
-  #   直接返回给前端,第二天图就全裂了。所以生成后立刻下载存本地,对外给我们的链接。
   # persist:false 的话就不落盘,只返回厂商的临时链接(省磁盘,但链接会过期)。
   image-generation:
     default-provider: minimax
-    storage-path: ./data/generated-images
     persist: true
 
   # 多模态(看图说话)配置 —— /v9/ai/**
@@ -207,8 +266,14 @@ app:
   # 跨域(CORS)配置 —— 被 CorsConfig 读取
   # 开发环境放开所有来源;生产环境在 application-prod.yml 里收紧成具体域名。
   cors:
-    allowed-origin-patterns: "*"
-    allowed-methods: "GET,POST,PUT,DELETE,OPTIONS"
+    allowed-origin-patterns:
+      - "*"
+    allowed-methods:
+      - GET
+      - POST
+      - PUT
+      - DELETE
+      - OPTIONS
     allow-credentials: true
     # 预检请求缓存时长(秒),减少 OPTIONS 噪音
     max-age-seconds: 3600

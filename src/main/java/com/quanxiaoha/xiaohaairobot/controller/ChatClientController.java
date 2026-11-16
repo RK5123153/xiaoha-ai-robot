@@ -1,6 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
+import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatMemoryOperations;
 import com.quanxiaoha.xiaohaairobot.config.FeedbackRepository;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
@@ -98,6 +99,10 @@ import java.util.Map;
 @Tag(name = "对话 · ChatClient + 会话记忆", description = "/v2/ai/** —— 带记忆的对话、回滚、历史查询、点赞点踩")
 public class ChatClientController {
 
+    /** SSE 超时配置(app.sse.timeout-ms) */
+    @Resource
+    private SseProperties sseProps;
+
     private static final Logger log = LoggerFactory.getLogger(ChatClientController.class);
 
     @Resource
@@ -122,14 +127,6 @@ public class ChatClientController {
     @Resource
     private FeedbackRepository feedbackRepository;
 
-    /**
-     * SSE 整条流的超时(毫秒),来自 {@code app.sse-timeout-ms}。
-     *
-     * <p>注意这是**总时限**不是空闲时限:模型先思考再吐字,中间可能一两分钟不出 chunk,
-     * 超时值太小会把流掐断,前端看到的是「连接错误」而不是内容。
-     */
-    @Value("${app.sse-timeout-ms:300000}")
-    private long sseTimeoutMs;
 
     /**
      * 普通对话:一次性返回结果
@@ -150,16 +147,10 @@ public class ChatClientController {
                 .chatResponse();
 
         // 正文取 getResults() 的最后一个(Anthropic 非流式下正文 Generation 排在最后)
-        String answer = ChatContentSupport.extractAnswer(cr);
+        String answer = ChatContentSupport.requireAnswer(cr);
 
         // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens)。
         // 这种情况下返回空串前端只能看到空气泡,不如直接报错说清楚。
-        if (answer.isBlank()) {
-            String reason = ChatContentSupport.extractFinishReason(cr);
-            log.warn("[sync] 没有正文输出,chatId={} finishReason={}", chatId, reason);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    ChatContentSupport.emptyAnswerTip(reason));
-        }
 
         // 只回写正文,不把思考链写进记忆
         saveToMemory(chatId, message, answer);
@@ -182,16 +173,18 @@ public class ChatClientController {
             @RequestParam(value = "chatId", defaultValue = "default") String chatId,
             @RequestParam(value = "system", defaultValue = "") String system) {
         // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
-        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
+        SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
 
         List<Message> history = loadHistory(chatId);
 
         // 事件分流(正文 / thinking / error)由 SseChatSupport 统一处理,三条路径行为一致;
         // 回调里只拿到「正文」,思考链不会流进记忆。
+        //
+        // ⚠️ 这里用 ChatClient 的 spec(不是 ChatModel):要从 .content() 改成 .chatResponse(),
+        //    才能拿到 metadata 做 thinking 分流 —— 所以走 pump() 而不是 stream() 便捷方法。
         SseChatSupport.pump(
                 newSpec(history, system, message)
                         .stream()
-                        // 从 .content() 改为 .chatResponse(),才能拿到 metadata 做 thinking 分流
                         .chatResponse(),
                 emitter,
                 // 流正常结束 → 只把正文写回记忆
@@ -293,13 +286,15 @@ public class ChatClientController {
         List<Map<String, Object>> out = new ArrayList<>(messages.size());
         int turn = 0;
         for (Message m : messages) {
-            String role = (m instanceof UserMessage) ? "user"
-                    : (m instanceof AssistantMessage) ? "assistant" : "system";
+            // ⚠️ 用 PromptSupport 取 role/text —— 和 /v4/ai/** 同一套实现。
+            //    以前这里自己写 instanceof 三元判断,把 TOOL 消息也归成了 "system",
+            //    而且强转 ((AbstractMessage) m) 在别的 Message 实现上会 ClassCastException。
+            String role = PromptSupport.roleOf(m);
             if ("user".equals(role)) turn++;
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("role", role);
             item.put("messageType", PromptSupport.typeOf(m));
-            item.put("content", ((AbstractMessage) m).getText());
+            item.put("content", PromptSupport.textOf(m));
             // user 那条给 turn=0,assistant 那条给当前轮次 —— 前端按 role 取用
             item.put("turn", "assistant".equals(role) ? turn : 0);
             out.add(item);
@@ -318,7 +313,12 @@ public class ChatClientController {
      */
     @PostMapping("/feedback")
     public Map<String, Object> feedback(@RequestBody Map<String, Object> body) {
-        String chatId = String.valueOf(body.getOrDefault("chatId", ""));
+        // ⚠️ 别用 String.valueOf(body.getOrDefault("chatId", "")):
+        //    body 里如果显式传了 "chatId": null,getOrDefault 返回 null,
+        //    String.valueOf(null) 会得到字符串 "null" —— 于是反馈记录里
+        //    会出现一个叫 "null" 的会话。
+        Object chatIdRaw = body.get("chatId");
+        String chatId = (chatIdRaw instanceof String s) ? s.trim() : "";
         int turnIndex = body.get("turnIndex") instanceof Number n ? n.intValue() : 0;
         String rating = String.valueOf(body.getOrDefault("rating", ""));
         if (!"up".equals(rating) && !"down".equals(rating)) {

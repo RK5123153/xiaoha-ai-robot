@@ -49,7 +49,7 @@ public class ModelCatalogProperties {
 
     /** 单个 provider 的配置(对应 yml 里 models.<name>.* 节点) */
     public static class ProviderConfig {
-        /** Spring AI starter 类型:目前支持 "anthropic" / "openai"。 */
+        /** Spring AI starter 类型:目前支持 "anthropic" / "openai" / "ollama"。 */
         private String type;
         /** 厂商 API base URL。 */
         private String baseUrl;
@@ -113,6 +113,48 @@ public class ModelCatalogProperties {
 
         public ImageConfig getImage() { return image; }
         public void setImage(ImageConfig image) { this.image = image; }
+
+        /**
+         * 该 provider 的<b>视频生成</b>配置(图生视频,见 {@code /v12/ai/text2video})。
+         *
+         * <p>视频生成是<b>异步任务制</b>:提交拿 task_id,再轮询状态。
+         * 这里没配这个节点的 provider 就是「不支持视频生成」。
+         */
+        private VideoConfig video;
+
+        public VideoConfig getVideo() { return video; }
+        public void setVideo(VideoConfig video) { this.video = video; }
+    }
+
+    /**
+     * 一个 provider 的视频生成配置(对应 yml 里 {@code models.<name>.video.*})。
+     *
+     * <p>用的是 MiniMax 的原生视频接口(不是 OpenAI 兼容协议 —— 没有这个协议):
+     * {@code POST {base-url}/v1/video_generation} 提交任务,
+     * {@code GET {base-url}/v1/query/video_generation?task_id=} 查状态。
+     */
+    public static class VideoConfig {
+        /** 视频接口的根地址(注意:不带 /v1,路径是 /v1/video_generation) */
+        private String baseUrl;
+        /** 视频模型 ID */
+        private String model;
+        /** 视频时长(秒) */
+        private Integer duration;
+        /** 分辨率(720P / 1080P) */
+        private String resolution;
+        /** 轮询间隔(秒)—— 查任务状态时隔多久问一次 */
+        private Integer pollIntervalSeconds;
+
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
+        public String getModel() { return model; }
+        public void setModel(String model) { this.model = model; }
+        public Integer getDuration() { return duration; }
+        public void setDuration(Integer duration) { this.duration = duration; }
+        public String getResolution() { return resolution; }
+        public void setResolution(String resolution) { this.resolution = resolution; }
+        public Integer getPollIntervalSeconds() { return pollIntervalSeconds; }
+        public void setPollIntervalSeconds(Integer pollIntervalSeconds) { this.pollIntervalSeconds = pollIntervalSeconds; }
     }
 
     /**

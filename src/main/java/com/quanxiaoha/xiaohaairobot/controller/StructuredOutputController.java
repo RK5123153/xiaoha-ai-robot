@@ -6,6 +6,7 @@ import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
 import com.quanxiaoha.xiaohaairobot.model.ActorFilmography;
 import com.quanxiaoha.xiaohaairobot.model.Book;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
+import com.quanxiaoha.xiaohaairobot.support.LogSupport;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
@@ -260,7 +261,7 @@ public class StructuredOutputController {
             // 模型没按 Schema 输出 —— 把原始输出带出来,方便定位
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                     "模型输出不是合法的 JSON,结构化转换失败:" + e.getMessage()
-                            + "。原始输出(前 500 字):" + abbr(raw, 500), e);
+                            + "。原始输出(前 500 字):" + LogSupport.abbr(raw, 500), e);
         }
 
         String problem = validator.apply(entity);
@@ -268,16 +269,9 @@ public class StructuredOutputController {
             // 能 parse 但内容不合格 —— 这是「转换器只是尽最大努力」的那部分,靠业务校验兜住
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                     "模型输出虽然能解析成 JSON,但不符合预期:" + problem
-                            + "。原始输出(前 500 字):" + abbr(raw, 500));
+                            + "。原始输出(前 500 字):" + LogSupport.abbr(raw, 500));
         }
         return entity;
     }
 
-    /** 日志/报错里内容太长容易刷屏,截断 */
-    private static String abbr(String s, int max) {
-        if (s == null) {
-            return "";
-        }
-        return s.length() <= max ? s : s.substring(0, max) + "...";
-    }
 }

@@ -99,9 +99,10 @@ public class ImageModelRegistry {
             return null;
         }
         log.info("[image-registry] 动态构建图片模型: provider='{}' model='{}'", providerName, modelId);
-        model = build(providerName, modelId, cfg, img);
-        imageModels.put(keyOf(providerName, modelId), model);
-        return model;
+        // ⚠️ 用 computeIfAbsent 而不是 put:并发下两个线程会各建一个模型对象,
+        //    后写的覆盖先写的,先拿到返回值的那一方手里的对象不在 map 里。
+        return imageModels.computeIfAbsent(keyOf(providerName, modelId),
+                k -> build(providerName, modelId, cfg, img));
     }
 
     /**
@@ -124,6 +125,12 @@ public class ImageModelRegistry {
             String actual = aliases.get(probe);
             if (actual != null) {
                 return actual;
+            }
+            // 别名表在 yml 里是用户手写的,可能写成大写 —— 大小写不敏感
+            for (Map.Entry<String, String> e : aliases.entrySet()) {
+                if (e.getKey() != null && e.getKey().equalsIgnoreCase(probe)) {
+                    return e.getValue();
+                }
             }
         }
         return input;
