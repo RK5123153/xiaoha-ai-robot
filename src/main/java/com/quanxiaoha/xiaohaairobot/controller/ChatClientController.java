@@ -7,6 +7,7 @@ import com.quanxiaoha.xiaohaairobot.config.FeedbackRepository;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
+import com.quanxiaoha.xiaohaairobot.tools.ToolRegistry;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
@@ -78,6 +79,20 @@ import java.util.Map;
  * ⚠️ 这个角色只对本次请求生效,<b>不会写进记忆</b>:记忆里只有「用户提问 + 助手正文」,
  * 下一轮如果还想用这个角色,前端继续带上 system 参数即可。
  *
+ * <p><b>工具调用(Tool Calling)</b>:{@code ?tools=datetime,weather} 就是教程里
+ * {@code chatClient.prompt().tools(...)} 那一行。流程由 Spring AI 2.0 的
+ * {@code ToolCallingAdvisor} 自动完成:模型决定调用工具 → Spring 执行工具 →
+ * 把结果回灌给模型 → 模型据此作答。<b>模型必须支持 tool calling</b>
+ * (本项目默认的 minimax:M3 支持,实测可用)。
+ * <ul>
+ *   <li>工具清单:{@code GET /v2/ai/tools}</li>
+ *   <li>不传 {@code ?tools=} → 用配置的默认工具({@code app.tools.default-tools},
+ *       默认 {@code datetime})—— 所以前端<b>不用改</b>,问「今天是几号」就能答对</li>
+ *   <li>{@code ?tools=none} → 本次请求一个工具都不开(纯聊天)</li>
+ *   <li>开了工具之后,「工具调用过程」不会出现在 SSE 里(前端只看到最终答案),
+ *       工具被调用的细节打在服务端日志([tool] 开头)</li>
+ * </ul>
+ *
  * 调用示例:
  * <ul>
  *   <li>普通(无记忆) http://localhost:8080/v2/ai/generate?message=用 Java 写个单例模式 (用默认 chatId="default")</li>
@@ -85,6 +100,7 @@ import java.util.Map;
  *   <li>多轮对话      http://localhost:8080/v2/ai/generateStream?message=你是谁&chatId=1
  *       → 同一 chatId 后续请求会自动记住上文</li>
  *   <li>临时换角色    http://localhost:8080/v2/ai/generateStream?message=你好&system=请你扮演一名客服人员</li>
+ *   <li>工具调用      http://localhost:8080/v2/ai/generateStream?message=今天是几号,天气怎么样&chatId=2&tools=datetime,weather</li>
  * </ul>
  *
  * 前端 SSE 消费(EventSource):
@@ -96,7 +112,7 @@ import java.util.Map;
  */
 @RestController
 @RequestMapping("/v2/ai")
-@Tag(name = "对话 · ChatClient + 会话记忆", description = "/v2/ai/** —— 带记忆的对话、回滚、历史查询、点赞点踩")
+@Tag(name = "对话 · ChatClient + 会话记忆", description = "/v2/ai/** —— 带记忆的对话、工具调用(Tool Calling)、回滚、历史查询、点赞点踩")
 public class ChatClientController {
 
     /** SSE 超时配置(app.sse.timeout-ms) */
@@ -127,6 +143,10 @@ public class ChatClientController {
     @Resource
     private FeedbackRepository feedbackRepository;
 
+    /** 工具注册表 —— 把 {@code ?tools=xxx} 解析成真正要交给模型的工具 */
+    @Resource
+    private ToolRegistry toolRegistry;
+
 
     /**
      * 普通对话:一次性返回结果
@@ -134,15 +154,19 @@ public class ChatClientController {
      * @param chatId 对话 ID;相同的 ID 会共享历史,不同的 ID 互不干扰。传空或缺省时落到 "default",适合 dev 直连;
      *             上线建议改必填并做 ID 生成策略(UUID/用户 ID)
      * @param system 系统角色消息(可选):不传用全局默认身份,传了则本次请求临时换一套角色
+     * @param tools  要启用的工具(可选):逗号分隔的短名,例如 {@code datetime,weather};
+     *                {@code all} = 全开,{@code none} = 一个都不开;
+     *                不传 = 用配置的默认工具(app.tools.default-tools)
      */
     @GetMapping("/generate")
     public String generate(
             @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
             @RequestParam(value = "chatId", defaultValue = "default") String chatId,
-            @RequestParam(value = "system", defaultValue = "") String system) {
+            @RequestParam(value = "system", defaultValue = "") String system,
+            @RequestParam(value = "tools", defaultValue = "") String tools) {
         List<Message> history = loadHistory(chatId);
 
-        ChatResponse cr = newSpec(history, system, message)
+        ChatResponse cr = newSpec(history, system, message, toolRegistry.resolve(tools))
                 .call()
                 .chatResponse();
 
@@ -166,12 +190,16 @@ public class ChatClientController {
      * 这里统一按这两个约定把「思考」和「正文」分流,避免思考草稿污染最终回答。
      *
      * @param system 系统角色消息(可选):不传用全局默认身份,传了则本次请求临时换一套角色
+     * @param tools  要启用的工具(可选):逗号分隔的短名,例如 {@code datetime,weather};
+     *                {@code all} = 全开,{@code none} = 一个都不开;
+     *                不传 = 用配置的默认工具(app.tools.default-tools)
      */
     @GetMapping(value = "/generateStream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter generateStream(
             @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
             @RequestParam(value = "chatId", defaultValue = "default") String chatId,
-            @RequestParam(value = "system", defaultValue = "") String system) {
+            @RequestParam(value = "system", defaultValue = "") String system,
+            @RequestParam(value = "tools", defaultValue = "") String tools) {
         // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
         SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
 
@@ -183,7 +211,7 @@ public class ChatClientController {
         // ⚠️ 这里用 ChatClient 的 spec(不是 ChatModel):要从 .content() 改成 .chatResponse(),
         //    才能拿到 metadata 做 thinking 分流 —— 所以走 pump() 而不是 stream() 便捷方法。
         SseChatSupport.pump(
-                newSpec(history, system, message)
+                newSpec(history, system, message, toolRegistry.resolve(tools))
                         .stream()
                         .chatResponse(),
                 emitter,
@@ -194,6 +222,20 @@ public class ChatClientController {
                         chatId, reason, ChatContentSupport.emptyAnswerTip(reason)));
 
         return emitter;
+    }
+
+    /**
+     * 可用的工具清单 —— {@code ?tools=} 参数的取值范围。
+     *
+     * <p>前端可以先拉这个清单,把工具做成开关让用户勾选;调试时也可以直接看
+     * 「现在到底注册了哪些工具、叫什么名」。
+     *
+     * <p>工具是<b>按需开启</b>的:不在 {@code ?tools=} 里点名的工具不会发给模型
+     * (工具定义本身要占 token,开多了模型还会动不动就调)。
+     */
+    @GetMapping("/tools")
+    public List<Map<String, String>> tools() {
+        return toolRegistry.describe();
     }
 
     /**
@@ -216,12 +258,21 @@ public class ChatClientController {
      * @param history 历史对话(记忆里存的只有干净的正文)
      * @param system  本次请求的系统角色(空 → 用全局默认身份)
      * @param message 本轮用户提问
+     * @param tools   要启用的工具(空 = 不启用,模型就是普通聊天)
      */
-    private ChatClient.ChatClientRequestSpec newSpec(List<Message> history, String system, String message) {
-        return chatClient.prompt()
+    private ChatClient.ChatClientRequestSpec newSpec(List<Message> history, String system, String message,
+                                                     List<Object> tools) {
+        ChatClient.ChatClientRequestSpec spec = chatClient.prompt()
                 .messages(history) // 历史对话(记忆里存的只有干净的正文)
                 .system(ChatClientConfig.composeSystem(system)) // 系统角色:定行为与输出格式
                 .user(message);     // 本轮用户消息
+
+        // ⚠️ tools 一个都不开时**不要**调 .tools(...):
+        //    虽然传空数组也无害,但少一次无谓的分支,行为也更直白 —— 不传就是「模型看不到任何工具」。
+        if (!tools.isEmpty()) {
+            spec.tools(tools.toArray());
+        }
+        return spec;
     }
 
     /** 读历史对话;chatId 不存在时返回空列表 */

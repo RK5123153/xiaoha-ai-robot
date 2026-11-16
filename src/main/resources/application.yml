@@ -118,6 +118,30 @@ app:
   feedback:
     storage-path: ./data/feedback/feedback.jsonl
 
+  # 工具调用(Tool Calling)默认开启哪些工具
+  #
+  # 请求带了 ?tools= 就以它为准(?tools=none = 本次请求一个都不开);
+  # 没带就用下面这一组。
+  #
+  # 为什么默认开 datetime:模型的知识有截止日期,它不知道「现在」是哪天。
+  # 不给工具的话,用户问「今天是几号」只能得到一句「我无法读取实时日期」。
+  # datetime 零成本(不调任何外部服务),天气工具会真的发 HTTP 请求,所以不放默认里。
+  # 想让「天气怎么样」也能直接答,就在下面加一行 - weather。
+  tools:
+    default-tools:
+      - datetime
+
+  # 天气查询(工具调用 /v2/ai/**?tools=weather 用)
+  #
+  # 数据源 wttr.in:不用申请 key、不用注册,直接 GET 就能拿到 JSON。
+  # 换正式商用接口时改 base-url + WeatherClient 的解析逻辑即可,工具层不用动。
+  weather:
+    base-url: https://wttr.in
+    timeout-seconds: 15
+    # 用户没指定城市时的兜底(模型调工具时没传 city 就用这个)
+    default-city: 北京
+    lang: zh
+
   # TTS 语音合成(可选功能:前端默认用浏览器内置 TTS,这里只是"更好听"的升级)
   # enabled=false 时 /v2/ai/speech 返回 501,前端会继续用浏览器 TTS
   #
