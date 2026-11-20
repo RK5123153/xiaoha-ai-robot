@@ -8,6 +8,7 @@ import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
 import com.quanxiaoha.xiaohaairobot.tools.ToolRegistry;
+import com.quanxiaoha.xiaohaairobot.tools.ToolRegistry.ToolInfo;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
@@ -88,6 +89,7 @@ import java.util.Map;
  *   <li>工具清单:{@code GET /v2/ai/tools}</li>
  *   <li>不传 {@code ?tools=} → 用配置的默认工具({@code app.tools.default-tools},
  *       默认 {@code datetime})—— 所以前端<b>不用改</b>,问「今天是几号」就能答对</li>
+ *   <li>{@code ?tools=amap} → 高德地图 MCP Server 的工具(天气 / IP 定位 / 周边搜索 / 路线规划……)</li>
  *   <li>{@code ?tools=none} → 本次请求一个工具都不开(纯聊天)</li>
  *   <li>开了工具之后,「工具调用过程」不会出现在 SSE 里(前端只看到最终答案),
  *       工具被调用的细节打在服务端日志([tool] 开头)</li>
@@ -234,7 +236,7 @@ public class ChatClientController {
      * (工具定义本身要占 token,开多了模型还会动不动就调)。
      */
     @GetMapping("/tools")
-    public List<Map<String, String>> tools() {
+    public List<ToolRegistry.ToolInfo> tools() {
         return toolRegistry.describe();
     }
 

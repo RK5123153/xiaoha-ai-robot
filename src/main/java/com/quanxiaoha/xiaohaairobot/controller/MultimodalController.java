@@ -4,7 +4,7 @@ import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
-import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
+import com.quanxiaoha.xiaohaairobot.config.MultimodalModelResolver;
 import com.quanxiaoha.xiaohaairobot.config.MultimodalProperties;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.MediaSupport;
@@ -63,10 +63,13 @@ import java.util.List;
  *   ]
  * </pre>
  *
- * <p><b>为什么必须用支持图片的模型</b>:纯文本模型(minimax:M3、deepseek 等)收到
- * {@code image_url} 会直接报错。所以本接口默认走 {@code app.multimodal.default-model}
- * (阿里百炼的 qwen3.5-omni-flash),并用 {@code app.multimodal.vision-providers}
- * 白名单做前置校验 —— 选错模型时直接给一句人话,而不是把厂商的原始错误甩给前端。
+ * <p><b>为什么必须用支持图片的模型</b>:纯文本模型(deepseek 等)收到 {@code image_url}
+ * 会直接报错。所以本接口默认走 {@code app.multimodal.default-model}
+ * (默认 minimax:M3 —— 它的 key 已经配好,开箱即用,实测能看图),
+ * 并用 {@code app.multimodal.vision-providers} 白名单做前置校验 ——
+ * 选错模型时直接给一句人话,而不是把厂商的原始错误甩给前端。
+ * <p>⚠️ 白名单里的 provider 如果没配 API key,默认模型会自动切到另一个能用的
+ * (见 {@link #resolveModel}),不用为了一个附加功能去申请 key。
  *
  * <p><b>本路径无状态</b>:不接 {@code ChatMemory}。原因:聊天记忆里只存文本,
  * 图片存不进去 —— 下一轮模型会看到「用户问了什么」却看不到那张图,上下文对不上,
@@ -104,9 +107,9 @@ public class MultimodalController {
     @Resource
     private ChatModelRouter router;
 
-    /** 模型目录:用来查 provider 有没有配 API key */
+    /** 多模态模型解析:校验 + 兜底(规则在它那儿,有单测兜着) */
     @Resource
-    private ModelCatalogProperties catalog;
+    private MultimodalModelResolver modelResolver;
 
     /** 多模态配置(app.multimodal.*):默认模型、默认图片、支持图片的 provider 白名单 */
     @Resource
@@ -231,7 +234,7 @@ public class MultimodalController {
     }
 
     /**
-     * 解析并校验模型。
+     * 解析并校验模型 —— 规则在 {@link MultimodalModelResolver} 里(有单测兜着)。
      *
      * <p>三道校验,都是为了<b>把厂商的原始错误翻译成人话</b>:
      * <ol>
@@ -239,36 +242,15 @@ public class MultimodalController {
      *   <li>provider 必须在多模态白名单里 —— 否则纯文本模型收到图片直接报错</li>
      *   <li>模型 ID 必须在 app.models 里能查到 —— 否则路由直接抛异常</li>
      * </ol>
+     *
+     * <p>⚠️ <b>兜底规则:显式指定的模型不兜底,默认模型才兜底</b>。
+     * 用户点名要某个模型({@code ?model=xxx})却因为没 key 用不了,
+     * 那是「你点的菜没这家店」,得明确报错让人去配 key;
+     * 而<b>默认</b>模型因为某个 provider 少配了一个 key 就让整个「看图说话」瘫掉,
+     * 是很冤的 —— 白名单里往往还有另一个能用的,自动切过去更好。
      */
     private Resolved resolveModel(String model) {
-        String input = (model == null || model.isBlank()) ? multimodal.getDefaultModel() : model;
-        if (input == null || input.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "多模态模型没配置:请设置 app.multimodal.default-model"
-                            + "(别名 / provider 名 / 完整模型 ID 都行),或用 ?model= 指定");
-        }
-        Resolved r = router.resolve(input);
-
-        ModelCatalogProperties.ProviderConfig cfg = catalog.getModels().get(r.provider());
-        if (cfg == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "provider '" + r.provider() + "' 在 app.models 里没有配置");
-        }
-        if (cfg.getApiKey() == null || cfg.getApiKey().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, String.format(
-                    "provider '%s' 没有配置 API key(app.models.%s.api-key),厂商会直接拒绝(401)。"
-                            + "请设置对应的环境变量后重试;或者用 ?model= 换一个已配好 key 的多模态模型"
-                            + "(支持图片的 provider:%s)",
-                    r.provider(), r.provider(), multimodal.getVisionProviders()));
-        }
-        List<String> vision = multimodal.getVisionProviders();
-        if (vision != null && !vision.isEmpty() && !vision.contains(r.provider())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, String.format(
-                    "provider '%s'(模型 %s)不在多模态白名单里 —— 它不支持图片输入。"
-                            + "支持图片的 provider:%s",
-                    r.provider(), r.model(), vision));
-        }
-        return r;
+        return modelResolver.resolve(model);
     }
 
     /**
@@ -285,7 +267,10 @@ public class MultimodalController {
             user.media(List.of(media));
         }
         return new Prompt(List.of(
-                new SystemMessage(ChatClientConfig.composeSystem(system)),
+                // 全局提示词 + 多模态专属的任务说明(见 ChatClientConfig.MULTIMODAL_HINT 的注释:
+                // 不加这段,模型会把「描述这张图」理解成「写一段生图提示词」)
+                new SystemMessage(ChatClientConfig.composeSystem(system)
+                        + "\n\n" + ChatClientConfig.MULTIMODAL_HINT),
                 user.build()),
                 mergeOptions(chatModel, r, temperature, maxTokens));
     }

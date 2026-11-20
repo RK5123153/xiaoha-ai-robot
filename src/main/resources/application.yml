@@ -54,6 +54,43 @@ spring:
       audio.transcription: ""
       moderation: ""
 
+    # ── MCP Client(高德地图)────────────────────────────────────────
+    # MCP = Model Context Protocol:让模型能用「外部系统」的工具。
+    # 这里接的是高德地图官方 MCP Server(@amap/amap-maps-mcp-server),
+    # 走 **stdio 传输** —— 本地起一个 node 子进程,用 stdin/stdout 讲 MCP 协议。
+    #
+    # ⚠️ enabled 默认 **false**,要靠它打开:
+    #    MCP 客户端在启动期就会去连 MCP Server(拉起 node 进程 + 握手),
+    #    连不上 = 应用启动失败 —— 没装 Node.js / 没配 key / npm 拉不动包的机器,
+    #    不该因为一个「附加功能」起不来。各环境文件按需打开(dev 已开)。
+    # ⚠️ Windows 上不能直接跑 npx(它是个 .cmd 批处理),必须用 cmd /c 包一层,
+    #    否则报 "CreateProcess error=2, 系统找不到指定的文件"。
+    mcp:
+      client:
+        enabled: false
+        name: xiaoha-ai-robot
+        version: 1.0.0
+        type: SYNC
+        # 单次 MCP 请求的超时(秒)。地图类接口偶尔慢,别给太紧。
+        request-timeout: 60s
+        # 把 MCP 的工具包装成 Spring AI 的 ToolCallback(模型才能调用)
+        toolcallback:
+          enabled: true
+        stdio:
+          connections:
+            amap-maps:
+              command: cmd
+              args:
+                - /c
+                - npx
+                - -y
+                # ⚠️ 必须加引号:@ 开头的值在 YAML 里是保留字符,不加引号直接解析报错
+                #    ("found character '@' that cannot start any token")
+                - "@amap/amap-maps-mcp-server"
+              env:
+                # 高德开放平台的 Key(各环境文件里给默认值/环境变量)
+                AMAP_MAPS_API_KEY: ${AMAP_MAPS_API_KEY:}
+
     # ── 聊天记忆落 Cassandra ──────────────────────────────────────
     # /v2/ai/** 的多轮对话上下文存在 Cassandra,服务重启不丢。
     # 这里配的是「存储布局」(所有环境一致);「数据库地址」在 application-{profile}.yml 里配。
@@ -255,14 +292,20 @@ app:
   # default-model:默认用哪个多模态模型(走 app.models 的路由规则:
   #   alias / provider 名 / 完整模型 ID 都行)。
   #   ⚠️ 不能留空走全局默认 —— 全局默认是纯文本模型,发不了图片。
-  #   阿里百炼的 qwen3.5-omni-flash 需要 export DASHSCOPE_API_KEY=xxx;
-  #   不想申请百炼 key 的话,换 ?model=m3(MiniMax-M3 也支持图片输入,实测有效)。
+  #
+  #   这里默认用 minimax:M3,理由是**开箱即用**:minimax 的 key 在各环境文件里
+  #   已经配好了,不用再申请一个;实测它支持图片输入(Anthropic 协议的 image 块)。
+  #   阿里百炼的 qwen3.5-omni-flash 视觉能力更强,但要 export DASHSCOPE_API_KEY=xxx,
+  #   没配 key 的话默认走它会直接 503(厂商拒绝)。配好之后想换回来,改这里就行。
+  #
+  #   ⚠️ 万一这里配的 provider 没 key,后端会**自动兜底**到白名单里另一个配好 key 的
+  #     provider(见 MultimodalController.resolveModel),不会让整个功能瘫掉。
   # default-image:不传 ?image= 时用哪张图(内置示例图)。
   # vision-providers:支持图片输入的 provider 白名单。
   #   选了不在名单里的模型会直接报 400,而不是把图片发给纯文本模型、
   #   再把厂商那句原始错误甩给前端。留空 = 不校验。
   multimodal:
-    default-model: qwen-omni
+    default-model: m3
     default-image: classpath:images/multimodal-test.jpg
     vision-providers:
       - bailian

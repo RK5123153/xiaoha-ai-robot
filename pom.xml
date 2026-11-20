@@ -68,6 +68,21 @@
         </dependency>
 
         <!--
+            MCP Client —— 让模型能调用 MCP Server 提供的工具。
+            高德地图官方 MCP Server(@amap/amap-maps-mcp-server)走的是 **stdio 传输**
+            (本地起一个 node 进程,通过 stdin/stdout 讲 MCP 协议),
+            所以用核心的 starter 就够了 —— 不需要 webflux 那个
+            (webflux 版多带 spring-webflux + reactor-netty,而本项目是 servlet 栈)。
+
+            ⚠️ MCP 客户端在启动期会去连 MCP Server,连不上会**启动失败**。
+            所以用 spring.ai.mcp.client.enabled 控制(默认关,各环境文件按需打开)。
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-mcp-client</artifactId>
+        </dependency>
+
+        <!--
             Cassandra —— 聊天记忆持久化(替代文件版 FileChatMemoryRepository)。
             spring-boot-starter-data-cassandra : 提供 CassandraTemplate / 连接工厂自动装配
             spring-ai-starter-model-chat-memory-repository-cassandra : 提供

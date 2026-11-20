@@ -47,6 +47,11 @@ public class DateTimeTools implements AiTool {
         return "查询当前的日期和时间(精确到秒,含星期几和时区)";
     }
 
+    @Override
+    public String toolLabel() {
+        return "日期时间";
+    }
+
     /**
      * 获取当前日期和时间。
      *

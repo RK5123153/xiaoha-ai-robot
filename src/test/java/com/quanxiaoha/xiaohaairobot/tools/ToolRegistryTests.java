@@ -3,14 +3,18 @@ package com.quanxiaoha.xiaohaairobot.tools;
 import com.quanxiaoha.xiaohaairobot.config.ToolProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.mcp.SyncMcpToolCallbackProvider;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Map;
+
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -18,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link ToolRegistry} 与 {@link DateTimeTools} 的单元测试 —— <b>不起 Spring 上下文,不烧 token</b>。
  *
  * <p>覆盖的是「肉眼看不出来、出错了很难查」的地方:
- * 工具名解析的大小写/空格容错、默认工具的生效规则、未知工具名的报错内容、
- * 重复工具名的启动期失败、以及日期工具返回的到底是不是「今天」。
+ * 工具名解析的大小写/空格容错、默认工具的生效规则、MCP 工具在/不在时的行为、
+ * 未知工具名的报错内容、重复工具名的启动期失败、以及日期工具返回的到底是不是「今天」。
  */
 class ToolRegistryTests {
 
@@ -35,6 +39,11 @@ class ToolRegistryTests {
             public String toolDescription() {
                 return name + " 的说明";
             }
+
+            @Override
+            public String toolLabel() {
+                return name + " 标签";
+            }
         };
     }
 
@@ -45,8 +54,20 @@ class ToolRegistryTests {
         return props;
     }
 
+    /** MCP 没连上时的 provider(空的) */
+    private static ObjectProvider<SyncMcpToolCallbackProvider> noMcp() {
+        return new DefaultListableBeanFactory().getBeanProvider(SyncMcpToolCallbackProvider.class);
+    }
+
+    /** MCP 连上了时的 provider(里面是空的 client 列表,只关心「有没有这个 bean」) */
+    private static ObjectProvider<SyncMcpToolCallbackProvider> withMcp(SyncMcpToolCallbackProvider provider) {
+        DefaultListableBeanFactory factory = new DefaultListableBeanFactory();
+        factory.registerSingleton("mcpToolCallbacks", provider);
+        return factory.getBeanProvider(SyncMcpToolCallbackProvider.class);
+    }
+
     private static ToolRegistry registry(ToolProperties props, AiTool... tools) {
-        return new ToolRegistry(List.of(tools), props);
+        return new ToolRegistry(List.of(tools), props, noMcp());
     }
 
     @Test
@@ -109,6 +130,37 @@ class ToolRegistryTests {
     }
 
     @Test
+    @DisplayName("MCP 没连上时点名 amap → 明确报错,而不是让请求挂掉")
+    void mcpUnavailableFailsWithHint() {
+        ToolRegistry registry = registry(propsWithDefault(), fakeTool("datetime"));
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> registry.resolve("amap"));
+        // 报错要能指导排查:是哪个开关/key/依赖没配
+        assertTrue(e.getMessage().contains("AMAP_MAPS_API_KEY"), "报错应提示 API Key,实际:" + e.getMessage());
+    }
+
+    @Test
+    @DisplayName("MCP 连上了 → amap 解析成 MCP 的工具提供者(整体交给模型)")
+    void mcpResolvesToProvider() {
+        SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
+                .mcpClients(List.of())
+                .build();
+        ToolRegistry registry = new ToolRegistry(List.of(fakeTool("datetime")), propsWithDefault(),
+                withMcp(provider));
+
+        List<Object> tools = registry.resolve("amap");
+        assertEquals(1, tools.size());
+        assertSame(provider, tools.get(0));
+
+        // 和本地工具混着开
+        assertEquals(2, registry.resolve("datetime,amap").size());
+
+        // 清单里要能看到 amap
+        assertTrue(registry.describe().stream().anyMatch(item -> "amap".equals(item.name())));
+    }
+
+    @Test
     @DisplayName("两个工具重名 → 启动期直接失败(后注册的会把先注册的顶掉)")
     void duplicateToolNameFailsFast() {
         ToolProperties props = propsWithDefault();
@@ -117,14 +169,20 @@ class ToolRegistryTests {
     }
 
     @Test
-    @DisplayName("清单里能看到每个工具的名字和说明")
+    @DisplayName("清单里能看到每个工具的名字、中文标签和默认开启状态")
     void describeListsTools() {
-        ToolRegistry registry = registry(propsWithDefault(), fakeTool("datetime"), fakeTool("weather"));
+        // 默认只开 datetime
+        ToolRegistry registry = registry(propsWithDefault("datetime"), fakeTool("datetime"), fakeTool("weather"));
 
-        List<Map<String, String>> list = registry.describe();
+        List<ToolRegistry.ToolInfo> list = registry.describe();
         assertEquals(2, list.size());
-        assertEquals("datetime", list.get(0).get("name"));
-        assertEquals("weather 的说明", list.get(1).get("description"));
+        assertEquals("datetime", list.get(0).name());
+        assertEquals("datetime 标签", list.get(0).label());
+        assertEquals("weather 的说明", list.get(1).description());
+        // ⚠️ defaultEnabled 必须如实反映 app.tools.default-tools ——
+        //    前端靠它把「默认开启」的工具预先勾上,状态对不上就是骗用户
+        assertTrue(list.get(0).defaultEnabled());
+        assertFalse(list.get(1).defaultEnabled());
         assertEquals(2, registry.size());
     }
 

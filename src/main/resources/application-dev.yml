@@ -19,6 +19,22 @@ spring:
     #      export SPRING_CASSANDRA_USERNAME=xxx
     #      export SPRING_CASSANDRA_PASSWORD=xxx
 
+  # ── MCP Client(高德地图)────────────────────────────────────────
+  # 开发环境把 MCP 打开:本机装了 Node.js,可以直接跑 npx 起高德 MCP Server。
+  # ⚠️ 打开后应用启动期会真的去连 MCP Server(拉起 node 子进程 + 握手),
+  #    连不上就启动失败 —— 本机没装 Node / npm 拉不动包时,
+  #    把 enabled 改回 false 就能跳过(其它功能不受影响)。
+  ai:
+    mcp:
+      client:
+        enabled: true
+        stdio:
+          connections:
+            amap-maps:
+              env:
+                # 高德开放平台的 Key(带默认值,克隆下来零配置可跑;换自己的 key 用环境变量覆盖)
+                AMAP_MAPS_API_KEY: ${AMAP_MAPS_API_KEY:bbd19d646232dbd93a9afc510c0d5f8b}
+
 logging:
   level:
     root: INFO

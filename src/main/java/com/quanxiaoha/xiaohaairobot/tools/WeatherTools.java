@@ -44,6 +44,11 @@ public class WeatherTools implements AiTool {
         return "查询某个城市的实时天气和今天的气温(实况 + 最高/最低温)";
     }
 
+    @Override
+    public String toolLabel() {
+        return "天气";
+    }
+
     /**
      * 查询当前天气。
      *
