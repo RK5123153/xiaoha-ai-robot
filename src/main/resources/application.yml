@@ -71,14 +71,16 @@ spring:
         name: xiaoha-ai-robot
         version: 1.0.0
         type: SYNC
-        # 单次 MCP 请求的超时(秒)。地图类接口偶尔慢,别给太紧。
-        request-timeout: 60s
+        # 单次 MCP 请求的超时(秒)。地图类接口偶尔慢,别给太紧;
+        # GitHub 那边匿名调用会被限流,偶尔能跑到 60 秒以上(教程里也建议调到 100s)。
+        request-timeout: 100s
         # 把 MCP 的工具包装成 Spring AI 的 ToolCallback(模型才能调用)
         toolcallback:
           enabled: true
         stdio:
           connections:
-            amap-maps:
+            # 连接名 = 工具分组名(?tools=amap)。改名的话 app.tools.mcp-labels 也要跟着改。
+            amap:
               command: cmd
               args:
                 - /c
@@ -90,6 +92,38 @@ spring:
               env:
                 # 高德开放平台的 Key(各环境文件里给默认值/环境变量)
                 AMAP_MAPS_API_KEY: ${AMAP_MAPS_API_KEY:}
+
+            # ── GitHub MCP Server ────────────────────────────────────
+            # 教程里用的是 `docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN mcp/github`,
+            # 但本机没装 Docker,所以走 **npm 版**(@modelcontextprotocol/server-github),
+            # 同样是 stdio 传输,用法完全一致。
+            # ⚠️ 这个 npm 包已被官方归档(archived,不再维护),能用但别指望它更新;
+            #    想用官方新版(Go 写的 github/github-mcp-server)就装 Docker 后换成:
+            #      command: docker
+            #      args: [run, -i, --rm, -e, GITHUB_PERSONAL_ACCESS_TOKEN, mcp/github]
+            #
+            # PAT 可以不填:GitHub 的**搜索**接口允许匿名调用(限流 60 次/小时),
+            # 实测能搜到仓库;但读文件/建 issue 这类要鉴权的操作会 401,
+            # 需要的话 export GITHUB_PERSONAL_ACCESS_TOKEN=xxx 再启动。
+            github:
+              command: cmd
+              args:
+                - /c
+                - npx
+                - -y
+                - "@modelcontextprotocol/server-github"
+              env:
+                GITHUB_PERSONAL_ACCESS_TOKEN: ${GITHUB_PERSONAL_ACCESS_TOKEN:}
+
+        # ── Streamable-HTTP 传输:MCP Server 是「独立跑着的服务」,不是本地 npx 起的 ──
+        # 两种传输可以同时用:stdio 接本地包,streamable-http 接独立部署的服务。
+        streamable-http:
+          connections:
+            # 连接名 = 工具分组名(?tools=qq)
+            qq:
+              # url = 服务根地址;后面的路径默认是 /mcp(endpoint 可以单独覆盖)
+              # ⚠️ 这个服务得先跑起来 —— MCP 客户端在启动期就要握手,连不上 = 应用启动失败
+              url: http://localhost:8000
 
     # ── 聊天记忆落 Cassandra ──────────────────────────────────────
     # /v2/ai/** 的多轮对话上下文存在 Cassandra,服务重启不丢。
@@ -165,8 +199,37 @@ app:
   # datetime 零成本(不调任何外部服务),天气工具会真的发 HTTP 请求,所以不放默认里。
   # 想让「天气怎么样」也能直接答,就在下面加一行 - weather。
   tools:
+    # 默认开启的工具(请求没带 ?tools= 时用这一组)
+    #
+    # ⚠️ 默认工具是「尽力而为」:这台机器上不存在就跳过,不会让对话报错
+    #    (比如 MCP 没连上时,qq 这一项会被跳过)。
+    #
+    # datetime:零成本(不调任何外部服务),让「今天几号」能直接答对
+    # qq:QQ 信息查询(高德那组 12 个工具不放默认里 —— 它们的 Schema 太占 token)
     default-tools:
       - datetime
+      - qq
+    # MCP 服务器的中文标签:key = MCP 连接名(spring.ai.mcp.client.*.connections 里的名字)
+    # 前端拿它做按钮标签;没配的连接用连接名兜底。
+    mcp-labels:
+      amap: 高德地图
+      qq: QQ 信息
+      github: GitHub
+    # MCP 工具黑名单:key = MCP 连接名,value = 工具名前缀(命中的工具不会发给模型)
+    #
+    # ⚠️ GitHub 那个服务器有 26 个工具,每个都带一份完整 JSON Schema ——
+    #    全给模型要多花几千 token、首 token 也慢(实测一个请求 177 秒),
+    #    而且里面混着 create_or_update_file / push_files / merge_pull_request
+    #    这类**会改仓库**的工具。默认只暴露只读的(搜索/读取/列目录),
+    #    要让模型能改仓库就把对应的前缀删掉。
+    mcp-tool-deny:
+      github:
+        - create_
+        - update_
+        - push_
+        - merge_
+        - fork_
+        - add_
 
   # 天气查询(工具调用 /v2/ai/**?tools=weather 用)
   #

@@ -4,7 +4,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 工具调用(Tool Calling)的默认配置 —— 对应 {@code app.tools.*}。
@@ -34,11 +36,56 @@ public class ToolProperties {
      */
     private List<String> defaultTools = new ArrayList<>(List.of("datetime"));
 
+    /**
+     * MCP 服务器的中文标签 —— key 是 <b>MCP 连接名</b>
+     * (即 {@code spring.ai.mcp.client.*.connections.<名字>} 里的那个名字),
+     * value 是前端按钮上显示的文字。
+     *
+     * <p>例:{@code amap: 高德地图} → 前端显示「高德地图」,请求时用 {@code ?tools=amap}。
+     * 没配的连接用连接名兜底(不会报错)。
+     */
+    private Map<String, String> mcpLabels = new LinkedHashMap<>();
+
+    /**
+     * MCP 工具黑名单 —— key = MCP 连接名,value = <b>工具名前缀</b>列表。
+     *
+     * <p>命中的工具<b>不会发给模型</b>(服务端那边照样有,只是我们不暴露)。
+     *
+     * <p>为什么需要它:
+     * <ul>
+     *   <li><b>提示词体积</b>:GitHub 那个服务器有 26 个工具,每个都带一份完整 JSON Schema,
+     *       全给模型要多花几千 token,首 token 也慢(实测一个请求 177 秒)。</li>
+     *   <li><b>安全</b>:里面混着 {@code create_or_update_file} / {@code push_files} /
+     *       {@code merge_pull_request} 这类**会改仓库**的工具。配了 PAT 之后,
+     *       模型可能真的去推代码、建 issue —— 那不该是「问一句」的默认能力。</li>
+     * </ul>
+     * 所以默认只暴露只读工具(搜索/读取/列目录),要写操作就把黑名单去掉。
+     *
+     * <p>例:{@code github: [create_, update_, push_, merge_, fork_, add_]}
+     */
+    private Map<String, List<String>> mcpToolDeny = new LinkedHashMap<>();
+
     public List<String> getDefaultTools() {
         return defaultTools;
     }
 
     public void setDefaultTools(List<String> defaultTools) {
         this.defaultTools = defaultTools;
+    }
+
+    public Map<String, String> getMcpLabels() {
+        return mcpLabels;
+    }
+
+    public void setMcpLabels(Map<String, String> mcpLabels) {
+        this.mcpLabels = mcpLabels;
+    }
+
+    public Map<String, List<String>> getMcpToolDeny() {
+        return mcpToolDeny;
+    }
+
+    public void setMcpToolDeny(Map<String, List<String>> mcpToolDeny) {
+        this.mcpToolDeny = mcpToolDeny;
     }
 }

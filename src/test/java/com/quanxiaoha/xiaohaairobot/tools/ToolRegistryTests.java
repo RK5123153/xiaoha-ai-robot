@@ -4,17 +4,15 @@ import com.quanxiaoha.xiaohaairobot.config.ToolProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.mcp.SyncMcpToolCallbackProvider;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
+
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -22,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link ToolRegistry} 与 {@link DateTimeTools} 的单元测试 —— <b>不起 Spring 上下文,不烧 token</b>。
  *
  * <p>覆盖的是「肉眼看不出来、出错了很难查」的地方:
- * 工具名解析的大小写/空格容错、默认工具的生效规则、MCP 工具在/不在时的行为、
+ * 工具名解析的大小写/空格容错、默认工具的生效规则、MCP 分组的解析与缺失时的报错、
  * 未知工具名的报错内容、重复工具名的启动期失败、以及日期工具返回的到底是不是「今天」。
  */
 class ToolRegistryTests {
@@ -54,16 +52,19 @@ class ToolRegistryTests {
         return props;
     }
 
-    /** MCP 没连上时的 provider(空的) */
-    private static ObjectProvider<SyncMcpToolCallbackProvider> noMcp() {
-        return new DefaultListableBeanFactory().getBeanProvider(SyncMcpToolCallbackProvider.class);
+    /** 没有连上任何 MCP Server 的分组表 */
+    private static McpToolGroups noMcp() {
+        return new McpToolGroups(List.of(), null, propsWithDefault(), null);
     }
 
-    /** MCP 连上了时的 provider(里面是空的 client 列表,只关心「有没有这个 bean」) */
-    private static ObjectProvider<SyncMcpToolCallbackProvider> withMcp(SyncMcpToolCallbackProvider provider) {
-        DefaultListableBeanFactory factory = new DefaultListableBeanFactory();
-        factory.registerSingleton("mcpToolCallbacks", provider);
-        return factory.getBeanProvider(SyncMcpToolCallbackProvider.class);
+    /** 假装有个叫 qq 的 MCP 分组(里面有一个工具 getQQInfo) */
+    private static McpToolGroups withMcpGroup() {
+        SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
+                .mcpClients(List.of())
+                .build();
+        McpToolGroups.Group group = new McpToolGroups.Group("qq", "QQ 信息", "mcp-server-qq",
+                List.of("getQQInfo"), provider);
+        return new McpToolGroups(Map.of("qq", group));
     }
 
     private static ToolRegistry registry(ToolProperties props, AiTool... tools) {
@@ -107,6 +108,21 @@ class ToolRegistryTests {
     }
 
     @Test
+    @DisplayName("默认工具在这台机器上不存在 → 跳过,不报错(附加工具不能把所有对话搞挂)")
+    void unavailableDefaultToolIsSkipped() {
+        // 默认配了 datetime + qq,但这台机器没连上 qq(没有 MCP 分组)
+        ToolRegistry registry = registry(propsWithDefault("datetime", "qq"), fakeTool("datetime"));
+
+        List<Object> tools = registry.resolve(null);
+        assertEquals(1, tools.size(), "只应拿到 datetime 这一个");
+
+        // ⚠️ 但「显式点名」不存在 → 必须报错(用户明确要的,不能静默忽略)
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> registry.resolve("qq"));
+        assertTrue(e.getMessage().contains("qq"), "报错应点名那个工具,实际:" + e.getMessage());
+    }
+
+    @Test
     @DisplayName("all = 全部工具都开;和别的混着写也不会重复注册")
     void resolveAll() {
         ToolRegistry registry = registry(propsWithDefault(), fakeTool("datetime"), fakeTool("weather"));
@@ -127,37 +143,32 @@ class ToolRegistryTests {
                 () -> registry.resolve("bogus"));
         // 报错信息里必须带可用工具名,否则调用方不知道能填什么
         assertTrue(e.getMessage().contains("datetime"), "报错信息里应列出可用工具,实际:" + e.getMessage());
+        // ⚠️ 名字看起来像 MCP 分组时,要提示去查 MCP 的开关和服务有没有起来
+        assertTrue(e.getMessage().contains("spring.ai.mcp.client.enabled"), "报错应提示查 MCP 配置,实际:" + e.getMessage());
     }
 
     @Test
-    @DisplayName("MCP 没连上时点名 amap → 明确报错,而不是让请求挂掉")
-    void mcpUnavailableFailsWithHint() {
-        ToolRegistry registry = registry(propsWithDefault(), fakeTool("datetime"));
-
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> registry.resolve("amap"));
-        // 报错要能指导排查:是哪个开关/key/依赖没配
-        assertTrue(e.getMessage().contains("AMAP_MAPS_API_KEY"), "报错应提示 API Key,实际:" + e.getMessage());
-    }
-
-    @Test
-    @DisplayName("MCP 连上了 → amap 解析成 MCP 的工具提供者(整体交给模型)")
-    void mcpResolvesToProvider() {
-        SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
-                .mcpClients(List.of())
-                .build();
+    @DisplayName("MCP 分组名能解析成「那一组工具的提供者」")
+    void mcpGroupResolvesToProvider() {
         ToolRegistry registry = new ToolRegistry(List.of(fakeTool("datetime")), propsWithDefault(),
-                withMcp(provider));
+                withMcpGroup());
 
-        List<Object> tools = registry.resolve("amap");
+        List<Object> tools = registry.resolve("qq");
         assertEquals(1, tools.size());
-        assertSame(provider, tools.get(0));
+        // 解析出来的应该是那个分组的 provider(不是 null,也不是别的东西)
+        assertTrue(tools.get(0) instanceof SyncMcpToolCallbackProvider,
+                "MCP 分组应解析成 provider,实际:" + tools.get(0));
 
         // 和本地工具混着开
-        assertEquals(2, registry.resolve("datetime,amap").size());
+        assertEquals(2, registry.resolve("datetime,qq").size());
 
-        // 清单里要能看到 amap
-        assertTrue(registry.describe().stream().anyMatch(item -> "amap".equals(item.name())));
+        // 清单里要能看到这个分组(带中文标签)
+        ToolRegistry.ToolInfo info = registry.describe().stream()
+                .filter(i -> "qq".equals(i.name()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("QQ 信息", info.label());
+        assertTrue(info.description().contains("getQQInfo"), "说明里应列出工具名,实际:" + info.description());
     }
 
     @Test

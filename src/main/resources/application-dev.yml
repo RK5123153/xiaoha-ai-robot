@@ -24,13 +24,16 @@ spring:
   # ⚠️ 打开后应用启动期会真的去连 MCP Server(拉起 node 子进程 + 握手),
   #    连不上就启动失败 —— 本机没装 Node / npm 拉不动包时,
   #    把 enabled 改回 false 就能跳过(其它功能不受影响)。
+  # ⚠️ 下面的连接名必须和 application.yml 里的**完全一致**:
+  #    Spring 的 YAML map 是「按 key 合并」的,这里写个新名字(application.yml 里没有的),
+  #    就会多出一个「只有 env、没有 command」的连接 → 启动报 "The command can not be null"。
   ai:
     mcp:
       client:
         enabled: true
         stdio:
           connections:
-            amap-maps:
+            amap:
               env:
                 # 高德开放平台的 Key(带默认值,克隆下来零配置可跑;换自己的 key 用环境变量覆盖)
                 AMAP_MAPS_API_KEY: ${AMAP_MAPS_API_KEY:bbd19d646232dbd93a9afc510c0d5f8b}
