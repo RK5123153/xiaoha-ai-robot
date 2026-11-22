@@ -12,11 +12,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link ManualChatMemoryStore} 的单元测试 —— <b>不起 Spring 上下文,不烧 token</b>。
- *
- * <p>这个类纯粹是内存里的数据结构,直接 new 出来测就行,
- * 重点覆盖教程版代码里最容易出问题、而肉眼看不出来的地方:
- * 消息顺序、副本隔离、滑动窗口、LRU 淘汰。
+ * {@link ManualChatMemoryStore} 的单元测试 —— 不起 Spring 上下文,不烧 token。
+ * <p>覆盖消息顺序、副本隔离、滑动窗口、LRU 淘汰。
  */
 class ManualChatMemoryStoreTests {
 
@@ -34,7 +31,6 @@ class ManualChatMemoryStoreTests {
         assertEquals("我是小哈", history.get(1).getText());
         assertEquals("你会什么", history.get(2).getText());
         assertEquals("我会写 Java", history.get(3).getText());
-        // 角色也要对:user / assistant 交替
         assertEquals("user", history.get(0).getMessageType().getValue());
         assertEquals("assistant", history.get(1).getMessageType().getValue());
     }
@@ -46,7 +42,6 @@ class ManualChatMemoryStoreTests {
         store.appendTurn("c1", "你好", "你好呀");
 
         List<Message> history = store.history("c1");
-        // 不可变副本:调用方想往里塞东西会直接抛异常,不会污染仓库
         assertThrows(UnsupportedOperationException.class,
                 () -> history.add(new org.springframework.ai.chat.messages.UserMessage("偷偷加一条")));
         assertEquals(2, store.history("c1").size());
@@ -79,7 +74,7 @@ class ManualChatMemoryStoreTests {
 
         store.appendTurn("A", "u1", "a1");
         store.appendTurn("B", "u2", "a2");
-        store.appendTurn("C", "u3", "a3"); // 触发淘汰
+        store.appendTurn("C", "u3", "a3");
 
         assertEquals(2, store.conversationCount());
         assertTrue(store.history("A").isEmpty(), "最久没访问的 A 应该被淘汰");

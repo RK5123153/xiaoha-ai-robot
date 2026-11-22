@@ -19,14 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link PromptTemplateRegistry} 的单元测试 —— <b>不起 Spring 上下文,不烧 token</b>。
- *
- * <p>模板文件在 {@code src/main/resources/prompts/},测试运行时就在 classpath 上,
- * 所以能直接验证「启动期扫描 → 解析指令 → 解析占位符 → 渲染 → 别名补齐」这条链路。
+ * {@link PromptTemplateRegistry} 的单元测试 —— 不起 Spring 上下文,不烧 token。
+ * <p>模板在 classpath 上,可直接验证扫描 → 解析 → 渲染 → 别名补齐这条链路。
  */
 class PromptTemplateRegistryTests {
 
-    /** 造一个带别名配置的仓库 */
     private static PromptTemplateRegistry registry(Map<String, Map<String, String>> aliases) {
         PromptTemplateProperties properties = new PromptTemplateProperties();
         properties.setAliases(aliases);
@@ -70,7 +67,6 @@ class PromptTemplateRegistryTests {
         assertTrue(text.contains("编写一个冒泡排序"), "占位符 {description} 应该被替换");
         assertFalse(text.contains("{lang}"), "渲染后不该再有占位符");
         assertFalse(text.contains("{description}"), "渲染后不该再有占位符");
-        // 指令行不该出现在渲染结果里
         assertFalse(text.contains("#!"), "指令行应该被剥掉");
     }
 
@@ -94,7 +90,6 @@ class PromptTemplateRegistryTests {
                 () -> PromptTemplateRegistry.resolveDelimiters("@@"));
         assertTrue(ex.getMessage().contains("不能是同一个字符"), "错误信息要说清真正的原因");
 
-        // 两个不同字符则没问题
         char[] pair = PromptTemplateRegistry.resolveDelimiters("%$");
         assertEquals('%', pair[0]);
         assertEquals('$', pair[1]);
@@ -189,7 +184,6 @@ class PromptTemplateRegistryTests {
         TemplateDefinition definition = registry.get("code-assistant-angle");
         assertEquals("<", String.valueOf(definition.delimiters()[0]));
         assertEquals(">", String.valueOf(definition.delimiters()[1]));
-        // 变量名照样解析得出来
         assertEquals(List.of("lang", "description"), definition.variables());
 
         RenderedTemplate rendered = registry.render("code-assistant-angle",
@@ -209,7 +203,6 @@ class PromptTemplateRegistryTests {
         TemplateDefinition definition = registry.get("code-assistant-multi");
         assertEquals(List.of("system", "user"),
                 definition.sections().stream().map(TemplateDefinition.Section::role).toList());
-        // 指令行不该混进正文
         assertFalse(definition.sections().get(0).content().contains("#!"));
 
         RenderedTemplate rendered = registry.render("code-assistant-multi",
@@ -242,10 +235,9 @@ class PromptTemplateRegistryTests {
                 Map.of("lang", "Java", "description", "编写一个快速排序"));
 
         List<RenderedSection> sections = rendered.sections();
-        // 示例里的 Java 代码块不能被定界符吃掉
+        // 模板里的 Java 示例代码块不能被定界符吃掉
         assertTrue(sections.get(2).text().contains("public class Fibonacci"));
         assertTrue(sections.get(2).text().contains("public static int[] fibonacci(int n)"));
-        // 最后一段是本轮提问
         assertTrue(sections.get(3).text().contains("编写一个快速排序"));
         assertEquals("assistant", sections.get(2).message().getMessageType().getValue());
     }

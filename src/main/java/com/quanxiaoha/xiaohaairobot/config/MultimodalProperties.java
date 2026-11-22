@@ -9,11 +9,7 @@ import java.util.List;
 /**
  * 多模态(看图说话)的配置 —— 对应 {@code app.multimodal.*}。
  *
- * <p>单独抽一个类而不是在 controller 里用 {@code @Value} 拼:
- * {@code @Value("${app.multimodal.vision-providers:}")} <b>绑不了 YAML 数组</b> ——
- * 属性占位符只能取到标量,YAML 列表会解析成空串,白名单就悄悄失效了
- * (症状:选了纯文本模型也不报错,图片被发给一个收不了图的模型)。
- * {@code @ConfigurationProperties} 才有完整的列表绑定 + 类型转换 + 宽松绑定。
+ * <p>不用 {@code @Value}:它绑不了 YAML 数组(占位符只能取标量,列表会解析成空串,白名单悄悄失效)。
  */
 @Component
 @ConfigurationProperties(prefix = "app.multimodal")

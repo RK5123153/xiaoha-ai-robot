@@ -1,27 +1,5 @@
-# ══════════════════════════════════════════════════════════════════════
-# 公共配置 —— 所有环境共享的部分
-# ══════════════════════════════════════════════════════════════════════
-# 环境差异(端口 / 日志级别 / 文档开关 / TTS 开关 / CORS 白名单 / 密钥来源)
-# 一律放 application-{profile}.yml,本文件只放「所有环境都一样」的内容。
-#
-# 环境文件一览:
-#   application-dev.yml    开发(默认,不指定 profile 就是它)
-#   application-prod.yml   生产
-#   application-test.yml   测试/联调(不烧 token、不落真实数据)
-#   application-local.yml  本机个人覆盖(已 gitignore,配合 SPRING_PROFILES_ACTIVE=dev,local 使用)
-#
-# 激活方式:
-#   开发(默认)  mvn spring-boot:run
-#   生产        java -jar app.jar --spring.profiles.active=prod
-#              或  SPRING_PROFILES_ACTIVE=prod java -jar app.jar
-#   测试        SPRING_PROFILES_ACTIVE=test java -jar app.jar
-#   本机覆盖    SPRING_PROFILES_ACTIVE=dev,local java -jar app.jar
-#              ⚠️ local 必须放最后(多个 profile 时靠后的优先级更高,详见 spring.profiles 处的说明)
-#
-# ⚠️ 这里用 spring.profiles.default 而不是 spring.profiles.active:
-#    active 一旦写进 jar,生产环境忘记覆盖就会以 dev 启动(接口文档全开、
-#    密钥用 dev 的、日志 debug)—— 这是最常见的「上线翻车」姿势。
-#    default 只在「一个 profile 都没指定」时兜底,生产显式传 prod 一定会覆盖它。
+# 公共配置 —— 所有环境共享的部分;环境差异一律放 application-{profile}.yml。
+# ⚠️ 用 spring.profiles.default 而不是 active:active 写进 jar 后生产忘覆盖就会以 dev 启动;default 只在没指定 profile 时兜底。
 
 spring:
   application:
@@ -30,21 +8,16 @@ spring:
   profiles:
     # 没显式指定 profile 时用 dev;生产务必显式传 --spring.profiles.active=prod
     default: dev
-    # ⚠️ 不要用 spring.profiles.group.local: dev 来「自动带上 dev」——
-    #    group 会把 dev 排在 local 后面,而 Spring Boot 里**靠后的 profile 优先级更高**,
-    #    结果 local 的覆盖被 dev 反超,本机覆盖等于没生效(实测过)。
-    #    正确写法是把 local 放在最后:SPRING_PROFILES_ACTIVE=dev,local
+    # ⚠️ 别用 spring.profiles.group.local: dev —— group 会把 dev 排在 local 后面,
+    #    而靠后的 profile 优先级更高,本机覆盖会失效。正确写法:SPRING_PROFILES_ACTIVE=dev,local
 
   # 引入业务配置 —— 模型数据单独放在 application-models.yml
-  # 优先级实测结论:application-{profile}.yml 的值会覆盖这里引入的文件,
-  # 所以各环境文件里可以安全地覆盖 app.models.*.api-key。
+  # 优先级实测:application-{profile}.yml 的值会覆盖这里引入的文件。
   config:
     import:
       - classpath:application-models.yml
 
-  # 关闭 Spring AI 各 capability 的自动装配（每个 key 默认值是 'openai' 或 'anthropic',
-  # matchIfMissing=true。空串 ≠ 任何 provider 值 → AutoConfiguration 不激活）。
-  # 用 6 个 capability key 替代硬编码的 AutoConfiguration 类名。
+  # 关闭 Spring AI 各 capability 的自动装配(空串 ≠ 任何 provider 值 → 不激活)。
   ai:
     model:
       chat: ""
@@ -54,15 +27,9 @@ spring:
       audio.transcription: ""
       moderation: ""
 
-    # ── MCP Client(高德地图)────────────────────────────────────────
-    # MCP = Model Context Protocol:让模型能用「外部系统」的工具。
-    # 这里接的是高德地图官方 MCP Server(@amap/amap-maps-mcp-server),
-    # 走 **stdio 传输** —— 本地起一个 node 子进程,用 stdin/stdout 讲 MCP 协议。
-    #
-    # ⚠️ enabled 默认 **false**,要靠它打开:
-    #    MCP 客户端在启动期就会去连 MCP Server(拉起 node 进程 + 握手),
-    #    连不上 = 应用启动失败 —— 没装 Node.js / 没配 key / npm 拉不动包的机器,
-    #    不该因为一个「附加功能」起不来。各环境文件按需打开(dev 已开)。
+    # ── MCP Client(高德地图)──
+    # ⚠️ enabled 默认 **false**,各环境文件按需打开:客户端在启动期就要连 MCP Server,连不上 = 应用启动失败。
+
     # ⚠️ Windows 上不能直接跑 npx(它是个 .cmd 批处理),必须用 cmd /c 包一层,
     #    否则报 "CreateProcess error=2, 系统找不到指定的文件"。
     mcp:
@@ -71,8 +38,7 @@ spring:
         name: xiaoha-ai-robot
         version: 1.0.0
         type: SYNC
-        # 单次 MCP 请求的超时(秒)。地图类接口偶尔慢,别给太紧;
-        # GitHub 那边匿名调用会被限流,偶尔能跑到 60 秒以上(教程里也建议调到 100s)。
+        # 单次 MCP 请求的超时(秒)。地图类接口偶尔慢,别给太紧;GitHub 匿名调用会被限流,偶尔能跑到 60 秒以上。
         request-timeout: 100s
         # 把 MCP 的工具包装成 Spring AI 的 ToolCallback(模型才能调用)
         toolcallback:
@@ -93,20 +59,11 @@ spring:
                 # 高德开放平台的 Key(各环境文件里给默认值/环境变量)
                 AMAP_MAPS_API_KEY: ${AMAP_MAPS_API_KEY:}
 
-            # ── GitHub MCP Server(官方版)────────────────────────────
-            # 官方文档:https://github.com/github/github-mcp-server
-            # 三种跑法,本机(Docker / Go 都没装)只能走「官方 Releases 的预编译二进制」:
-            #   1. Docker:   docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server
-            #   2. 本地二进制:官方 Releases 有 Windows_x86_64.zip,解压即用(用的就是这个)
-            #   3. 远程服务器:https://api.githubcopilot.com/mcp/ (streamable-http + PAT 头)
-            #
-            # 路径用环境变量带出来,换机器只要改 GITHUB_MCP_COMMAND。
-            # ⚠️ 二进制不在的话,MCP 客户端启动期就起不来 —— 换机器记得先下载。
-            #
-            # --read-only:只要读的工具(create_or_update_file / push_files /
-            #   merge_pull_request 这些配了 PAT 之后模型是真能推代码的,「问一句」不该有这种权限)
-            # --tools:官方默认工具集有 46 个工具,全塞给模型太占上下文;
-            #   这里只留搜索 / 读文件 / 看 issue 这几个(⚠️ 工具名写错会让服务启动即失败)
+            # ── GitHub MCP Server(官方版)── 官方文档:https://github.com/github/github-mcp-server
+            # 本机走官方 Releases 的预编译二进制,路径用 GITHUB_MCP_COMMAND 带出来;二进制不在的话,MCP 客户端启动期就起不来。
+
+            # ⚠️ --read-only:配了 PAT 之后模型是真能推代码的,「问一句」不该有这种权限;
+            #    --tools 只留搜索 / 读文件 / 看 issue(⚠️ 工具名写错会让服务启动即失败)。
             github:
               command: ${GITHUB_MCP_COMMAND:C:/Users/Administrator/AppData/Local/xiaoha-mcp/github-mcp-server.exe}
               args:
@@ -116,48 +73,29 @@ spring:
                 - search_repositories,search_code,get_file_contents,list_commits,search_issues,list_issues
               env:
                 # ⚠️ 官方版没有 PAT 会走 OAuth 设备码流程 —— 无头环境跑不了(它得去连 github.com),
-                #    工具调用会失败。所以用官方版**必须**配 PAT:
-                #      export GITHUB_PERSONAL_ACCESS_TOKEN=ghp_xxx
+                #    工具调用会失败。所以用官方版**必须**配 PAT:export GITHUB_PERSONAL_ACCESS_TOKEN=ghp_xxx
                 GITHUB_PERSONAL_ACCESS_TOKEN: ${GITHUB_PERSONAL_ACCESS_TOKEN:}
-            #
-            # 备选:归档的 npm 版(不用 PAT,匿名也能搜,但限流 60 次/小时、已不再维护):
-            #   github-npm:
-            #     command: cmd
-            #     args: [/c, npx, -y, "@modelcontextprotocol/server-github"]
-            #     env:
-            #       GITHUB_PERSONAL_ACCESS_TOKEN: ${GITHUB_PERSONAL_ACCESS_TOKEN:}
-            # ⚠️ 和上面的 github **二选一** —— 两个都开工具会重名,Spring AI 直接抛
-            #    "Multiple tools with the same name"。
+            # ⚠️ 备选的归档 npm 版(@modelcontextprotocol/server-github,匿名也能搜但限流 60 次/小时)
+            #    和上面的 github **二选一** —— 两个都开工具会重名,Spring AI 抛 "Multiple tools with the same name"。
 
-        # ── Streamable-HTTP 传输:MCP Server 是「独立跑着的服务」,不是本地 npx 起的 ──
-        # 两种传输可以同时用:stdio 接本地包,streamable-http 接独立部署的服务。
+        # ── Streamable-HTTP 传输 ──
+        # 与 stdio 可并存:stdio 接本地包,streamable-http 接独立部署的服务。
         streamable-http:
           connections:
             # 连接名 = 工具分组名(?tools=qq)
             qq:
               # url = 服务根地址;后面的路径默认是 /mcp(endpoint 可以单独覆盖)
               # ⚠️ 这个服务得先跑起来 —— MCP 客户端在启动期就要握手,连不上 = 应用启动失败
-              url: http://localhost:8000
+              url: http://192.168.100.101:8000
 
-            # 官方 GitHub MCP Server 的**远程版**(官方文档「Remote GitHub MCP Server」):
-            #   https://api.githubcopilot.com/mcp/ + Authorization: Bearer <PAT>
-            # PAT 头由 McpPatAuthCustomizer 自动加上(app.mcp.github-pat / app.mcp.pat-connections)。
-            # ⚠️ 和上面的 github(stdio 本地二进制)**二选一** —— 两个都开的话工具重名
-            #    (search_repositories 两边都有),Spring AI 会直接抛
-            #    "Multiple tools with the same name"。
-            # github-remote:
-            #   url: https://api.githubcopilot.com/mcp/
+            # ⚠️ 官方 GitHub MCP Server 的**远程版**(api.githubcopilot.com/mcp/ + Bearer PAT)与上面的 stdio **二选一** ——
+            #    两个都开工具会重名,Spring AI 抛 "Multiple tools with the same name";PAT 头由 McpPatAuthCustomizer 自动加。
 
-    # ── 聊天记忆落 Cassandra ──────────────────────────────────────
-    # /v2/ai/** 的多轮对话上下文存在 Cassandra,服务重启不丢。
-    # 这里配的是「存储布局」(所有环境一致);「数据库地址」在 application-{profile}.yml 里配。
-    #
-    # 启动时 Spring AI 会自动建好:键空间 → UDT 类型(ai_chat_message)→ 表,
-    # 所以本地第一次启动不用手动执行建表语句(initialize-schema: false 才会变成"只连不建")。
-    #
+    # ── 聊天记忆落 Cassandra ──
+    # /v2/ai/** 的多轮对话上下文存在 Cassandra,服务重启不丢;这里配「存储布局」,数据库地址在各环境文件里配。
+
     # ⚠️ 键空间/表名只能用小写字母、数字、下划线 —— 别用连接线(-),否则建表报错。
-    # ⚠️ 这套表是「每轮写一行快照」:同一会话每问一轮就多一行,靠 TTL 过期回收,
-    #    所以 time-to-live 别设太大,否则磁盘会被历史快照吃满。
+    # ⚠️ 这套表是「每轮写一行快照」,靠 TTL 过期回收,所以 time-to-live 别设太大,否则磁盘会被历史快照吃满。
     chat:
       memory:
         repository:
@@ -167,17 +105,14 @@ spring:
             time-to-live: 1095d # 数据自动过期时间(1095 天 ≈ 3 年)
             initialize-schema: true # 启动时自动建键空间/表
 
-  # ── Cassandra 连接参数(地址在各环境文件里配)────────────────────
+  # ── Cassandra 连接参数(地址在各环境文件里配)──
   cassandra:
     request:
-      # 单条 CQL 的超时。默认 2s 对「建键空间/改表」这类 schema 操作偏紧 ——
-      # 节点上已有压力时会 AllNodesFailedException,表现成「启动随机失败」。
+      # 单条 CQL 的超时;默认 2s 对「建键空间/改表」这类 schema 操作偏紧,节点有压力时会 AllNodesFailedException(启动随机失败)。
       timeout: 30s
 
-  # Spring Boot 4 里错误页属性挪到了 spring.web.error.*(旧名 server.error.* 已失效)。
-  # 让 500 响应体带上异常信息:模型输出被 max_tokens 截断时,
-  # 前端能直接看到「为什么没答上来」,而不是一个光秃秃的 Internal Server Error。
-  # ⚠️ 这会把异常细节暴露给客户端 —— 生产环境在 application-prod.yml 里关成 never。
+  # 让 500 响应体带上异常信息(Boot 4 的错误页属性挪到了 spring.web.error.*,旧名 server.error.* 已失效)。
+  # ⚠️ include-message 会把异常细节暴露给客户端 —— 生产环境在 application-prod.yml 里关成 never。
   web:
     error:
       include-message: always
@@ -196,31 +131,19 @@ logging:
     root: INFO
 
 app:
-  # 聊天记忆 —— 存储后端是 Cassandra(见上面 spring.ai.chat.memory.repository.cassandra),
-  # 这里只管「策略」和「旧数据在哪」。
+  # 聊天记忆策略(存储后端是 Cassandra)
   chat-memory:
-    # 滑动窗口最多保留多少条消息(用户 + 助手算 2 条 → 50 条 ≈ 25 轮)。
-    # 超出的老消息从窗口里淘汰,避免每次请求塞给模型的 token 越滚越多。
+    # 滑动窗口最多保留多少条消息(用户 + 助手算 2 条 → 50 条 ≈ 25 轮),超出的老消息淘汰。
     max-messages: 50
 
-    # ⚠️ 旧版「文件版记忆」的目录 —— 现在只作为<b>一次性迁移</b>的数据源:
-    #    POST /admin/chats/migrate-from-files 会把这里的 JSON 搬进 Cassandra。
-    #    迁移完这个目录就可以删了(新数据不再落文件)。
+    # ⚠️ 旧版「文件版记忆」的目录,现在只作<b>一次性迁移</b>的数据源
+    #    (POST /admin/chats/migrate-from-files);迁移完这个目录就可以删了(新数据不再落文件)。
     storage-path: ./data/chat-memory
 
   # 点赞/点踩的落盘路径(JSONL,一行一条)
   feedback:
     storage-path: ./data/feedback/feedback.jsonl
 
-  # 工具调用(Tool Calling)默认开启哪些工具
-  #
-  # 请求带了 ?tools= 就以它为准(?tools=none = 本次请求一个都不开);
-  # 没带就用下面这一组。
-  #
-  # 为什么默认开 datetime:模型的知识有截止日期,它不知道「现在」是哪天。
-  # 不给工具的话,用户问「今天是几号」只能得到一句「我无法读取实时日期」。
-  # datetime 零成本(不调任何外部服务),天气工具会真的发 HTTP 请求,所以不放默认里。
-  # 想让「天气怎么样」也能直接答,就在下面加一行 - weather。
   # MCP 客户端的补充配置
   mcp:
     # 官方 GitHub MCP Server(远程版)的 PAT —— 用环境变量注入,别写进配置文件
@@ -230,35 +153,21 @@ app:
       - github-remote
 
   tools:
-    # 默认开启的工具(请求没带 ?tools= 时用这一组)
-    #
-    # ⚠️ 默认工具是「尽力而为」:这台机器上不存在就跳过,不会让对话报错
-    #    (比如 MCP 没连上时,qq 这一项会被跳过)。
-    #
-    # datetime:零成本(不调任何外部服务),让「今天几号」能直接答对
-    # qq / github / amap:三个 MCP 分组 —— **默认全开**,和教程里
-    #   `.defaultTools(tools)` 的做法一致:
-    #   工具不勾上 = 模型压根看不到它,会直接说「我没有联网搜索的能力」然后凭记忆瞎答。
-    #   代价是每条消息多带 ~2.6k token 的工具 Schema(实测 1022 → 3643);
-    #   介意的话把这里改小,或者让前端那排开关按需勾(前端的选择会记住)。
+    # 默认开启的工具(请求没带 ?tools= 时用这一组;?tools=none = 本次请求一个都不开);datetime 零成本(不调外部服务),让「今天几号」能直接答对。
+    # ⚠️ 默认工具是「尽力而为」:这台机器上不存在就跳过,不会让对话报错(如 MCP 没连上时 qq 这一项会被跳过)。
+
+    # qq / github / amap 三个 MCP 分组**默认全开**,但每条消息会多带 ~2.6k token 的工具 Schema(实测 1022 → 3643);
+    #    介意就改小这里,或者让前端那排开关按需勾(前端的选择会记住)。
     default-tools:
       - datetime
       - qq
       - github
       - amap
     # 一次请求里最多允许几次工具调用(所有 MCP 工具加起来);0 = 不限制
-    #
-    # ⚠️ 为什么要有这个闸门:工具开始报错时(上游限流/接口挂了),模型往往不会停,
-    #    会换个参数接着重试 —— 每次都等上游超时,一个请求能拖好几分钟,
-    #    最后把 SSE 的 5 分钟总时限耗光,前端只看到一个「超时」。
-    #    用满预算后不再执行工具,回一句「别再调了,直接用已有信息作答」。
+    # ⚠️ 闸门:工具开始报错时(上游限流/接口挂了)模型往往不会停,会换个参数接着重试,一个请求能拖到把 SSE 的 5 分钟总时限耗光,前端只看到一个「超时」。
     max-calls-per-request: 8
-    # 工具返回的数据要瘦身:数组最多留前 N 个元素、单段文本最多留 N 个字符
-    #
-    # ⚠️ 为什么:工具一次可能返回巨量数据 —— 实测 GitHub 搜 20 个仓库就是
-    #    134 KB ≈ 3.3 万 token,模型的上下文被撑爆后单次调用要 2 分钟,
-    #    一个请求能拖到 5 分钟超时。而模型真正需要的往往只是前几个结果。
-    # 0 = 不限制
+    # 工具返回的数据要瘦身:数组最多留前 N 个元素、单段文本最多留 N 个字符(0 = 不限制)
+    # ⚠️ 工具一次可能返回巨量数据 —— 实测 GitHub 搜 20 个仓库就是 134 KB ≈ 3.3 万 token,会把上下文撑爆。
     max-result-items: 5
     max-result-chars: 20000
     # MCP 服务器的中文标签:key = MCP 连接名(spring.ai.mcp.client.*.connections 里的名字)
@@ -268,12 +177,7 @@ app:
       qq: QQ 信息
       github: GitHub
     # MCP 工具黑名单:key = MCP 连接名,value = 工具名前缀(命中的工具不会发给模型)
-    #
-    # ⚠️ GitHub 那个服务器有 26 个工具,每个都带一份完整 JSON Schema ——
-    #    全给模型要多花几千 token、首 token 也慢(实测一个请求 177 秒),
-    #    而且里面混着 create_or_update_file / push_files / merge_pull_request
-    #    这类**会改仓库**的工具。默认只暴露只读的(搜索/读取/列目录),
-    #    要让模型能改仓库就把对应的前缀删掉。
+    # ⚠️ GitHub 那个服务器有 26 个工具、每个都带一份完整 JSON Schema(全给要多花几千 token、首 token 也慢),且混着会改仓库的工具。
     mcp-tool-deny:
       github:
         # 写操作:配了 PAT 之后模型是能推代码、建 issue 的 —— 「问一句」不该有这种权限
@@ -291,9 +195,7 @@ app:
         - get_pull_request_comments
         - get_pull_request_reviews
 
-  # 天气查询(工具调用 /v2/ai/**?tools=weather 用)
-  #
-  # 数据源 wttr.in:不用申请 key、不用注册,直接 GET 就能拿到 JSON。
+  # 天气查询(工具调用 /v2/ai/**?tools=weather 用);数据源 wttr.in 不用申请 key,
   # 换正式商用接口时改 base-url + WeatherClient 的解析逻辑即可,工具层不用动。
   weather:
     base-url: https://wttr.in
@@ -302,32 +204,20 @@ app:
     default-city: 北京
     lang: zh
 
-  # TTS 语音合成(可选功能:前端默认用浏览器内置 TTS,这里只是"更好听"的升级)
-  # enabled=false 时 /v2/ai/speech 返回 501,前端会继续用浏览器 TTS
-  #
-  # 2026-11-10 起前端改成「后端优先,失败自动退回浏览器」:
-  #   前端 src/utils/tts.js 先打这个接口,拿到 501/报错/非音频就静默退回 speechSynthesis。
-  # 所以这里开关关掉也不会坏,只是音质回到 Windows 系统的 SAPI5 声音(微软 Huihui,机械感重)。
-  # ⚠️ 打开后每次点「朗读」都会调一次 MiniMax(按量计费),改回 false 就立刻停。
-  # enabled 和 api-key 是环境相关的,在各环境文件里配;下面是所有环境都一样的部分。
+  # TTS 语音合成(可选功能:前端默认用浏览器内置 TTS;enabled=false 时 /v2/ai/speech 返回 501,前端退回浏览器 TTS)
+  # ⚠️ 打开后每次点「朗读」都会调一次 MiniMax(按量计费),改回 false 就立刻停;enabled / api-key 在各环境文件里配。
   tts:
     base-url: https://api.minimaxi.com
     model: speech-02-hd
-    # 音色 id(MiniMax 的 voice_id,不是音色名字):
-    #   female-shaonv(少女音) / male-qn-qingse(青年男声) / presenter_female / presenter_male
-    #   ⚠️ 是 presenter_female(带 e)—— 写成 presentor_female(带 o)厂商不认,
-    #      会返回 status=2054「voice id not exist」。实测可用的清单见下面的 voices。
-    #   更多见 https://platform.minimaxi.com/document/T2A%20V2
+    # 音色 id(MiniMax 的 voice_id,不是音色名字);⚠️ 是 presenter_female(带 e)——
+    #    写成 presentor_female(带 o)厂商不认,会返回 status=2054「voice id not exist」。
     voice: female-shaonv
     speed: 1.0
     # 单次合成最多多少字(超了截断)
     max-chars: 5000
 
-    # 可用音色清单 —— /v11/ai/voices 返回它,前端拿这个渲染「音色选择器」。
-    # 下面每一个 id 都是<b>实测</b>合成成功(厂商返回 status_code=0)的,
-    # 不会出现「前端选了、后台报 voice id not exist」。
-    # ⚠️ 厂商音色清单会变(有些要单独授权,比如 sweet_girl_2 当前 key 没权限 → status=2042),
-    #    换 key / 升级后建议重跑一遍校验,清单只留实测能用的。
+    # 可用音色清单 —— /v11/ai/voices 返回它,前端拿这个渲染「音色选择器」;每个 id 都是<b>实测</b>合成成功的。
+    # ⚠️ 厂商音色清单会变(有些要单独授权,比如 sweet_girl_2 当前 key 没权限 → status=2042),换 key 后建议重跑一遍校验。
     voices:
       - id: female-shaonv
         name: 少女音
@@ -364,69 +254,40 @@ app:
         desc: 年轻可爱
 
   # SSE 流式输出的超时(毫秒)—— 由 SseProperties 读取(6 个控制器共用这一份)。
-  # 这是**整条流**的总时限(不是空闲时限):模型思考 + 生成可能一两分钟没有 chunk,
-  # 原来的 60s 会把流掐断 → 前端看到连接错误/内容截断。
-  # MiniMax-M3 一次长回答实测 100s+,这里给 5 分钟。
+  # ⚠️ 这是**整条流**的总时限(不是空闲时限);MiniMax-M3 一次长回答实测 100s+,这里给 5 分钟。
   sse:
     timeout-ms: 300000
 
   # 手写版聊天记忆(/v4/ai/**)的容量限制 —— 只作用于内存版,落盘版(/v2/ai/**)不受影响。
-  #
-  # max-conversations:同时保留多少个会话。chatId 是客户端传的,
-  #   不设上限的话,恶意传一堆随机 chatId 就能把内存吃光(OOM)。
-  #   超了以后按 LRU 淘汰最久没访问的那个。
-  # max-messages:单个会话最多保留多少条消息(滑动窗口)。
-  #   每轮对话占 2 条(user + assistant),所以 50 条 ≈ 25 轮。
-  #   不设窗口的话,聊得越久每次请求塞给模型的 token 越多,迟早撑爆上下文。
+  # max-conversations:同时保留多少个会话,超了按 LRU 淘汰(chatId 客户端传,不设上限会被刷到 OOM);max-messages:单会话滑动窗口,每轮占 2 条(user + assistant),50 条 ≈ 25 轮。
   manual-memory:
     max-conversations: 200
     max-messages: 50
 
-  # 生成产物(图 / 音频 / 视频)的落盘根目录 —— 由 GeneratedMediaStore 统一管,
-  # 下面是 images/ audio/ video/ 三个子目录。
-  #
-  # ⚠️ 为什么必须落盘:厂商给的下载地址都是 OSS 签名链接,实测**只有 24 小时有效期** ——
-  #   直接返回给前端,第二天产物全 404(用户的聊天记录里全是裂图/失效音频)。
+  # 生成产物(图 / 音频 / 视频)的落盘根目录 —— 由 GeneratedMediaStore 统一管,下面是 images/ audio/ video/ 三个子目录。
+  # ⚠️ 必须落盘:厂商给的下载地址都是 OSS 签名链接,实测**只有 24 小时有效期** —— 直接返回给前端,第二天产物全 404。
   media:
     storage-path: ./data/media
 
   # 图生视频配置 —— /v12/ai/text2video
-  #
-  # default-provider:用哪个 provider 的视频模型(要在 app.models.<provider>.video 里配过)。
-  # default-image:不传 ?image= 时用哪张图当首帧。
-  # poll-interval-seconds / max-poll-seconds:SSE 轮询节奏和最长等待时间。
-  #   (视频生成很慢,实测 5 秒的片子要 154~270 秒)
+  # ⚠️ 视频生成很慢:实测 5 秒的片子要 154~270 秒,max-poll-seconds 别设太短。
   video:
     default-provider: minimax
     default-image: classpath:images/multimodal-test.jpg
     poll-interval-seconds: 5
     max-poll-seconds: 900
 
-  # 文生图配置 —— /v10/ai/text2img
-  #
-  # default-provider:用哪个 provider 的图片模型(要在 app.models.<provider>.image 里配过)。
-  # persist:false 的话就不落盘,只返回厂商的临时链接(省磁盘,但链接会过期)。
+  # 文生图配置 —— /v10/ai/text2img(default-provider 要在 app.models.<provider>.image 里配过)
+  # ⚠️ persist:false 就不落盘,只返回厂商的临时链接(省磁盘,但链接会过期)。
   image-generation:
     default-provider: minimax
     persist: true
 
-  # 多模态(看图说话)配置 —— /v9/ai/**
-  #
-  # default-model:默认用哪个多模态模型(走 app.models 的路由规则:
-  #   alias / provider 名 / 完整模型 ID 都行)。
-  #   ⚠️ 不能留空走全局默认 —— 全局默认是纯文本模型,发不了图片。
-  #
-  #   这里默认用 minimax:M3,理由是**开箱即用**:minimax 的 key 在各环境文件里
-  #   已经配好了,不用再申请一个;实测它支持图片输入(Anthropic 协议的 image 块)。
-  #   阿里百炼的 qwen3.5-omni-flash 视觉能力更强,但要 export DASHSCOPE_API_KEY=xxx,
-  #   没配 key 的话默认走它会直接 503(厂商拒绝)。配好之后想换回来,改这里就行。
-  #
-  #   ⚠️ 万一这里配的 provider 没 key,后端会**自动兜底**到白名单里另一个配好 key 的
-  #     provider(见 MultimodalController.resolveModel),不会让整个功能瘫掉。
-  # default-image:不传 ?image= 时用哪张图(内置示例图)。
-  # vision-providers:支持图片输入的 provider 白名单。
-  #   选了不在名单里的模型会直接报 400,而不是把图片发给纯文本模型、
-  #   再把厂商那句原始错误甩给前端。留空 = 不校验。
+  # 多模态(看图说话)配置 —— /v9/ai/**;default-model 走 app.models 的路由规则(alias / provider 名 / 完整模型 ID 都行)。
+  # ⚠️ default-model 不能留空走全局默认(全局默认是纯文本模型,发不了图片);这里默认 minimax:M3 是因为开箱即用、实测支持图片输入。
+
+  # ⚠️ 万一 default-model 配的 provider 没 key,后端会**自动兜底**到白名单里另一个(见 MultimodalController.resolveModel)。
+  # vision-providers:支持图片输入的 provider 白名单,选了不在名单里的模型会直接报 400(而不是把图片发给纯文本模型、再把厂商那句原始错误甩给前端)。留空 = 不校验。
   multimodal:
     default-model: m3
     default-image: classpath:images/multimodal-test.jpg
@@ -434,19 +295,9 @@ app:
       - bailian
       - minimax
 
-  # 提示词模板的附属配置(/v7/ai/**)。
-  #
-  # aliases:模板变量名 → 别名(调用方实际传的参数名)。
-  #   接口参数名和模板占位符名经常不是一回事:
-  #     模板 code-assistant.st 里写的是 {description},
-  #     而接口习惯用 ?message=... 传功能描述。
-  #   这里配一次,就不用在 Java 里为每个模板手写 Map.of("description", message, ...)。
-  #   同名参数优先:同时传了 description 和 message 时,以 description 为准。
-  #
-  # key 用 "default" 表示对所有模板生效的公共别名;
-  # 单个模板名可以再配一份,覆盖公共别名。
-  # (别用 "*" 当 key —— Spring Boot 的宽松绑定不认,启动会报 ConverterNotFound)
-  #
+  # 提示词模板的附属配置(/v7/ai/**):aliases = 模板变量名 → 别名(调用方实际传的参数名),同名参数优先。
+  # ⚠️ 别用 "*" 当 key —— Spring Boot 的宽松绑定不认,启动会报 ConverterNotFound。
+
   # 加新模板 = 往 src/main/resources/prompts/ 放一个 .st 文件,需要别名映射时在这里加一段。
   prompt-templates:
     aliases:
@@ -468,10 +319,8 @@ app:
     # 预检请求缓存时长(秒),减少 OPTIONS 噪音
     max-age-seconds: 3600
 
-# ── OpenAPI 接口文档(Springdoc + Scalar UI)────────────────────────────
-#   UI   http://localhost:8080/scalar          人看的(左侧分组 + 右侧 Try it 直接发请求)
-#   spec http://localhost:8080/v3/api-docs      OpenAPI 3.1 JSON(Apifox/Postman/SDK 生成吃这个)
-# enabled 的开关按环境配:开发开、生产关(见各环境文件)。
+# ── OpenAPI 接口文档(Springdoc + Scalar UI)──
+# UI http://localhost:8080/scalar(人看的),spec http://localhost:8080/v3/api-docs(OpenAPI 3.1 JSON);enabled 的开关按环境配:开发开、生产关。
 springdoc:
   api-docs:
     path: /v3/api-docs

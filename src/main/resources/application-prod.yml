@@ -1,23 +1,10 @@
-# ══════════════════════════════════════════════════════════════════════
-# 生产环境
-# ══════════════════════════════════════════════════════════════════════
-# 启动:
-#   java -jar app.jar --spring.profiles.active=prod
-#   SPRING_PROFILES_ACTIVE=prod java -jar app.jar
-#
-# ⚠️ 必须提供的环境变量(缺一个就启动失败,这是故意的 —— fail fast 好过线上才发现):
-#   MINIMAX_API_KEY      MiniMax 的 api key(聊天 + TTS 都用它)
-#   CORS_ALLOWED_ORIGINS 允许跨域的前端域名,逗号分隔
-#   CASSANDRA_CONTACT_POINTS  Cassandra 节点地址(聊天记忆存这里,逗号分隔多个节点)
-#
-# 这份文件里的取舍:接口文档关掉、错误详情不外泄、CORS 收紧、TTS 关闭(按量计费)、
-# 优雅停机开启。日志级别保持 INFO,别在生产开 DEBUG(会打印用户提问内容)。
+# 生产环境 —— 启动:java -jar app.jar --spring.profiles.active=prod
+# ⚠️ 必须提供的环境变量(缺一个就启动失败,fail fast 好过线上才发现):MINIMAX_API_KEY(聊天 + TTS 用)、CORS_ALLOWED_ORIGINS(前端域名,逗号分隔)、CASSANDRA_CONTACT_POINTS(Cassandra 节点地址)
 
 server:
   # 云上通常由平台注入 PORT
   port: ${PORT:8080}
-  # 优雅停机:收到 SIGTERM 后先停止接收新请求,等存量请求做完再退出
-  # (SSE 长连接会等完 app.sse.timeout-ms,注意别设太短)
+  # 优雅停机:SIGTERM 后停止收新请求、等存量请求做完再退出(SSE 会等完 app.sse.timeout-ms,别设太短)
   shutdown: graceful
 
 spring:
@@ -27,23 +14,18 @@ spring:
   web:
     error:
       # 生产不把异常细节暴露给客户端(公共配置里是 always,这里关掉)
-      # ⚠️ 两个属性类型不一样,写错启动就报错:
-      #    include-message   → 枚举 never / always / on_param
-      #    include-exception → 布尔 true / false
+      # ⚠️ 两个属性类型不一样,写错启动就报错:include-message 是枚举(never/always/on_param),include-exception 是布尔。
       include-message: never
       include-exception: false
 
-  # ── Cassandra(聊天记忆存储)─────────────────────────────────────
-  # 没有默认值:生产必须显式给节点地址,填错 IP 的后果是「服务起不来」而不是
-  # 「悄悄把聊天记录写到别的地方」—— 后者更可怕。
+  # ── Cassandra(聊天记忆存储)──
+  # 没有默认值:生产必须显式给节点地址(填错 IP 会直接起不来,不会悄悄把聊天记录写到别处)。
   cassandra:
     contact-points: ${CASSANDRA_CONTACT_POINTS}
     port: ${CASSANDRA_PORT:9042}
     local-datacenter: ${CASSANDRA_LOCAL_DATACENTER:datacenter1}
-    # 集群开了认证的话用环境变量注入(自动映射成 spring.cassandra.username/password):
-    #   SPRING_CASSANDRA_USERNAME / SPRING_CASSANDRA_PASSWORD
-    # ⚠️ 别在这里写空串占位 —— Boot 只判断 username/password 是不是 null,
-    #    空串会被当成"有账号",驱动去做 SASL 握手,没开认证的集群会直接握手失败。
+    # ⚠️ 别在这里写空串占位 —— Boot 只判断 username/password 是不是 null,空串会被当成"有账号",
+    #    驱动去做 SASL 握手,没开认证的集群会直接握手失败;开了认证就用 SPRING_CASSANDRA_USERNAME / _PASSWORD。
 
 logging:
   level:
@@ -51,16 +33,14 @@ logging:
     com.quanxiaoha.xiaohaairobot: INFO
 
 app:
-  # TTS 在生产默认关闭:每次调用都按量计费,要不要开看业务决策。
-  # 需要开就把 enabled 改成 true,并确保 MINIMAX_API_KEY 存在。
+  # TTS 在生产默认关闭(按量计费);要开就把 enabled 改成 true,并确保 MINIMAX_API_KEY 存在。
   tts:
     enabled: false
     api-key: ${MINIMAX_API_KEY}
 
   models:
     minimax:
-      # 没有默认值 —— 环境变量没配就直接启动失败,
-      # 总比「带着空 key 跑起来、线上每个请求 401」强。
+      # 没有默认值 —— 环境变量没配就直接启动失败,总比「带着空 key 跑起来、线上每个请求 401」强。
       api-key: ${MINIMAX_API_KEY}
 
   cors:
@@ -70,8 +50,7 @@ app:
       - ${CORS_ALLOWED_ORIGINS:https://app.example.com}
 
   # 数据目录默认落在系统目录;容器部署时用 DATA_DIR 指到挂载卷
-  # (聊天记忆本体已经在 Cassandra 里,这里只是「旧版文件记忆」的归档目录,
-  #  仅供一次性迁移用;新数据不再落文件)
+  # (聊天记忆本体在 Cassandra 里,这里只是「旧版文件记忆」的归档目录,仅供一次性迁移用)
   chat-memory:
     storage-path: ${DATA_DIR:/var/lib/xiaoha}/chat-memory
   feedback:

@@ -8,9 +8,7 @@ import java.util.List;
 /**
  * 跨域(CORS)配置 —— 对应 {@code app.cors.*}。
  *
- * <p>用类型化配置而不是 {@code @Value}:来源/方法都是<b>列表</b>,
- * {@code @Value} 绑列表只能靠「逗号分隔字符串 → String[]」这种隐式转换,
- * 写错分隔符不会报错,只会静默变成一个 pattern。
+ * <p>不用 {@code @Value}:来源/方法都是列表,只能靠「逗号分隔字符串 → String[]」隐式转换,写错分隔符不报错。
  */
 @Component
 @ConfigurationProperties(prefix = "app.cors")

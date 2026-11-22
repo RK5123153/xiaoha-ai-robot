@@ -6,13 +6,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 /**
  * 入口。
  *
- * 关闭 Spring AI 自动装配:在 application.yml 中把 spring.ai.model.* 全部设成空串,
- * 6 个原生 AutoConfiguration(chat / embedding / image / audio speech /
- * audio transcription / moderation)全部不激活。我们用自己的 ChatModelRegistry
- * 按 app.models.* 手动 build ChatModel,加新模型只需:
- *   1. yml 加一段 provider 配置
- *   2. Java 在 ChatModelRegistry.buildChatModel / ChatController.buildCallOptions
- *      各加一个 case
+ * <p>application.yml 里把 {@code spring.ai.model.*} 全部设成空串,关闭 Spring AI 的 6 个原生 AutoConfiguration;ChatModel 由 {@code ChatModelRegistry} 按 {@code app.models.*} 手动构建。
  */
 @SpringBootApplication
 public class XiaohaAiRobotApplication {

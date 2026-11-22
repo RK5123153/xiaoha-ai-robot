@@ -10,17 +10,10 @@ import java.net.http.HttpRequest;
 import java.util.List;
 
 /**
- * 给 **Streamable-HTTP** 形态的 MCP 连接加认证头。
+ * 给 Streamable-HTTP 形态的 MCP 连接加认证头。
  *
- * <p><b>为什么需要</b>:官方 GitHub MCP Server 的远程版托管在
- * {@code https://api.githubcopilot.com/mcp/},认证方式是
- * {@code Authorization: Bearer <PAT>} 头(官方文档「Using a GitHub PAT」那一节)。
- * 而 Spring AI 的 {@code spring.ai.mcp.client.streamable-http.connections.*.url}
- * 只能配地址,**配不了请求头** —— 所以这里用 {@link McpClientCustomizer} 补上:
- * 传输层的 {@code requestBuilder(...)} 每次发请求都会 copy 一份,放进去的头
- * 会带在**每一个**请求上(握手、列工具、调工具都带)✓
- *
- * <p>只对 {@code app.mcp.pat-connections} 里点名的连接生效,别的连接不受影响。
+ * <p>Spring AI 的 {@code spring.ai.mcp.client.streamable-http.connections.*} 只能配地址配不了请求头,
+ * 这里用 {@link McpClientCustomizer} 补上;只对 {@code app.mcp.pat-connections} 点名的连接生效。
  */
 @Component
 public class McpPatAuthCustomizer implements McpClientCustomizer<HttpClientStreamableHttpTransport.Builder> {

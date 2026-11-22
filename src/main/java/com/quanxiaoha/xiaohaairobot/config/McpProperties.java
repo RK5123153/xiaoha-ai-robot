@@ -9,21 +9,17 @@ import java.util.List;
 /**
  * MCP 客户端的补充配置 —— 对应 {@code app.mcp.*}。
  *
- * <p>为什么不用 {@code @Value}:它绑不了 YAML 列表(占位符只能取标量,
- * 列表会解析成空串 —— 白名单就悄悄失效了)。要用列表就得用配置类。
+ * <p>不用 {@code @Value}:它绑不了 YAML 列表(占位符只能取标量,列表会解析成空串 —— 白名单悄悄失效)。
  */
 @Component
 @ConfigurationProperties(prefix = "app.mcp")
 public class McpProperties {
 
     /**
-     * GitHub Personal Access Token —— 官方 GitHub MCP Server(远程版)的认证凭证。
+     * GitHub Personal Access Token —— 官方 GitHub MCP Server(远程版)的认证凭证
+     * ({@code Authorization: Bearer <PAT>},不配的话请求会被 401 挡掉)。
      *
-     * <p>官方文档:远程服务器用 {@code Authorization: Bearer <PAT>} 认证;
-     * 不配的话请求会被 401 挡掉。
-     *
-     * <p>⚠️ 别写进配置文件提交上去 —— 用环境变量注入:
-     * {@code export GITHUB_PERSONAL_ACCESS_TOKEN=ghp_xxx}
+     * <p>⚠️ 别写进配置文件提交上去 —— 用环境变量注入 {@code GITHUB_PERSONAL_ACCESS_TOKEN}。
      */
     private String githubPat = "";
 

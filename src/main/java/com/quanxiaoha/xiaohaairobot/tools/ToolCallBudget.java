@@ -4,32 +4,16 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * 工具调用预算 —— 「一次请求里最多调几次工具」。
+ * 工具调用预算 —— 「一次请求里最多调几次工具」,用完就告诉模型「别再调了,直接作答」。
  *
- * <p><b>为什么需要它</b>:工具调用是一个「模型 → 工具 → 模型 → 工具 …」的循环,
- * 循环次数由模型说了算。工具一旦开始报错(上游限流、接口挂了、key 失效),
- * 模型往往**不会停**,而是换个参数再试 —— 于是:
- * <ul>
- *   <li>每次调用都等上游超时(比如 MCP 的 100 秒)→ 一个请求能拖好几分钟</li>
- *   <li>最后超出 SSE 的 5 分钟总时限,前端只看到一个「超时」</li>
- * </ul>
- * 实例:GitHub 的匿名 API 配额(60 次/小时)被打满后,每次工具调用都返回
- * {@code Permission Denied: API rate limit exceeded},模型连转 7 轮,
- * 请求跑了 280 秒还没完。
- *
- * <p><b>怎么解决</b>:给本次请求一个「预算」,用完就告诉模型
- * 「别再调工具了,直接用已有信息回答」—— 模型收到这句通常就会收尾。
- *
- * <p><b>预算怎么带到工具里</b>:走 {@code ToolContext}(每次工具调用都会带),
- * 计数对象由控制器在每次请求时新建 —— 所以预算天然是「按请求」的,不会串味。
+ * <p>工具报错时模型往往不停换参数重试,一个请求能拖好几分钟;预算走 {@code ToolContext},计数对象每次请求新建,不会串味。
  */
 public final class ToolCallBudget {
 
     /**
      * ToolContext 里的 key。
      *
-     * <p>⚠️ 这个 map 会被 MCP 客户端当成「meta」发给 MCP Server,
-     * 所以别往里放敏感信息(计数对象无所谓)。
+     * <p>⚠️ 这个 map 会被 MCP 客户端当成「meta」发给 MCP Server,别往里放敏感信息。
      */
     public static final String CONTEXT_KEY = "xiaoha-ai-robot.tool-call-budget";
 
@@ -103,9 +87,8 @@ public final class ToolCallBudget {
      */
     public static boolean tryConsume(Object context) {
         if (context instanceof Budget budget) {
-            // 时间预算:工具调用的总耗时超了就不再调了 ——
-            // 上游挂着的时候(比如官方 GitHub MCP 没 PAT 时去连 OAuth),
-            // 一次调用就能把整个请求的时间吃掉
+            // 时间预算:总耗时超了就不再调 —— 上游挂着时(比如 GitHub MCP 没 PAT 去连 OAuth),
+            //    一次调用就能把整个请求的时间吃掉
             if (budget.maxMillis > 0 && System.currentTimeMillis() - budget.startedAt > budget.maxMillis) {
                 return false;
             }

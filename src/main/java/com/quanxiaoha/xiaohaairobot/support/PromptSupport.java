@@ -10,15 +10,7 @@ import java.util.List;
 /**
  * Prompt / Message 的「说明书」工具 —— 把 Spring AI 的提示词容器摊开给人看。
  *
- * <p><b>Prompt 是什么</b>:一个容器,里面装着「一组 Message」+「可选的 ChatOptions」。
- * 组装好之后直接扔给 {@code ChatModel.call(prompt)} 或 {@code ChatModel.stream(prompt)}。
- *
- * <p><b>Message 是什么</b>:一条带角色的消息。角色由 {@link MessageType} 决定
- * (system / user / assistant / tool),模型据此判断「谁在说话、这条是干什么用的」。
- *
- * <p>本类不改变任何请求,只做「读」:把 Prompt 里的消息摊平成
- * {@link MessageView}(位置 + 角色 + 类型 + 文本),供 {@code /v3/ai/prompt} 展示,
- * 让调用方直观看到「我这次到底给模型喂了些什么」。
+ * <p>本类不改变任何请求,只做「读」:把 Prompt 里的消息摊平成 {@link MessageView}(位置 + 角色 + 类型 + 文本),供 {@code /v3/ai/prompt} 展示。
  */
 public final class PromptSupport {
 

@@ -25,22 +25,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * MCP 服务器分组 —— <b>一个 MCP Server = 一组工具</b>。
+ * MCP 服务器分组 —— 一个 MCP Server = 一组工具;分组名 = MCP 连接名(配置里的 {@code connections.<名字>})。
  *
- * <p>为什么要分组而不是把所有 MCP 工具混成一坨:
- * <ul>
- *   <li>本项目可以同时连多个 MCP Server(高德地图走 stdio、QQ 信息走 Streamable-HTTP),
- *       它们的工具混在一起就没法「只开高德、不开 QQ」</li>
- *   <li>每个 Server 的工具量差别很大(高德 12 个、QQ 1 个),
- *       按服务器分组才能在前端做成「一个服务器一个开关」</li>
- * </ul>
- *
- * <p><b>分组名 = MCP 连接名</b>(即 {@code spring.ai.mcp.client.*.connections.<名字>} 里的那个名字),
- * 所以 {@code ?tools=amap} / {@code ?tools=qq} 直接就是配置里的连接名 —— 不用再维护一张映射表。
- * 中文标签走 {@code app.tools.mcp-labels}(没配就用连接名兜底)。
- *
- * <p>除了「按组开」,还支持<b>精确点名单个工具</b>({@code ?tools=getQQInfo}):
- * 同一个组里只想用其中一个工具时用得上。
+ * <p>中文标签走 {@code app.tools.mcp-labels}(没配就用连接名兜底);也支持 {@code ?tools=getQQInfo} 精确点名单个工具。
  */
 @Component
 public class McpToolGroups {
@@ -108,15 +95,13 @@ public class McpToolGroups {
             log.info("[mcp] 没有连上的 MCP Server(工具清单里不会有 mcp 分组)");
             return;
         }
-        // ⚠️ 必须用**共享**的命名生成器:两个 MCP Server 有同名工具时,
-        //    共享生成器会给后一个加 alt_1_ 前缀,避免模型同时看到两个同名工具
-        //    (Spring AI 见到同名工具会直接抛 "Multiple tools with the same name")。
+        // ⚠️ 必须用**共享**的命名生成器:两个 Server 有同名工具时会给后一个加 alt_1_ 前缀,
+        //    否则 Spring AI 见到同名工具会直接抛 "Multiple tools with the same name"。
         McpToolNamePrefixGenerator gen = (generator != null) ? generator : new DefaultMcpToolNamePrefixGenerator();
 
         for (McpSyncClient client : clients) {
             String connName = connectionNameOf(client);
-            // ⚠️ 黑名单在这里生效:被挡掉的工具根本不会发给模型
-            //    (提示词更小、更快,而且模型碰不到「会改仓库」的那类工具)。
+            // ⚠️ 黑名单在这里生效:被挡掉的工具根本不会发给模型。
             List<String> deny = props.getMcpToolDeny().getOrDefault(connName, List.of());
             SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
                     .mcpClients(List.of(client))
@@ -124,9 +109,8 @@ public class McpToolGroups {
                     .toolFilter((c, tool) -> !isDenied(tool.name(), deny))
                     .build();
 
-            // ⚠️ 给每个工具套一层「图片地址体检」:MCP Server 返回的数据来自第三方网站,
-            //    那个网站改了规则,图片地址就失效了(QQ 头像的 headimg_d 地址已废弃,一律 400)。
-            //    模型拿到失效地址就会渲染出一个破图 —— 在这里探一遍、换成还能用的那个。
+            // ⚠️ 给每个工具套一层「图片地址体检」:上游改了规则图片地址就会失效
+            //    (QQ 头像的 headimg_d 地址已废弃,一律 400),模型拿到失效地址会渲染出破图。
             List<String> names = new ArrayList<>();
             List<ToolCallback> wrapped = new ArrayList<>();
             for (ToolCallback callback : provider.getToolCallbacks()) {
@@ -145,8 +129,7 @@ public class McpToolGroups {
             names.forEach(n -> toolOwner.put(n, group));
 
             log.info("[mcp] MCP Server '{}'({}) 已连接,{} 个工具: {}", connName, serverName, names.size(), names);
-            // 官方 GitHub MCP Server 没有 PAT 会去做 OAuth 设备码认证 —— 无头环境跑不了,
-            // 工具调用会失败(还可能挂住)。这里提前提醒,免得以为「工具没接上」。
+            // 官方 GitHub MCP Server 没有 PAT 会走 OAuth 设备码认证,无头环境跑不了。
             if ("github".equals(connName) && (mcpProps == null || isBlank(mcpProps.getGithubPat()))) {
                 log.warn("[mcp] 官方 GitHub MCP Server 没配 GITHUB_PERSONAL_ACCESS_TOKEN —— "
                         + "它会走 OAuth 设备码流程(无头环境跑不了),GitHub 相关的工具调用会失败。"
@@ -159,12 +142,9 @@ public class McpToolGroups {
     }
 
     /**
-     * 给工具回调套两层:「图片地址体检」+「调用次数预算」。
+     * 给工具回调套两层:「图片地址体检」+「调用次数预算」,只改返回内容,不动工具语义。
      *
-     * <p>只改<b>返回内容</b>里的图片地址,工具本身的语义、名字、描述都不动。
-     *
-     * <p>预算用完时不再真的调工具,而是回一句「别再调了,直接作答」——
-     * 工具连着报错时模型往往会不停换参数重试,没有这个闸门一个请求能拖好几分钟
+     * <p>预算用完时不再真的调工具,回一句「别再调了,直接作答」—— 模型连着报错会不停换参数重试
      * (见 {@link ToolCallBudget})。
      */
     private static ToolCallback withToolResultGuard(ToolCallback callback, ToolResultGuard guard) {
@@ -255,9 +235,7 @@ public class McpToolGroups {
     /**
      * 这个 MCP 客户端对应哪个连接。
      *
-     * <p>Spring AI 建客户端时把「连接名」放进了 {@code clientInfo.title}
-     * (见 {@code McpClientAutoConfiguration}),所以直接取 title 最准;
-     * 万一别的实现没填 title,再从 name 里截「xxx - 连接名」的后半段兜底。
+     * <p>Spring AI 建客户端时把连接名放进 {@code clientInfo.title},取 title 最准;没填时从 name 里截「xxx - 连接名」兜底。
      */
     private static String connectionNameOf(McpSyncClient client) {
         McpSchema.Implementation info = client.getClientInfo();

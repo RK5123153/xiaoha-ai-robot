@@ -13,21 +13,10 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 根据 {@code application-models.yml} 中 {@code app.models.<provider>.image.*} 配置,
- * 构造<b>图片生成</b>模型(文生图)。
+ * 根据 {@code application-models.yml} 中 {@code app.models.<provider>.image.*} 配置,构造图片生成模型(文生图)。
  *
- * <p><b>为什么不用厂商 SDK</b>:MiniMax 的图片生成接口是 OpenAI 兼容的
- * ({@code POST {base-url}/images/generations},请求体和响应体都是标准 OpenAI 图片格式),
- * 所以直接用 Spring AI 的 {@link OpenAiImageModel} 就行 —— 不用引 dashscope-sdk-java
- * 那种厂商 SDK,少一个依赖、少一层协议转换。
- *
- * <p><b>和 {@link ChatModelRegistry} 的关系</b>:两个平级的注册表,一个管聊天模型、
- * 一个管图片模型。图片模型「不支持图片生成」的 provider 直接不注册
- * (配置里没有 {@code image} 节点就是不支持)。
- *
- * <p><b>模型 ID 与聊天模型不是一套</b>:MiniMax 的聊天模型是 {@code MiniMax-M3}、
- * 图片模型是 {@code MiniMax-H3-Image},所以图片模型有自己的一套别名
- * ({@code app.models.<provider>.image.aliases}),不跟聊天模型的别名混用。
+ * <p>MiniMax 的图片接口是 OpenAI 兼容的({@code POST {base-url}/images/generations}),所以直接用
+ * {@link OpenAiImageModel} 即可;与 {@link ChatModelRegistry} 平级,图片模型有自己的一套别名。
  */
 @Component
 public class ImageModelRegistry {

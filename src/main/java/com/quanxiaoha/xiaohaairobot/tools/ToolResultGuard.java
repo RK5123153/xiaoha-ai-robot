@@ -26,35 +26,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 /**
- * 工具结果的「体检 + 瘦身」—— 喂给模型之前先收拾一下。
+ * 工具结果的「体检 + 瘦身」—— 喂给模型之前先收拾一下:把失效的图片地址换成还能用的,并把巨量结果裁小。
  *
- * <p><b>两件事</b>:
- * <ol>
- *   <li><b>图片地址体检</b>:上游给的图片地址可能已经失效(见下面的说明)</li>
- *   <li><b>结果瘦身</b>:工具一次可能返回巨量数据,把模型的上下文撑爆</li>
- * </ol>
- *
- * <p><b>为什么需要它</b>:工具返回的数据来自第三方网站,而第三方随时可能改规则。
- * 实例:QQ 头像接口返回的 {@code https://q.qlogo.cn/headimg_d?dst_uin=…} 地址
- * <b>QQ 已经废弃了,现在一律 HTTP 400</b>(同一个结果里的另两个地址却还能用)。
- * 模型不知道哪个地址是坏的,它会挑第一个 —— 于是前端渲染出一个**破图**,
- * 而后端日志里「模型、工具、Markdown 全都正常」,特别难查。
- *
- * <p><b>怎么办</b>:在把工具结果交给模型**之前**探一遍这些地址:
- * <ul>
- *   <li>同一个 JSON 对象里的几个 URL 字段,通常是同一张图的<b>几个候选</b>
- *       (比如 {@code avatar_apiurl_1/2/3})</li>
- *   <li>只要还有<b>一个</b>能访问,就把访问不了的那些<b>换成能访问的那个</b>
- *       —— 模型挑哪个都是好图</li>
- *   <li>全都访问不了 → 原样返回(让模型如实告诉用户取不到图)</li>
- * </ul>
- *
- * <p><b>为什么放在后端而不是 MCP Server 里</b>:地址失效是<b>上游网站</b>的问题,
- * MCP Server 只是如实转发;后端是「把工具数据喂给模型」的那一环,
- * 在这里做一次兜底,谁都不用改 —— 换任何数据源都能受益。
- *
- * <p>⚠️ <b>只处理 http/https</b>:工具返回的地址会被真的发一次请求,
- * 别让它能指向本地文件之类的奇怪协议。
+ * <p>⚠️ 只处理 http/https:工具返回的地址会被真的发一次请求,别让它指向本地文件之类的奇怪协议。
  */
 @Component
 public class ToolResultGuard {
@@ -64,9 +38,7 @@ public class ToolResultGuard {
     /**
      * 探测单个地址的超时。
      *
-     * <p>⚠️ <b>不能给太短</b>:到国内 CDN 的**冷连接**(DNS + TCP + TLS)实测要 1~8 秒,
-     * 超时给 2 秒会把「能用的地址」也判成死的(第一次探测必踩)。
-     * 连接是复用的(第一次慢,之后走连接池很快),所以这个成本只付一次。
+     * <p>⚠️ 不能给太短:国内 CDN 冷连接(DNS + TCP + TLS)实测要 1~8 秒,给 2 秒会把「能用的地址」也判死。
      */
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(6);
 
@@ -79,21 +51,13 @@ public class ToolResultGuard {
     /**
      * 数组最多保留几个元素。
      *
-     * <p>⚠️ 为什么必须瘦身:工具一次可能返回**巨量**数据。
-     * 实测:GitHub 搜索 20 个仓库 = **134 KB ≈ 3.3 万 token** ——
-     * 模型带上这个上下文再说话,单次调用就要 2 分钟,一个请求能拖到 5 分钟超时。
-     * 而模型真正需要的往往只是前几个结果。
-     *
-     * <p>只裁数组、不动对象字段:数组里是「一批同类记录」,砍掉尾部是安全的;
-     * 动对象字段有风险(可能把真正的数据删掉 —— 比如 QQ 接口的 data 字段)。
+     * <p>⚠️ 工具一次可能返回巨量数据(GitHub 搜 20 个仓库 ≈ 3.3 万 token),裁尾部即可;
+     * 只裁数组、不动对象字段(动字段可能把真正的数据删掉)。
      */
     private int maxArrayItems = 5;
 
     /**
-     * 单个字符串最多保留多少字符。
-     *
-     * <p>兜底:工具返回一大坨纯文本时(不是 JSON),按字符数砍一刀,
-     * 并在末尾留个标记,让模型知道「后面被截掉了」。
+     * 单个字符串最多保留多少字符 —— 纯文本兜底,末尾留个标记让模型知道被截断了。
      */
     private int maxStringChars = 20000;
 
@@ -108,8 +72,7 @@ public class ToolResultGuard {
     /**
      * 探测用的执行器:每个任务起一个虚拟线程。
      *
-     * <p>⚠️ {@code ThreadFactory} <b>不是</b> {@code Executor} 的子类型,不能直接传给
-     * {@code CompletableFuture.supplyAsync},得包一层。
+     * <p>⚠️ {@code ThreadFactory} 不是 {@code Executor} 的子类型,不能直接传给 {@code CompletableFuture.supplyAsync}。
      */
     private static final Executor PROBE_EXECUTOR = runnable -> {
         Thread thread = Thread.ofVirtual().name("image-probe-", 0).unstarted(runnable);
@@ -152,14 +115,10 @@ public class ToolResultGuard {
     }
 
     /**
-     * @param depth 递归深度 —— MCP 的返回值是<b>双层 JSON</b>
-     *              ({@code [{"text":"{...}"}]}),图片地址藏在里层的字符串里,
-     *              所以要能钻进字符串里继续解析;深度上限防止无限递归。
+     * @param depth 递归深度 —— MCP 返回值是双层 JSON({@code [{"text":"{...}"}]}),要能钻进里层字符串;上限防无限递归
      */
     private String repair(String raw, int depth) {
-        // ⚠️ 这里**不能**再用「没有 http 就直接返回」的短路:
-        //    那是当初只做图片体检时的优化,现在还要做「结果瘦身」——
-        //    跟有没有 URL 无关(工具返回一大坨纯文本同样要瘦身)。
+        // ⚠️ 不能用「没有 http 就直接返回」的短路:现在还要做「结果瘦身」,跟有没有 URL 无关
         if (raw == null || raw.isBlank() || depth > MAX_DEPTH) {
             return raw;
         }
@@ -210,17 +169,12 @@ public class ToolResultGuard {
     }
 
     /**
-     * 处理一个 JSON 对象:
-     * <ol>
-     *   <li>把里面「访问不了」的 URL 换成「能访问」的那个(同一组候选)</li>
-     *   <li>字符串里如果还嵌着 JSON(比如 MCP 的双层编码),钻进去继续处理</li>
-     * </ol>
+     * 处理一个 JSON 对象:换掉访问不了的 URL,并钻进嵌套的 JSON 字符串继续处理。
      */
     private boolean repairObject(ObjectNode obj, int depth) {
         boolean changed = repairDeadUrls(obj);
 
-        // 嵌套 JSON:MCP 的返回值长这样 [{"text":"{\"code\":200,...}"}] ——
-        // 真正的数据在里层的字符串里,得钻进去才能看到那些图片地址
+        // 嵌套 JSON:MCP 返回值形如 [{"text":"{\"code\":200,...}"}],真正的数据在里层的字符串里
         for (Map.Entry<String, JsonNode> entry : obj.properties()) {
             JsonNode value = entry.getValue();
             if (!value.isTextual()) {
@@ -249,8 +203,7 @@ public class ToolResultGuard {
     /**
      * 把同一个对象里「访问不了」的 URL 换成「能访问」的那个。
      *
-     * <p>只处理<b>同一个对象里</b>的 URL —— 它们通常是一组候选(同一张图的几个尺寸/域名),
-     * 互相替换是安全的。不同对象的 URL 不混用(那可能是不同的图)。
+     * <p>只处理同一对象里的 URL(通常是一组候选);不同对象的 URL 不混用(那可能是不同的图)。
      */
     private boolean repairDeadUrls(ObjectNode obj) {
         Map<String, String> candidates = new LinkedHashMap<>();
@@ -278,8 +231,7 @@ public class ToolResultGuard {
 
         boolean changed = false;
         for (Map.Entry<String, String> entry : candidates.entrySet()) {
-            // ⚠️ 只换「访问不了」的 —— 还能用的保持原样(它们多半是不同尺寸的图,
-            //    全换成同一个就把候选的语义抹掉了)
+            // ⚠️ 只换「访问不了」的:还能用的保持原样(它们多半是不同尺寸的图,全换成就抹掉了候选语义)
             if (!Boolean.TRUE.equals(alive.get(entry.getValue()))) {
                 log.warn("[image-guard] 图片地址已失效,换成可用的那个: {} → {}",
                         entry.getValue(), winner);
@@ -353,9 +305,7 @@ public class ToolResultGuard {
     }
 
     /**
-     * 探一个地址:HEAD 请求,能拿到 2xx/3xx 就算还活着。
-     *
-     * <p>用 HEAD 而不是 GET:只关心「在不在」,不用把几十 KB 的图下载下来。
+     * 探一个地址:HEAD 请求,能拿到 2xx/3xx 就算还活着 —— 只关心在不在,不用把几十 KB 的图下载下来。
      */
     private static boolean probeHttp(String url) {
         try {

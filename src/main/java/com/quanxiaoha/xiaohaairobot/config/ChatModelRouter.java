@@ -9,18 +9,10 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.Map;
 
 /**
- * 把 {@code ?model=xxx} 解析成「用哪个 provider 的哪个模型」。
+ * 把 {@code ?model=xxx} 解析成「用哪个 provider 的哪个模型」,供 {@code /ai/**} 和 {@code /v3/ai/**} 共用同一套规则。
  *
- * <p>解析规则(4 条,按顺序试):
- * <ol>
- *   <li>不传或空       → {@code app.default-provider} 的 default-model</li>
- *   <li>是 provider 名 → 该 provider 的 default-model</li>
- *   <li>是某 provider 的 alias → 该 provider 的实际模型 ID</li>
- *   <li>都不是         → 走 default-provider,把输入原样当 model ID 兜底(动态 build ChatModel)</li>
- * </ol>
- *
- * <p>抽出来是因为 {@code /ai/**} 和 {@code /v3/ai/**} 两条路径都要按同一套规则路由模型,
- * 复制两份的话改路由规则一定会漏改一处。
+ * <p>规则:空 → 默认 provider 的 default-model;是 provider 名 → 该 provider 的 default-model;
+ * 是 alias → 该 provider 的真实模型 ID;都不是 → 走默认 provider 并原样当模型 ID 透传。
  */
 @Component
 public class ChatModelRouter {
@@ -76,12 +68,8 @@ public class ChatModelRouter {
     }
 
     /**
-     * 在别名表里查一个别名 —— <b>大小写不敏感</b>。
-     *
-     * <p>⚠️ 别名表在 yml 里是用户手写的,可能写成 {@code M3} / {@code H3-Image};
-     * 而调用方传的 {@code ?model=} 我们统一转小写。
-     * 如果只转输入不转表,yml 里写大写的别名就永远匹配不上
-     * (而 {@code ModelCatalogProperties} 的注释明确写着「key 不区分大小写」)。
+     * 在别名表里查一个别名 —— 大小写不敏感(yml 里是用户手写的,可能写成大写;
+     * 而调用方传的 {@code ?model=} 统一转小写)。
      *
      * @param aliases 别名表
      * @param probe   已转小写的查找键
@@ -122,10 +110,8 @@ public class ChatModelRouter {
      * 这样「yml 里没预注册的模型 ID」也能临时试。
      */
     public ChatModel chatModelOf(String providerName, String modelId) {
-        // ⚠️ 先检查 API key 有没有配:没配就直接调模型,厂商那边会返回
-        // 401 / 「api key is required」之类的原始错误,前端只能看到一个笼统的 500,
-        // 根本猜不到是「key 没配」。这里提前拦一道,给一句能照着改的话
-        // (和 MultimodalModelResolver 的做法一致)。
+        // ⚠️ 先检查 API key:没配就直接调模型,厂商会返回 401 之类的原始错误,
+        // 前端只看到一个笼统的 500,猜不到是「key 没配」—— 这里提前拦一道。
         ModelCatalogProperties.ProviderConfig cfg = catalog.getModels().get(providerName);
         if (cfg != null && (cfg.getApiKey() == null || cfg.getApiKey().isBlank())) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, String.format(

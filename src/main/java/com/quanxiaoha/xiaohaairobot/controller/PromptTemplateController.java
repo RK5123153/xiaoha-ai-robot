@@ -43,58 +43,11 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 提示词模板 —— 「给 AI 的填空题」。
+ * 提示词模板 —— 从 {@code classpath:prompts/*.st} 读模板,加模板 = 放文件,Java 不用动。
  *
- * <p><b>什么是提示词模板</b>:固定部分(角色定义、核心任务、输出格式要求、风格语气、
- * 背景信息)+ 可替换的占位符({@code {lang}}、{@code {description}})。
- * 用户只填关键信息,就能稳定拿到符合预期的输出 —— 不用每次从头写一大段提示词。
- *
- * <p><b>本项目怎么落地</b>:
- * <ul>
- *   <li>模板放在 {@code src/main/resources/prompts/*.st},{@link PromptTemplateRegistry}
- *       启动时全量读进内存。<b>加模板 = 放文件</b>,Java 不用动</li>
- *   <li>占位符用 {@code {名字}} 的形式,调用时用 Map 填进去</li>
- *   <li>渲染用 Spring AI 的 {@code PromptTemplate}(底层是 StringTemplate)</li>
- * </ul>
- *
- * <p><b>模板文件支持两个指令行</b>(以 {@code #!} 开头,渲染前会被剥掉):
- * <pre>
- * #!delimiters=&lt;&gt;     ← 自定义占位符定界符(默认 {});可选 curly / angle / square / hash
- * #!role=system           ← 从这里开始是「系统角色」段
- * #!role=user             ← 从这里开始是「用户角色」段
- * </pre>
- * 一个文件可以承载<b>多个角色</b>(系统角色 + 用户角色,甚至 user/assistant 交替的 few-shot 示例)。
- * 没有 {@code #!role=} 指令时,整个文件就是一段用户角色模板。
- *
- * <p><b>接口</b>:
- * <ul>
- *   <li>{@code GET /v7/ai/generateStream} —— 流式对话。
- *       <b>除保留参数外的所有 query 参数都会当作模板变量</b>,
- *       所以教程里的写法原样可用:
- *       {@code ?template=code-assistant&message=编写一个冒泡排序&lang=Java}</li>
- *   <li>{@code POST /v7/ai/generate} —— 同步版,变量放 JSON body(适合多行文本)</li>
- *   <li>{@code GET /v7/ai/template} —— 只渲染、不调模型,预览最终提示词</li>
- *   <li>{@code GET /v7/ai/templates} —— 模板清单(名字 / 定界符 / 角色 / 占位符)</li>
- * </ul>
- *
- * <p><b>保留参数</b>(不会当成模板变量):{@code template}(选哪个模板)、{@code model}(选模型)、
- * {@code system}(换系统角色)。
- *
- * <p><b>提示词长什么样</b>:
- * <ul>
- *   <li><b>系统角色</b> = 「身份」+ 本项目统一的输出格式规则。
- *       身份来自:① {@code ?system=} 参数 ② 模板里的 {@code #!role=system} 段 ③ 默认身份(依次优先)</li>
- *   <li><b>其它角色段</b>(user / assistant)按模板里的顺序原样带上</li>
- * </ul>
- *
- * <p>调用示例:
- * <ul>
- *   <li>http://localhost:8080/v7/ai/generateStream?message=编写一个冒泡排序&amp;lang=Java</li>
- *   <li>http://localhost:8080/v7/ai/generateStream?template=code-assistant-angle&amp;message=...&amp;lang=Java(尖括号占位符)</li>
- *   <li>http://localhost:8080/v7/ai/generateStream?template=code-assistant-multi&amp;message=...&amp;lang=Java(多角色)</li>
- *   <li>http://localhost:8080/v7/ai/generateStream?template=translator&amp;sourceLang=中文&amp;targetLang=英文&amp;text=你好</li>
- *   <li>http://localhost:8080/v7/ai/templates</li>
- * </ul>
+ * <p>模板文件支持两个指令行(以 {@code #!} 开头,渲染前会被剥掉):{@code #!delimiters=<>} 自定义占位符定界符(默认 {}),{@code #!role=system|user|assistant} 分角色段;没有 {@code #!role=} 时整个文件就是一段用户角色模板。
+ * 保留参数({@code template} / {@code model} / {@code system})不会当成模板变量,其余 query 参数都是模板变量。
+ * <p>系统角色 = 「身份」+ 输出格式规则,身份按 {@code ?system=} → 模板的 {@code #!role=system} 段 → 默认身份 依次取,输出格式规则永远保留。
  */
 @RestController
 @RequestMapping("/v7/ai")
@@ -108,10 +61,7 @@ public class PromptTemplateController {
     private static final Logger log = LoggerFactory.getLogger(PromptTemplateController.class);
 
     /**
-     * 保留参数 —— 这些是「接口自己的参数」,不能当成模板变量。
-     *
-     * <p>比如 {@code ?template=code-assistant&message=xxx&lang=Java} 里,
-     * {@code template} 是选模板的,真正填进占位符的只有 {@code message} 和 {@code lang}。
+     * 保留参数 —— 这些是「接口自己的参数」,不能当成模板变量(真正填进占位符的只有其余 query 参数)。
      */
     private static final Set<String> RESERVED_PARAMS = Set.of("template", "model", "system");
 
@@ -128,16 +78,8 @@ public class PromptTemplateController {
 
 
     /**
-     * 模板化对话(流式)。
-     *
-     * <p>调用示例:
-     * <pre>
-     *   GET /v7/ai/generateStream?message=编写一个冒泡排序&amp;lang=Java
-     *   GET /v7/ai/generateStream?template=code-assistant-angle&amp;message=...&amp;lang=Java
-     * </pre>
-     *
-     * <p>除保留参数外的所有 query 参数都会当作模板变量,所以换模板只要改 {@code template},
-     * 变量名跟着模板走(比如 translator 模板要的是 sourceLang / targetLang / text)。
+     * 模板化对话(流式)—— 除保留参数外的所有 query 参数都会当作模板变量,
+     * 换模板只要改 {@code template},变量名跟着模板走(比如 translator 模板要的是 sourceLang / targetLang / text)。
      *
      * @param template 模板名(默认 code-assistant)
      * @param model    模型标识,与其他路径同一套路由规则
@@ -170,12 +112,8 @@ public class PromptTemplateController {
     /**
      * 从请求体里取模板变量。
      *
-     * <p>⚠️ 以前是直接强转 {@code (Map<String, Object>) body.getOrDefault("variables", Map.of())}:
-     * <ul>
-     *   <li>{@code "variables": null} → getOrDefault 返回 null → 后面 NPE</li>
-     *   <li>{@code "variables": ["a","b"]}(传成了数组)→ ClassCastException → 500</li>
-     * </ul>
-     * 现在类型不对就当没传,并给出明确提示。
+     * <p>⚠️ 不能直接强转 {@code (Map<String, Object>) body.getOrDefault("variables", Map.of())}:
+     * 显式传 {@code null} → NPE,传成数组 → ClassCastException。现在类型不对就当没传,并给出明确提示。
      */
     @SuppressWarnings("unchecked")
     private static Map<String, Object> variablesFromBody(Map<String, Object> body) {
@@ -192,16 +130,6 @@ public class PromptTemplateController {
 
     /**
      * 同步版 —— 变量放 JSON body,适合多行文本 / 带引号的内容。
-     *
-     * <p>请求体:
-     * <pre>
-     * {
-     *   "template": "code-assistant",
-     *   "variables": { "message": "编写一个冒泡排序", "lang": "Java" },
-     *   "model": "m3",
-     *   "system": "请扮演一名资深 Java 导师"
-     * }
-     * </pre>
      */
     @PostMapping("/generate")
     public String generate(@RequestBody Map<String, Object> body) {
@@ -226,8 +154,7 @@ public class PromptTemplateController {
     /**
      * 只渲染、不调模型 —— 预览这次会发给模型的完整提示词。
      *
-     * <p>返回:模板原文(按角色分段)、渲染后的每段文本、以及最终 Prompt 的消息结构
-     * (和 {@code /v3/ai/prompt} 一个口径)。
+     * <p>返回模板原文(按角色分段)、渲染后的每段文本,以及最终 Prompt 的消息结构(和 {@code /v3/ai/prompt} 一个口径)。
      */
     @GetMapping("/template")
     public Map<String, Object> template(
@@ -264,8 +191,7 @@ public class PromptTemplateController {
     /**
      * 模板清单 —— 每个模板的名字、定界符、角色、占位符、原文。
      *
-     * <p>「加模板 = 放文件」:往 {@code src/main/resources/prompts/} 丢一个 {@code xxx.st},
-     * 重启后这里就会多一条,Java 不用改。
+     * <p>「加模板 = 放文件」:往 {@code src/main/resources/prompts/} 丢一个 {@code xxx.st},重启后这里就会多一条。
      */
     @GetMapping("/templates")
     public List<Map<String, Object>> templates() {
@@ -289,17 +215,9 @@ public class PromptTemplateController {
     /**
      * 组装 Prompt:系统角色 + 模板的其它角色段。
      *
-     * <p><b>系统角色消息 = 「身份」+ 输出格式规则</b>,身份按这个顺序取:
-     * <ol>
-     *   <li>{@code ?system=} 参数(临时换角色,优先级最高 —— 传了就等于替换模板自带的身份)</li>
-     *   <li>模板里的 {@code #!role=system} 段</li>
-     *   <li>默认身份({@link ChatClientConfig#DEFAULT_ROLE})</li>
-     * </ol>
-     * 输出格式规则({@link ChatClientConfig#FORMAT_RULES})永远保留 ——
-     * 那几条是跟前端渲染器对着写的,丢了页面排版就散架了。
-     *
-     * <p><b>其它角色段</b>(user / assistant)按模板里的顺序原样带上:
-     * user 是本轮输入,assistant 可以是 few-shot 示例里的「示范回答」。
+     * <p>身份按 {@code ?system=} → 模板里的 {@code #!role=system} 段 → 默认身份({@link ChatClientConfig#DEFAULT_ROLE})依次取;
+     * 输出格式规则({@link ChatClientConfig#FORMAT_RULES})永远保留 —— 那几条是跟前端渲染器对着写的。
+     * 其它角色段(user / assistant)按模板里的顺序原样带上。
      */
     private Prompt buildPrompt(RenderedTemplate rendered, String system) {
         List<Message> messages = new ArrayList<>();
@@ -346,8 +264,7 @@ public class PromptTemplateController {
     /**
      * 渲染模板,顺便把「模板不存在 / 缺变量」翻译成对调用方友好的 HTTP 错误。
      *
-     * <p>走 {@code ResponseStatusException} 的话,Spring Boot 的错误页会带上 message,
-     * 前端能直接看到「缺少变量: lang」这种提示,而不是 500 + 一坨堆栈。
+     * <p>走 {@code ResponseStatusException} 的话,错误体会带上 message,前端能直接看到「缺少变量: lang」这种提示,而不是 500 + 一坨堆栈。
      */
     private RenderedTemplate render(String name, Map<String, Object> variables) {
         try {

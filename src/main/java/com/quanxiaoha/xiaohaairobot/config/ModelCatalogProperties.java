@@ -9,17 +9,8 @@ import java.util.Map;
 /**
  * 集中描述所有 AI 模型 provider 的配置。
  *
- * 加新模型只需在 application.yml 的 app.models 下加一段：
- * <pre>
- * app:
- *   models:
- *     deepseek:
- *       type: openai
- *       base-url: https://api.deepseek.com
- *       ...
- * </pre>
- *
- * 前提是新 provider 的 type 已经在 {@link ChatModelRegistry#buildChatModel} 的 switch 里支持。
+ * <p>加新模型只需在 application.yml 的 app.models 下加一段;前提是新 provider 的 type
+ * 已经在 {@link ChatModelRegistry#buildChatModel} 的 switch 里支持。
  */
 @Component
 @ConfigurationProperties(prefix = "app")
@@ -62,9 +53,8 @@ public class ModelCatalogProperties {
         /**
          * 该 provider 的上游 HTTP 请求超时(秒)。
          *
-         * <p>Spring AI 的 Anthropic 客户端默认只有 <b>60 秒</b>请求超时,长回答(尤其是
-         * 开着思考链的 MiniMax-M3)会被掐断成 {@code InterruptedIOException: timeout},
-         * 正文一个字都拿不到 —— 表现同样是「前端报错」。这里默认放大到 240 秒。
+         * <p>Spring AI 的 Anthropic 客户端默认只有 60 秒请求超时,长回答(尤其开着思考链)会被掐断成
+         * {@code InterruptedIOException: timeout},正文一个字都拿不到 —— 这里默认放大到 240 秒。
          */
         private Integer timeoutSeconds;
         /** 该 provider 内部的默认模型 ID(?model=provider 名 时使用)。 */
@@ -72,21 +62,15 @@ public class ModelCatalogProperties {
         /** 用户别名 → 真实模型 ID 的映射,key 不区分大小写。 */
         private Map<String, String> aliases = new LinkedHashMap<>();
         /**
-         * 该 provider 的<b>图片生成</b>配置(文生图等,见 {@code /v10/ai/text2img})。
+         * 该 provider 的图片生成配置(文生图等,见 {@code /v10/ai/text2img})。
          *
-         * <p>为什么单独开一个节点、而不是复用上面的 chat 字段:
-         * 聊天模型和图片模型是两套东西 —— 接口路径不同(OpenAI 兼容的
-         * {@code /chat/completions} vs {@code /images/generations})、模型名不同、
-         * 参数不同(分辨率 vs 温度)。混在一起迟早会配串。
-         *
-         * <p>没配这个节点的 provider 就是「不支持图片生成」。
+         * <p>单独开节点:图片和聊天的接口路径、模型名、参数都不同,混在一起迟早配串。
+         * 没配这个节点的 provider 就是「不支持图片生成」。
          */
         private ImageConfig image;
         /**
          * Anthropic extended thinking 的 token 预算。
-         * <p>null 或 0 → 不启用;>= 1024 → 启用 thinking 并分配该数量的独立 thinking budget。
-         * <p>目前 Spring AI 2.0 只对 AnthropicChatOptions 有意义(provider type=anthropic 时生效)。
-         * OpenAI provider 加了 thinking 字段后再扩展,本字段对它们是 no-op。
+         * <p>null 或 0 → 不启用;>= 1024 → 启用。目前只对 AnthropicChatOptions 有意义(type=anthropic 时生效)。
          */
         private Long thinkingBudgetTokens;
 
@@ -115,10 +99,9 @@ public class ModelCatalogProperties {
         public void setImage(ImageConfig image) { this.image = image; }
 
         /**
-         * 该 provider 的<b>视频生成</b>配置(图生视频,见 {@code /v12/ai/text2video})。
+         * 该 provider 的视频生成配置(图生视频,见 {@code /v12/ai/text2video})。
          *
-         * <p>视频生成是<b>异步任务制</b>:提交拿 task_id,再轮询状态。
-         * 这里没配这个节点的 provider 就是「不支持视频生成」。
+         * <p>视频生成是异步任务制:提交拿 task_id,再轮询状态。没配这个节点的 provider 不支持视频生成。
          */
         private VideoConfig video;
 
@@ -129,8 +112,7 @@ public class ModelCatalogProperties {
     /**
      * 一个 provider 的视频生成配置(对应 yml 里 {@code models.<name>.video.*})。
      *
-     * <p>用的是 MiniMax 的原生视频接口(不是 OpenAI 兼容协议 —— 没有这个协议):
-     * {@code POST {base-url}/v1/video_generation} 提交任务,
+     * <p>MiniMax 原生视频接口(没有 OpenAI 兼容协议):{@code POST {base-url}/v1/video_generation} 提交任务,
      * {@code GET {base-url}/v1/query/video_generation?task_id=} 查状态。
      */
     public static class VideoConfig {
@@ -160,17 +142,15 @@ public class ModelCatalogProperties {
     /**
      * 一个 provider 的图片生成配置(对应 yml 里 {@code models.<name>.image.*})。
      *
-     * <p>用 OpenAI 兼容协议调用 {@code POST {base-url}/images/generations}。
-     * MiniMax 实测可用(模型 {@code MiniMax-H3-Image} / {@code MiniMax-H3-Image-Highspeed}),
-     * 所以<b>不需要</b>引入厂商 SDK,直接用 Spring AI 的 {@code OpenAiImageModel} 就行。
+     * <p>用 OpenAI 兼容协议调用 {@code POST {base-url}/images/generations},直接用 Spring AI 的
+     * {@code OpenAiImageModel},不需要厂商 SDK。
      */
     public static class ImageConfig {
         /**
          * 图片生成接口的根地址。
          *
-         * <p>⚠️ <b>必须带 {@code /v1}</b>:OpenAI Java SDK 在 base-url 后面自己拼
-         * {@code /images/generations},写成 {@code https://api.minimaxi.com} 会打到
-         * {@code https://api.minimaxi.com/images/generations} → 404。
+         * <p>⚠️ 必须带 {@code /v1}:SDK 会在 base-url 后面自己拼 {@code /images/generations},
+         * 漏了会 404。
          */
         private String baseUrl;
         /** 图片模型 ID(比如 {@code MiniMax-H3-Image}) */

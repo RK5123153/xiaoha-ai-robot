@@ -16,20 +16,11 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * MiniMax 原生 TTS 客户端 —— 把「协议细节」集中在一个地方。
+ * MiniMax 原生 TTS 客户端 —— 抽出来让多个 TTS 接口共用同一套协议细节。
  *
- * <p><b>为什么要抽出来</b>:MiniMax 的 t2a_v2 接口有一堆和 OpenAI 不一样的地方
- * (正文叫 {@code text} 不是 {@code input}、音色在 {@code voice_setting} 里、
- * 音频是<b>十六进制字符串</b>、HTTP 200 不代表成功……)。
- * 这些知识原来散在 {@code SpeechController} 里,现在要加第二个 TTS 接口
- * (文生音频落盘)就会复制一份。抽出来之后两个接口共用,改协议只改这一处。
- *
- * <p><b>调用的不是 OpenAI 的 {@code /v1/audio/speech}</b> —— MiniMax 没有这个路由,
- * 调了是 404(实测)。用的是 {@code POST {base-url}/v1/t2a_v2}。
- *
- * <p>⚠️ <b>HTTP 200 ≠ 成功</b>:业务失败在响应的 {@code base_resp.status_code} 里
- * (0 才算成功)。音色 id 写错时返回 2054「voice id not exist」——
- * 不检查这个,上层只会看到一个说不出原因的 502。
+ * <p>⚠️ 走 {@code POST {base-url}/v1/t2a_v2}(MiniMax 没有 OpenAI 的 {@code /v1/audio/speech},调了是 404);
+ * 正文叫 {@code text}、音色在 {@code voice_setting} 里、音频是<b>十六进制字符串</b>;
+ * 且 <b>HTTP 200 ≠ 成功</b> —— 业务失败在 {@code base_resp.status_code}(0 才算成功)。
  */
 @Component
 public class TtsClient {
@@ -43,8 +34,7 @@ public class TtsClient {
 
     public TtsClient(TtsProperties props) {
         this.props = props;
-        // ⚠️ 必须配超时:Spring AI 的 OpenAI/Anthropic 客户端默认 60 秒,
-        //    这里虽然短,但厂商偶尔会慢 —— 没有超时就是无限期挂着,线程被占死。
+        // ⚠️ 必须配超时:厂商偶尔会慢,没有超时的请求会一直挂着占死线程。
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
         factory.setReadTimeout(Duration.ofSeconds(120));
@@ -160,15 +150,9 @@ public class TtsClient {
     }
 
     /**
-     * TTS 调用失败(上游报错 / 协议不对 / 网络问题)。
+     * TTS 调用失败(上游报错 / 协议不对 / 网络问题)—— 单独一个异常类型,便于 controller 区分 400 / 502。
      *
-     * <p>单独一个异常类型,是为了让 controller 能把它翻译成
-     * 「400(参数写错了)/ 502(上游挂了)」而不是一律 500。
-     *
-     * <p>⚠️ <b>带上游 status_code</b>:以前 controller 靠「错误消息里有没有 'voice id' 字样」
-     * 来猜这是不是「参数写错了」—— 上游改个文案就失效,而且 "access" 这种词太宽
-     * (access denied / access token 都会误命中)。现在直接看状态码:
-     * {@code 2054} = 音色不存在,{@code 2042} = 音色存在但当前 key 没权限 → 都是 400。
+     * <p>⚠️ 带上游 status_code:{@code 2054} = 音色不存在,{@code 2042} = 音色存在但当前 key 没权限,都是 400。
      */
     public static class TtsException extends RuntimeException {
 

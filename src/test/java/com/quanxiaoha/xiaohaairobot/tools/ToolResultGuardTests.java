@@ -10,10 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link ToolResultGuard} 的单元测试 —— <b>不联网</b>(探测器是假的)。
- *
- * <p>覆盖的是「上游给的图片地址失效了」这条链路:MCP 的返回值是双层 JSON,
- * 图片地址藏在里层的字符串里,探测器要能把失效的那个换成还能用的那个。
+ * {@link ToolResultGuard} 的单元测试 —— 不联网(探测器是假的)。
+ * <p>覆盖图片地址失效后的替换:失效地址换成同一组里还能用的那个。
  */
 class ToolResultGuardTests {
 
@@ -44,7 +42,7 @@ class ToolResultGuardTests {
         // 三个字段都应该指向那个能用的地址
         assertTrue(result.contains("https://q1.qlogo.cn/g?b=qq&nk=2081926426&s=640"), "应换成可用地址:" + result);
         assertTrue(!result.contains("headimg_d"), "失效地址应被替换掉:" + result);
-        // 里层的其它字段不能丢(注意:里层 JSON 在外层里是「字符串」,引号被转义了)
+        // 里层的其它字段不能丢(里层 JSON 在外层里是字符串,引号被转义过)
         assertTrue(result.contains("code"), "原有字段不能丢:" + result);
     }
 
@@ -157,8 +155,7 @@ class ToolResultGuardTests {
     @Test
     @DisplayName("探测器说活着就是活着 —— 逻辑不依赖真实网络")
     void probeResultUsed() {
-        // ⚠️ 必须用线程安全的集合:体检是**并发**探活的(几个 CDN 的往返时间重叠),
-        //    普通 ArrayList 并发 add 会丢更新,断言会随机挂
+        // ⚠️ 必须用线程安全的集合:探活是并发的,普通 ArrayList 并发 add 会丢更新,断言会随机挂
         List<String> probed = new java.util.concurrent.CopyOnWriteArrayList<>();
         ToolResultGuard guard = new ToolResultGuard(url -> {
             probed.add(url);

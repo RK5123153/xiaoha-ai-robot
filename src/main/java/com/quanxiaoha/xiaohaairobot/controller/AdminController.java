@@ -68,9 +68,7 @@ public class AdminController {
     /**
      * 把旧版「文件记忆」迁移进 Cassandra(一次性)。
      *
-     * <p>切到 Cassandra 之前,聊天记录是 {@code ./data/chat-memory/*.json};
-     * 这个接口把它们搬进 Cassandra,老会话就回来了。
-     * <p>只做加法、目标端已有的会话跳过 —— 可以重复调用。
+     * <p>旧数据在 {@code ./data/chat-memory/*.json};只做加法,目标端已有的会话跳过 —— 可以重复调用。
      */
     @PostMapping("/chats/migrate-from-files")
     public Map<String, Object> migrateFromFiles() {

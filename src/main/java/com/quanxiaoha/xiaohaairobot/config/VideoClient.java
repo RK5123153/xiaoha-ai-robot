@@ -18,23 +18,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * MiniMax 原生视频接口客户端 —— 图生视频({@code POST /v1/video_generation})。
  *
- * <p><b>为什么是异步的</b>:视频生成要几十秒到几分钟(实测 5 秒的片子 154 秒),
- * 厂商的接口设计成「提交拿 task_id → 轮询状态」两段式。
- * 这不是可以绕开的实现细节 —— <b>让 HTTP 请求一直挂着等视频是错的</b>:
- * 网关 60 秒就断了、服务器的线程被占住、浏览器转圈好几分钟还不知道成没成。
- * 所以本项目的接口也是两段式:提交完立刻返回 task_id,前端拿着 task_id 去查。
- *
- * <p><b>三个接口</b>:
- * <ul>
- *   <li>{@code POST /v1/video_generation} —— 提交任务,返回 {@code task_id}</li>
- *   <li>{@code GET /v1/query/video_generation?task_id=} —— 查状态</li>
- *   <li>{@code GET /v1/files/retrieve?file_id=} —— 换视频文件的下载地址</li>
- * </ul>
- *
- * <p>⚠️ 视频是<b>非 OpenAI 兼容协议</b>，Spring AI 没有对应封装，这儿自己发 HTTP。
- * <p>⚠️ base-url <b>不带 {@code /v1}</b>（路径里已经有了：{@code /v1/video_generation}）——
- *    和文生图那个「要带 /v1」正好相反，别抄错。
- * ⚠️ 下载地址是 OSS <b>签名链接,只有 24 小时有效期</b> —— 必须立刻下载落盘。
+ * <p>厂商是异步的(提交拿 task_id → 轮询状态),本项目接口同样两段式:提交完立刻返回 task_id,
+ * 让 HTTP 请求不要一直挂着等视频。⚠️ 视频是<b>非 OpenAI 兼容协议</b>,自己发 HTTP;
+ * base-url <b>不带 {@code /v1}</b>(路径里已经有了);下载地址是 OSS <b>签名链接,只有 24 小时有效期</b> —— 必须立刻下载落盘。
  */
 @Component
 public class VideoClient {
@@ -134,7 +120,7 @@ public class VideoClient {
         int code = resp.path("base_resp").path("status_code").asInt(-1);
         if (code != 0) {
             String msg = resp.path("base_resp").path("status_msg").asText("");
-            // 任务不存在也算一种「查不到」—— 用一个明确的异常表示
+            // 任务不存在也算「查不到」,用明确的异常表示
             throw new VideoException("查询视频任务失败(status=" + code + "):" + msg);
         }
         return new VideoTask(
@@ -178,8 +164,7 @@ public class VideoClient {
     private RestClient clientOf(String providerName) {
         return clients.computeIfAbsent(providerName, name -> {
             VideoConfig cfg = videoConfigOf(name);
-            // ⚠️ 必须配超时:视频提交/查询虽然本身不慢,但厂商网络抖动时
-            //    没有超时的请求会一直挂着,把 Tomcat 线程占死。
+            // ⚠️ 必须配超时:厂商网络抖动时没有超时的请求会一直挂着,占死 Tomcat 线程。
             JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(
                     HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
             factory.setReadTimeout(Duration.ofSeconds(60));

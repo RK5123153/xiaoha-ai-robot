@@ -10,25 +10,10 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 
 /**
- * 多模态模型解析 —— 决定「这次看图用哪个模型」。
+ * 多模态模型解析 —— 决定「这次看图用哪个模型」(规则有分支,抽出来便于单测)。
  *
- * <p>从 {@code MultimodalController} 里抽出来,是因为这段规则有分支、有兜底、有报错文案,
- * 而控制器很难做单元测试(它依赖 Spring 上下文 + Cassandra)。
- * 抽成组件后就能不起服务、不连数据库地测这几条规则。
- *
- * <p><b>三条规则</b>:
- * <ol>
- *   <li>provider 必须配了 API key —— 否则厂商直接 401,前端看不出是没配 key</li>
- *   <li>provider 必须在多模态白名单({@code app.multimodal.vision-providers})里
- *       —— 否则纯文本模型收到图片会报错</li>
- *   <li>模型 ID 必须在 {@code app.models} 里能查到 —— 否则路由直接抛异常</li>
- * </ol>
- *
- * <p>⚠️ <b>兜底规则:显式指定的模型不兜底,默认模型才兜底</b>。
- * 用户点名要某个模型({@code ?model=xxx})却因为没 key 用不了,
- * 那是「你点的菜没这家店」,得明确报错让人去配 key;
- * 而<b>默认</b>模型因为某个 provider 少配了一个 key 就让整个「看图说话」瘫掉,
- * 是很冤的 —— 白名单里往往还有另一个能用的,自动切过去更好。
+ * <p>规则:provider 必须配了 API key、必须在白名单({@code app.multimodal.vision-providers})里、模型 ID 必须查得到。
+ * ⚠️ 兜底只作用于默认模型:显式指定的模型缺 key 时明确报错,默认模型自动切到白名单里能用的那个。
  */
 @Component
 public class MultimodalModelResolver {

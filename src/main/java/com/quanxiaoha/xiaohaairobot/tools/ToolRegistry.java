@@ -15,24 +15,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 工具注册表 —— 收集项目里所有的 {@link AiTool},并按短名对外提供。
+ * 工具注册表 —— 收集项目里所有的 {@link AiTool},并按短名对外提供(URL 参数 {@code ?tools=datetime,weather} 靠它解析)。
  *
- * <p><b>它是「工具」的目录</b>:URL 参数 {@code ?tools=datetime,weather} 就是拿它来解析的。
- *
- * <p><b>加新工具不用改这里</b>:写一个 {@code @Component} 实现 {@link AiTool} 就行,
- * 启动时 Spring 把所有 {@link AiTool} bean 注入进来,自动出现在工具清单里
- * (和本项目「加 alias 不用改 Java」的思路一致)。
- *
- * <p><b>默认开哪些工具</b>由 {@code app.tools.default-tools} 决定(默认 {@code datetime}):
- * 模型的知识有截止日期,不给它「取当前时间」的工具,它就只能回一句
- * 「我无法读取实时日期」—— 那正是聊天界面里最常见的无厘头回答。
- * 调用方仍可用 {@code ?tools=} 覆盖(见 {@link #resolve(String)})。
- *
- * <p><b>MCP 工具</b>比较特殊:它们不是本项目的类,而是 MCP Server 那边声明的
- * (高德地图的天气/IP 定位/周边搜索、QQ 信息的查 QQ 号……)。
- * 由 {@link McpToolGroups} 按「一个 MCP Server 一组」登记 ——
- * {@code ?tools=amap} 打开高德那一组,{@code ?tools=qq} 打开 QQ 那一组,
- * 也可以精确点名单个工具({@code ?tools=getQQInfo})。
+ * <p>加工具不用改本类;默认开哪些由 {@code app.tools.default-tools} 决定,MCP 工具由 {@link McpToolGroups} 按 Server 分组登记。
  */
 @Component
 public class ToolRegistry {
@@ -78,15 +63,7 @@ public class ToolRegistry {
     /**
      * 解析 {@code ?tools=} 参数,返回要交给模型的工具对象列表。
      *
-     * <p>支持:
-     * <ul>
-     *   <li>{@code datetime} —— 只要日期时间工具</li>
-     *   <li>{@code datetime,weather} —— 两个都要(逗号分隔,空格会被忽略)</li>
-     *   <li>{@code amap} —— 高德地图 MCP 工具(天气 / IP 定位 / 周边搜索……)</li>
-     *   <li>{@code all} —— 全部工具都开</li>
-     *   <li>{@code none} —— <b>一个都不开</b>(本次请求显式关闭工具)</li>
-     *   <li>不传 / 空 —— 用配置的默认工具({@code app.tools.default-tools})</li>
-     * </ul>
+     * <p>支持逗号分隔的多个名字、{@code all}(全开)、{@code none}(全关);不传则用配置的默认工具。
      *
      * @param spec URL 里的 {@code tools} 参数
      * @return 工具对象列表(可以直接丢给 {@code ChatClient.prompt().tools(...)})
@@ -94,9 +71,8 @@ public class ToolRegistry {
      */
     public List<Object> resolve(String spec) {
         if (spec == null || spec.isBlank()) {
-            // 没点名 → 走默认工具(默认是 datetime,让「今天几号」这类问题能直接答对)
-            // ⚠️ 默认工具是「尽力而为」:配了但这台机器上没这个工具(比如 MCP 没连上)时
-            //    **跳过它**,不能报错 —— 否则一个附加工具会让所有对话直接 400。
+            // 没点名 → 走默认工具(默认是 datetime)
+            // ⚠️ 默认工具「尽力而为」:这台机器上没有就跳过,否则一个附加工具会让所有对话 400。
             return resolveNames(props.getDefaultTools(), true);
         }
         if (NONE.equalsIgnoreCase(spec.trim())) {
@@ -109,10 +85,8 @@ public class ToolRegistry {
     /**
      * 按名字列表挑工具。
      *
-     * <p>用 Set 收集「要开哪些工具」,天然去重:
-     * ⚠️ 同一个工具注册两次会被 Spring AI 直接拒绝
-     *    (ToolCallingChatOptions.validateToolCallbacks → "Multiple tools with the same name"),
-     *    所以 "datetime,all" 这种写法必须在这里就折叠掉。
+     * <p>⚠️ 用 Set 去重:同一个工具注册两次会被 Spring AI 直接拒绝
+     *    (validateToolCallbacks → "Multiple tools with the same name")。
      */
     private List<Object> resolveNames(List<String> names, boolean lenient) {
         Set<String> picked = new LinkedHashSet<>();
@@ -173,9 +147,7 @@ public class ToolRegistry {
     /**
      * 把用户写的工具名解析成「注册表里的正式名字」,找不到返回 null。
      *
-     * <p>⚠️ <b>不能一律转小写</b>:MCP Server 自己的工具名是大小写敏感的
-     * (QQ 那个服务器的工具叫 {@code getQQInfo},转小写就变成 {@code getqqinfo} —— 找不到)。
-     * 所以先按原样找,找不到再退一步用小写找(容忍用户手滑打成小写)。
+     * <p>⚠️ 不能一律转小写:MCP 工具名大小写敏感(如 {@code getQQInfo});先按原样找,找不到再用小写兜底。
      */
     private String canonicalName(String raw) {
         if (tools.containsKey(raw)) {
@@ -219,8 +191,7 @@ public class ToolRegistry {
     /**
      * 工具清单 —— 给 {@code GET /v2/ai/tools} 用(前端拿它做工具开关)。
      *
-     * <p>⚠️ <b>{@code defaultEnabled} 是给前端「诚实」用的</b>:
-     * 前端要把默认开启的工具预先勾上,否则用户看到的勾选状态和实际生效的工具对不上。
+     * <p>⚠️ {@code defaultEnabled} 要如实标:前端据此预先勾选,否则勾选状态和实际生效的工具对不上。
      */
     public List<ToolInfo> describe() {
         Set<String> defaults = new LinkedHashSet<>();

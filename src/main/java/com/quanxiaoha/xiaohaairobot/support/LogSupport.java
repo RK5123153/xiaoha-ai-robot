@@ -1,11 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
 /**
- * 日志小工具。
- *
- * <p>抽出来的原因:「日志里长文本截断」这个需求在 6 个控制器里各写了一份
- * {@code abbr()} 方法,截断长度还不一致(32 / 40 / 500)——
- * 同一件事六份实现,改一次要改六处。
+ * 日志小工具 —— 长文本截断,统一 6 个控制器各自一份的 {@code abbr()} 实现。
  */
 public final class LogSupport {
 

@@ -8,30 +8,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 统一的「思考过程 / 正文」分流工具。
+ * 统一的「思考过程 / 正文」分流工具 —— 不同协议下 Spring AI 放思考链的位置不同。
  *
- * <p><b>背景</b>:不同 provider 协议下,Spring AI 把「模型思考链」放到不同位置,
- * 本项目同时接了 Anthropic 协议(minimax)和 OpenAI 协议(deepseek 等),需要统一处理。
+ * <p>Anthropic:思考文本在 content 里,靠 {@code metadata["thinking"]} 标记;OpenAI:在 {@code metadata["reasoningContent"]}。
  *
- * <p><b>Anthropic 协议</b>(依据 {@code AnthropicChatModel} 源码):
- * <table border="1">
- *   <caption>流式(每个 delta 一个 ChatResponse)</caption>
- *   <tr><th>delta 类型</th><th>content</th><th>metadata(properties)</th></tr>
- *   <tr><td>text</td><td>正文片段</td><td>空</td></tr>
- *   <tr><td>thinking</td><td>思考片段</td><td>{@code {"thinking": true}}</td></tr>
- *   <tr><td>signature</td><td>空</td><td>{@code {"signature": ...}}</td></tr>
- * </table>
- * 非流式(一个 ChatResponse 多个 Generation):
- * <ul>
- *   <li>思考 Generation —— content 是思考文本,properties 是 {@code {"signature": ...}},<b>排在前面</b></li>
- *   <li>正文 Generation —— content 是正文文本,<b>永远是最后一个</b></li>
- * </ul>
- *
- * <p><b>OpenAI 协议</b>:思考文本放在 {@code metadata["reasoningContent"]}(camelCase),
- * content 里始终是干净正文。
- *
- * <p>⚠️ 非流式下**不能用 {@code getResult()}** 取正文 —— 它返回第一个 Generation,开 thinking 时那是思考内容。
- * 必须用 {@code getResults()} 的最后一个。
+ * <p>⚠️ 非流式下思考 Generation 在前、正文 Generation 在最后,正文取 {@code getResults()} 的最后一个,不能用 {@code getResult()}(第一个)。
  */
 public final class ChatContentSupport {
 
@@ -52,8 +33,7 @@ public final class ChatContentSupport {
             return null;
         }
         AssistantMessage output = cr.getResult().getOutput();
-        // ⚠️ metadata 可能为 null(某些 provider 的空帧不带 metadata)——
-        //    这里之前没判空,直接 .get() 就是 NPE。
+        // ⚠️ metadata 可能为 null(某些 provider 的空帧不带 metadata),不判空直接 .get() 会 NPE。
         Map<String, Object> metadata = output.getMetadata();
         if (metadata == null) {
             metadata = Map.of();
@@ -81,8 +61,7 @@ public final class ChatContentSupport {
     /**
      * 同步调用的正文提取。
      *
-     * <p>Anthropic 非流式响应里,思考 Generation 排在前面、正文 Generation 排在最后,
-     * 所以正文取 {@code getResults()} 的最后一个,而不是 {@code getResult()}(第一个)。
+     * <p>正文取 {@code getResults()} 的最后一个 —— Anthropic 非流式下思考 Generation 排在前面。
      */
     public static String extractAnswer(ChatResponse cr) {
         if (cr == null || cr.getResults() == null || cr.getResults().isEmpty()) {
@@ -118,14 +97,7 @@ public final class ChatContentSupport {
     /**
      * 取模型的结束原因(stop_reason),例如 {@code end_turn} / {@code max_tokens}。
      *
-     * <p>Anthropic 协议下这个值挂在<b>最后一个</b> Generation 上
-     * (非流式响应里,思考 Generation 排在前面、正文 Generation 排在最后,
-     * finish_reason 跟着最后一个走)。
-     * ⚠️ 之前这里用的是 {@code getResult()}(<b>第一个</b> Generation)——
-     *    和本类自己的注释「非流式下不能用 getResult()」自相矛盾,
-     *    非流式路径下会取不到值(取成 null),于是「被 max_tokens 截断」这个诊断信息丢了。
-     *
-     * <p>拿不到时返回 null(别把它当成 "max_tokens",两者含义完全不同)。
+     * <p>Anthropic 下它挂在最后一个 Generation 上;⚠️ 取 {@code getResults()} 的最后一个,不能用 {@code getResult()},否则非流式路径取不到值,「被 max_tokens 截断」的诊断会丢。拿不到时返回 null(别当成 "max_tokens")。
      */
     public static String extractFinishReason(ChatResponse cr) {
         if (cr == null || cr.getResults() == null || cr.getResults().isEmpty()) {
@@ -140,12 +112,9 @@ public final class ChatContentSupport {
     }
 
     /**
-     * 取正文;正文为空时直接抛异常 —— 各条对话路径的「模型没吐出正文」都是这 5 行,
-     * 抽到这里省掉 6 份重复。
+     * 取正文;正文为空时直接抛异常。
      *
-     * <p>⚠️ 分层上的取舍:support 层抛了 HTTP 异常。本项目所有控制器的错误出口
-     * 都是 {@code ResponseStatusException},统一在这里抛,错误形状才一致。
-     * (真要严格分层,应该抛业务异常,由 {@code @RestControllerAdvice} 翻译成 HTTP 状态码。)
+     * <p>⚠️ 分层取舍:support 层抛 HTTP 异常。本项目所有控制器的错误出口都是 {@code ResponseStatusException},统一在这里抛,错误形状才一致。
      *
      * @param cr 模型响应
      * @return 正文(非空)
@@ -164,9 +133,7 @@ public final class ChatContentSupport {
     /**
      * 「模型没吐出正文」时给前端的诊断说明。
      *
-     * <p>典型场景:思考链把 max_tokens 吃光 → stop_reason=max_tokens → 响应里只有 thinking 块,
-     * 正文为空。前端如果只监听 {@code event: message},表现就是「空气泡」,完全看不出发生了什么,
-     * 所以这里要把原因显式告诉前端。
+     * <p>典型场景:思考链把 max_tokens 吃光 → stop_reason=max_tokens → 响应里只有 thinking 块,正文为空;前端只监听 {@code event: message} 时完全看不出发生了什么,所以要把原因显式告诉前端。
      *
      * @param finishReason 结束原因,可为 null
      */

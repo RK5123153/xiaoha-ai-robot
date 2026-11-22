@@ -4,11 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * 图生视频的配置 —— 对应 {@code app.video.*}。
- *
- * <p>抽出来的原因:这四项原来在控制器里各写一遍 {@code @Value},
- * 而且「同一个能力域的配置被拆到 config 包和 support 包两处」——
- * 现在统一放这里,一眼能看到这个能力有哪些开关。
+ * 图生视频的配置 —— 对应 {@code app.video.*},集中在一处便于看清这个能力有哪些开关。
  */
 @Component
 @ConfigurationProperties(prefix = "app.video")
@@ -25,8 +21,7 @@ public class VideoProperties {
 
     /**
      * 最多轮询多久(秒)—— 超过就放弃(别让 SSE 连接一直挂着)。
-     *
-     * <p>视频生成本来就慢(实测 6 秒的片子要 154~270 秒),这个值要留够余量。
+     * 视频生成本来就慢(实测 6 秒的片子要 154~270 秒),这个值要留够余量。
      */
     private int maxPollSeconds = 900;
 

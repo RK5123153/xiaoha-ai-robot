@@ -1,63 +1,36 @@
-# 应用自定义配置:多 AI provider 统一登记
-#
-# 本文件由 application.yml 通过 spring.config.import 拉入,跟系统级配置分离。
-#
-# 加 alias / 加 model (99% 实际场景):下面 app.models.<provider>.aliases 加一行即可,Java 不动。
-#   ChatModelRegistry 启动期穷举构建 (provider, model) → ChatModel,新 alias 自动有对应 bean。
-#
-# 加全新 provider (罕见,如新接 DeepSeek):
-#   1. 本文件 app.models 下追加一段 provider 配置
-#   2. Java 在 ChatModelRegistry.buildChatModel 的 switch 加一个 case(provider type)
-#      (不同厂商 SDK 协议不同,这一步必须动 Java)
-#
-# 加新 provider type (anthropic → openai → 未来 gemini 等):仅需 ChatModelRegistry 加 case。
-#
-# 模型 ID 必须与各厂商文档完全一致(MiniMax / DeepSeek / Moonshot 命名规则各不同)。
+# 应用自定义配置:多 AI provider 统一登记;由 application.yml 通过 spring.config.import 拉入。
+# 加 alias / 加 model 只需在 app.models.<provider>.aliases 加一行(Java 不动);加全新 provider 还要在 ChatModelRegistry.buildChatModel 加一个 case(厂商 SDK 协议不同)。模型 ID 必须与各厂商文档完全一致。
 
 app:
   default-provider: minimax   # 不传 ?model 时使用哪个 provider
 
   models:
 
-    # ─── provider 1: MiniMax (Anthropic 兼容协议) ───────────────────────
+    # ─── provider: MiniMax (Anthropic 兼容协议) ───
     minimax:
       type: anthropic
       base-url: https://api.minimaxi.com/anthropic
-      # 密钥不在这里给默认值 —— 各环境文件(application-dev/prod/test.yml)负责提供:
-      #   dev  → 带默认值,克隆下来零配置可跑
-      #   prod → ${MINIMAX_API_KEY} 无默认值,没配环境变量直接启动失败(fail fast)
+      # 密钥由各环境文件提供:dev 带默认值(零配置可跑),prod 无默认值(fail fast);
       # 优先级实测:application-{profile}.yml 的值会覆盖本文件。
       api-key: ${MINIMAX_API_KEY:}
       temperature: 0.8
-      # max_tokens 是「思考 + 正文」的**总**预算(硬上限),不是正文单独的预算。
-      # 历史故障:max-tokens 和 thinking-budget-tokens 都写 4096 → 思考链把额度吃光,
-      # 模型以 stop_reason=max_tokens 结束、**正文一个字都没输出**,前端渲染出一个空气泡。
-      # 实测 MiniMax-M3 思考一次要 5k~8k tokens,所以 max-tokens 必须留足余量(现在 32768)。
+      # max_tokens 是「思考 + 正文」的**总**预算(硬上限);⚠️ 历史故障:max-tokens 和 thinking-budget-tokens 都写 4096 →
+      #    思考链把额度吃光,模型以 stop_reason=max_tokens 结束、正文一个字没输出。实测 M3 思考一次要 5k~8k tokens。
       max-tokens: 32768
-      # 上游 HTTP 请求超时(秒)。Spring AI 的 Anthropic 客户端默认只有 60 秒,
-      # 开着思考链的 M3 回答长问题要 100s+,60 秒会直接掐断连接(InterruptedIOException: timeout)。
-      # 这个值要小于 app.sse.timeout-ms,让上游先超时,SSE 还有时间把错误事件发给前端。
+      # 上游 HTTP 请求超时(秒);⚠️ Spring AI 的 Anthropic 客户端默认只有 60 秒,M3 长回答要 100s+ 会直接掐断连接;
+      #    这个值要小于 app.sse.timeout-ms,让上游先超时,SSE 还有时间把错误事件发给前端。
       timeout-seconds: 240
-      # Anthropic extended thinking 开启(M3.1-Flash 这种支持深度思考的模型会用,M3/M2.7 不支持就忽略)
-      # 设置成 0 或去掉这一行即可关闭
-      # 注意:minimax 把它当「软提示」,给 2048 也会思考 5k~8k tokens;
-      #      它必须显著小于 max-tokens,否则正文被挤掉(启动期会校验,配错直接起不来)。
+      # Anthropic extended thinking(M3.1-Flash 这类支持深度思考的模型会用,不支持的忽略);设 0 或删掉即关闭。
+      # ⚠️ minimax 把它当「软提示」(给 2048 也会思考 5k~8k tokens),且必须显著小于 max-tokens,否则正文被挤掉(启动期会校验)。
       thinking-budget-tokens: 4096
       default-model: MiniMax-M3
       aliases:
         m3: MiniMax-M3
         m2.7: MiniMax-M2.7
         m3.1-flash: MiniMax-M3.1-Flash-Preview
-        # 想加新 alias 在这里追加一行,例如:
-        # m4: MiniMax-M4         ← 一行搞定,Java 不动
 
-      # ─── 图片生成(文生图 /v10/ai/text2img)──────────────────────────
-      # 聊天模型和图片模型是两套东西:接口路径不同(/chat/completions vs /images/generations)、
-      # 模型名不同、参数不同,所以单独开一个节点,不跟上面的 chat 字段混着配。
-      #
-      # ⚠️ base-url 必须带 /v1:OpenAI Java SDK 在后面自己拼 /images/generations,
-      #    写成 https://api.minimaxi.com 会打到 .../images/generations → 404。
-      # ⚠️ 图片模型走 OpenAI 兼容协议,所以**不用**引 dashscope-sdk-java 那种厂商 SDK。
+      # ─── 图片生成(文生图 /v10/ai/text2img)──
+      # ⚠️ base-url 必须带 /v1(OpenAI Java SDK 自己拼 /images/generations,不带会 404);图片模型走 OpenAI 兼容协议,不用引 dashscope-sdk-java 那种厂商 SDK。
       image:
         base-url: https://api.minimaxi.com/v1
         model: MiniMax-H3-Image        # 另一个可选:MiniMax-H3-Image-Highspeed(更快)
@@ -68,12 +41,8 @@ app:
           h3-image: MiniMax-H3-Image
           h3-image-fast: MiniMax-H3-Image-Highspeed
 
-      # ─── 视频生成(图生视频 /v12/ai/text2video)──────────────────────
-      # ⚠️ 视频接口不是 OpenAI 兼容协议,Spring AI 没有封装,这里用 MiniMax 原生的:
-      #   POST {base-url}/v1/video_generation      提交任务 → task_id
-      #   GET  {base-url}/v1/query/video_generation 查状态
-      #   GET  {base-url}/v1/files/retrieve         换下载地址
-      # ⚠️ base-url 不带 /v1(路径里已经带了)。
+      # ─── 视频生成(图生视频 /v12/ai/text2video)──
+      # ⚠️ 视频接口不是 OpenAI 兼容协议,Spring AI 没有封装,这里用 MiniMax 原生的 /v1/video_generation(提交)、/v1/query/video_generation(查状态)、/v1/files/retrieve(换下载地址);base-url 不带 /v1。
       video:
         base-url: https://api.minimaxi.com
         model: I2V-01                # 图生视频模型
@@ -82,16 +51,10 @@ app:
         poll-interval-seconds: 5     # 轮询间隔(前端轮询 / SSE 推进度时用)
 
     # 临时试一个新模型 ID 又不想动 yml? 直接 ?model=<完整模型ID> 走 passthrough 兜底,
-    # 会用 default-provider 的配置动态 build ChatModel,继承 apiKey / thinking budget 等所有 provider 字段。
-    # 兜底模式下启动日志会打 [model-registry] 动态构建 passthrough ChatModel ...,便于排查。
+    # 用 default-provider 的配置动态 build ChatModel;启动日志会打 [model-registry] 便于排查。
 
-    # ─── provider: DeepSeek (OpenAI 兼容协议)─────────────────────────
-    # 用 ?model=deepseek(或 ds / ds-r1)切过去。
-    # ⚠️ key 要自己申请(https://platform.deepseek.com/api_keys):
-    #    export DEEPSEEK_API_KEY=sk-xxx
-    #    没配 key 时调用会返回「没有配置 API key」的提示 —— 别的 provider 同样如此。
-    # ⚠️ base-url 要带 /v1:Spring AI 的 OpenAI 客户端会在后面自己拼 /chat/completions
-    #    (百炼那个也是这么写的)
+    # ─── provider: DeepSeek (OpenAI 兼容协议)──
+    # ⚠️ key 要自己申请(https://platform.deepseek.com/api_keys):export DEEPSEEK_API_KEY=sk-xxx;base-url 要带 /v1(SDK 自己拼 /chat/completions)。
     deepseek:
       type: openai
       base-url: https://api.deepseek.com/v1
@@ -103,15 +66,9 @@ app:
         ds: deepseek-chat
         ds-r1: deepseek-reasoner
 
-    # ─── provider: 阿里百炼 (OpenAI 兼容协议)—— 多模态 / 视觉模型 ────────
-    # 百炼的 OpenAI 兼容端点。base-url 要带 /v1,SDK 自己往后拼 /chat/completions:
-    #   完整地址 = https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
-    # 密钥:export DASHSCOPE_API_KEY=sk-xxx(百炼控制台申请)
-    # base-url 也可以用环境变量换(走网关 / 代理 / 本地 mock 时用得上)。
-    #
-    # ⚠️ 这个 provider 是给 /v9/ai/**(多模态)用的:
-    #    minimax:M3、deepseek 这些是**纯文本模型**,发图片过去会被厂商拒。
-    #    支持图片的模型才配进 app.multimodal.vision-providers。
+    # ─── provider: 阿里百炼 (OpenAI 兼容协议)—— 多模态 / 视觉模型 ───
+    # base-url 要带 /v1(SDK 自己往后拼 /chat/completions);密钥:export DASHSCOPE_API_KEY=sk-xxx,base-url 也可用环境变量换(走网关 / 代理 / 本地 mock 时用得上)。
+    # ⚠️ 这个 provider 是给 /v9/ai/**(多模态)用的:minimax:M3、deepseek 是**纯文本模型**,发图片过去会被厂商拒。
     bailian:
       type: openai
       base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
@@ -125,36 +82,8 @@ app:
         qwen-omni: qwen3.5-omni-flash
         qwen3.5-omni: qwen3.5-omni-flash
 
-#     ─── provider 2: DeepSeek (OpenAI 兼容协议) ─────────────────────────
-#     准备好 API key 后把整段注释去掉、改 key、Java 侧 buildChatModel 加 'openai' case 即可。
-#     deepseek:
-#       type: openai
-#       base-url: https://api.deepseek.com
-#       api-key: ${DEEPSEEK_API_KEY:sk-请填入}
-#       temperature: 0.7
-#       max-tokens: 4096
-#       default-model: deepseek-chat
-#       aliases:
-#         ds: deepseek-chat
-#         ds-r1: deepseek-reasoner
-#         ds-v3: deepseek-chat
-
-    # ─── provider 3: Moonshot Kimi (OpenAI 兼容协议) ─────────────────────
-    # kimi:
-    #   type: openai
-    #   base-url: https://api.moonshot.cn
-    #   api-key: ${KIMI_API_KEY:sk-请填入}
-    #   temperature: 0.7
-    #   max-tokens: 4096
-    #   default-model: moonshot-v1-8k
-    #   aliases:
-    #     kimi: moonshot-v1-8k
-    #     kimi-32k: moonshot-v1-32k
-    #     kimi-128k: moonshot-v1-128k
-
-    # ─── provider 4: Ollama (本地大模型,需要先 ollama pull qwen3.5:9b) ──
-    # Ollama 跑在本地 http://localhost:11434,不需要真 api key,这里填个占位即可。
-    # 模型名按你 `ollama list` 里实际显示的填(包括 tag),比如 qwen3.5:9b。
+    # ─── provider: Ollama (本地大模型)──
+    # 跑在本地 http://localhost:11434,不需要真 api key,填个占位即可;模型名按 `ollama list` 里实际显示的填(含 tag)。
     ollama:
       type: ollama
       base-url: http://localhost:11434
@@ -165,7 +94,3 @@ app:
       aliases:
         qwen: qwen3.5:9b
         qwen-9b: qwen3.5:9b
-        # 想换别的本地模型(下完 `ollama pull xxx` 之后)直接加一行,Java 不动:
-        # llama: llama3.1:8b
-        # deepseek-r1: deepseek-r1:8b    ← Ollama 也支持 deepseek-r1
-        # gemma: gemma2:9b

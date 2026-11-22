@@ -11,8 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link ToolCallBudget} 的单元测试 —— 不联网。
- *
- * <p>测的是「闸门」的两条语义:预算够用时放行、用完后拦住;以及没有预算时不限流。
+ * <p>覆盖预算放行/拦截,以及没有预算时不限流。
  */
 class ToolCallBudgetTests {
 
@@ -36,7 +35,6 @@ class ToolCallBudgetTests {
 
         assertTrue(ToolCallBudget.tryConsume(context));
         assertTrue(ToolCallBudget.tryConsume(context));
-        // 第 3 次就该被拦住了
         assertFalse(ToolCallBudget.tryConsume(context));
         assertFalse(ToolCallBudget.tryConsume(context));
         assertEquals(0, ToolCallBudget.remaining(context));
@@ -68,7 +66,6 @@ class ToolCallBudgetTests {
 
         assertTrue(ToolCallBudget.tryConsume(first.get(ToolCallBudget.CONTEXT_KEY)));
         assertFalse(ToolCallBudget.tryConsume(first.get(ToolCallBudget.CONTEXT_KEY)));
-        // 另一个请求的预算还是满的
         assertTrue(ToolCallBudget.tryConsume(second.get(ToolCallBudget.CONTEXT_KEY)));
     }
 
@@ -77,7 +74,6 @@ class ToolCallBudgetTests {
     void contextHoldsBudget() {
         Object value = ToolCallBudget.newContext(5).get(ToolCallBudget.CONTEXT_KEY);
         assertTrue(value != null, "预算对象要放进 ToolContext");
-        // 5 次预算:能用 5 次,第 6 次被拦
         for (int i = 0; i < 5; i++) {
             assertTrue(ToolCallBudget.tryConsume(value));
         }

@@ -21,22 +21,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 根据 application-models.yml 中 app.models.* 配置,启动时构造一组 ChatModel 对象。
  *
- * 设计要点:
- *   - 每个 (provider, model) 组合一个独立 ChatModel,model 已 bake 进 defaultOptions
- *   - 同一 provider 多个 alias 共享 apiKey/baseUrl,但 model 不同时各自独立 ChatModel
- *   - 用 ConcurrentHashMap 缓存以便运行时动态构建(passthrough)
- *   - controller 拿到 (provider, model) 二元组,直接 get,完全不关心协议
- *
- * 加新 alias(99% 的真实需求):
- *   application-models.yml 加一行 alias 即可,Java 不动。
- *   启动时自动为 (provider, 该 alias 对应的真实 model) 构建 ChatModel。
- *
- * 加新 provider(罕见,如 DeepSeek → Moonshot):
- *   1. application-models.yml 加一段 provider 配置
- *   2. Java 在本类 buildChatModel cfg.type 的 switch 里加一个 case(因为 SDK 协议各家不同)
- *
- * 加新 provider TYPE(很罕见,如 anthropic → openai → ollama):
- *   仅需 ChatModelRegistry 加 case。
+ * <p>每个 (provider, model) 一个独立 ChatModel,用 ConcurrentHashMap 缓存以便运行时动态构建;
+ * 加新 provider 只需在 {@link #buildChatModel} 的 switch 里加一个 case。
  */
 @Component
 public class ChatModelRegistry {
@@ -64,10 +50,8 @@ public class ChatModelRegistry {
 
     /** 对一个 provider 启动:default-model 一次,每个 alias 映射的真实 model 各一次 */
     private void initProvider(String providerName, ProviderConfig cfg) {
-        // 1) default-model 必须建
         register(providerName, cfg.getDefaultModel(), cfg);
 
-        // 2) 每个 alias 映射的真实 model 各建一个(同一 model 不同 alias 共享 ChatModel,自动去重)
         if (cfg.getAliases() != null) {
             cfg.getAliases().forEach((alias, actualModel) ->
                     register(providerName, actualModel, cfg));
@@ -143,18 +127,15 @@ public class ChatModelRegistry {
                 .model(modelId)
                 .temperature(cfg.getTemperature())
                 .maxTokens(cfg.getMaxTokens())
-                // Spring AI 的 Anthropic 客户端默认请求超时只有 60 秒。
-                // M3 开着思考链回答一个长问题要 100s+,60 秒会把连接掐断,
-                // 报 InterruptedIOException: timeout,正文同样一个字都拿不到。
+                // Spring AI 的 Anthropic 客户端默认请求超时只有 60 秒,M3 开思考链回答长问题要 100s+,
+                // 60 秒会掐断连接并抛 InterruptedIOException: timeout,正文一个字都拿不到。
                 .timeout(Duration.ofSeconds(resolveTimeoutSeconds(cfg)));
 
         // Anthropic extended thinking:>= 1024 tokens 才会真正激活,小于会被 SDK 拒绝
         Long thinkingBudget = cfg.getThinkingBudgetTokens();
         if (thinkingBudget != null && thinkingBudget > 0) {
-            // 思考预算是 max_tokens 的一部分,两者必须留出正文的空间。
-            // 历史故障:两个都写 4096 → 思考链吃光额度,模型以 stop_reason=max_tokens 结束、
-            // 响应里只有 thinking 块没有 text 块,前端渲染出一个空气泡。
-            // 这里启动期直接失败,别等到线上才出现「答非所问的空回复」。
+            // ⚠️ 思考预算是 max_tokens 的一部分:两个都写 4096 → 思考链吃光额度,模型以
+            // stop_reason=max_tokens 结束、响应里只有 thinking 块没有 text 块,前端渲染出空气泡。
             Integer maxTokens = cfg.getMaxTokens();
             if (maxTokens != null && thinkingBudget >= maxTokens) {
                 throw new IllegalStateException(String.format(
@@ -180,9 +161,8 @@ public class ChatModelRegistry {
                 .model(modelId)
                 .temperature(cfg.getTemperature())
                 .maxTokens(cfg.getMaxTokens())
-                // Spring AI 的 OpenAI 客户端默认只给 60 秒请求超时。
-                // 多模态模型(要先「看」图再回答)比纯文本慢,60 秒容易掐断,
-                // 表现是「前端连接错误」而不是内容 —— 和 Anthropic 那边同一个坑。
+                // Spring AI 的 OpenAI 客户端默认只给 60 秒请求超时,多模态模型比纯文本慢,容易掐断
+                // (表现为「前端连接错误」而不是内容)—— 和 Anthropic 那边同一个坑。
                 .timeout(Duration.ofSeconds(resolveTimeoutSeconds(cfg)))
                 .build();
 
@@ -192,16 +172,10 @@ public class ChatModelRegistry {
     }
 
     /**
-     * Ollama 本地模型 —— Spring AI 通过它自带的 HTTP client 直接访问 Ollama 的原生 API
-     * (不是 OpenAI 兼容路径,而是 Ollama 自己的 /api/chat 接口)。
+     * Ollama 本地模型 —— 走 Ollama 原生的 {@code /api/chat} 接口(不是 OpenAI 兼容路径);不需要 apiKey。
      *
-     * <p>Ollama 不需要 apiKey,所以 {@code api-key} 字段就传个占位串(yml 里填什么都行,反正被忽略)。
-     * Ollama 模型名通常是 {@code <name>:<tag>} 格式,比如 qwen3.5:9b,直接原样放 default-model / alias 即可。
-     *
-     * <p>Spring AI 2.0 Ollama 模块的局限:Builder.model() 只接受 {@code OllamaModel} 枚举(只覆盖已知 Qwen/Llama/Mistral 等),
-     * 用户在 Ollama 里 {@code ollama pull} 下来的自定义模型名(比如 qwen3.5:9b)会被拒绝。
-     * 这里用反射直接改私有 model 字段绕过这个限制 —— 字段其实底层就是 String,只是 Builder 类型安全给得很死。
-     * Spring AI 后续版本如果放开 Builder 接受 String,可以直接删掉这块反射。
+     * <p>⚠️ Spring AI 2.0 的 {@code OllamaChatOptions.Builder.model()} 只接受枚举常量,
+     * 自定义模型名(如 {@code qwen3.5:9b})会被拒 —— 这里用反射直接改私有 model 字段绕过。
      */
     private static OllamaChatModel buildOllama(ProviderConfig cfg, String modelId) {
         OllamaApi api = OllamaApi.builder()

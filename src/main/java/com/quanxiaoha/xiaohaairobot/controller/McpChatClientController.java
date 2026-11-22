@@ -17,24 +17,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 「用外部工具对话」的入口 —— 教程里 MCP 章节的落点({@code /mcp/ai/**})。
+ * 「用外部工具对话」的入口 —— 默认把所有 MCP 服务器的工具都打开(那边 {@code /v2/ai/**} 要靠 {@code ?tools=xxx} 点名)。
  *
- * <p><b>和 {@code /v2/ai/**} 的区别</b>:那边要靠 {@code ?tools=xxx} 点名要哪些工具,
- * 这边<b>默认把所有 MCP 服务器的工具都打开</b> —— 前端做一个「地图助手 / 联网助手」
- * 模式时,直接指向这里就行,用户不用知道工具叫什么。
- *
- * <p>底层完全共用 {@link ChatSupport}:记忆怎么管、思考链怎么分流、SSE 协议长什么样,
- * 两个入口一模一样(复制一份迟早漂移 —— 本项目已经吃过这个亏)。
- *
- * <p>调用示例:
- * <ul>
- *   <li>{@code GET /mcp/ai/generateStream?message=合肥今天天气怎么样&chatId=1}</li>
- *   <li>{@code GET /mcp/ai/generate?message=2081926426 这个 QQ 号的头像&chatId=1}</li>
- * </ul>
- *
- * <p>⚠️ MCP 工具本身要能在服务端连上(见 {@code spring.ai.mcp.client.*});
- * 没连上时这个入口会因为「没有可用的 MCP 工具」而直接报错 —— 这是对的,
- * 总比让模型装作有工具、其实什么都查不到强。
+ * <p>底层完全共用 {@link ChatSupport}(记忆、思考链分流、SSE 协议与 {@code /v2/ai/**} 一致,复制一份迟早漂移)。
+ * ⚠️ MCP 工具要能在服务端连上(见 {@code spring.ai.mcp.client.*}),连不上时本入口直接报「没有可用的 MCP 工具」。
  */
 @RestController
 @RequestMapping("/mcp/ai")
@@ -86,10 +72,7 @@ public class McpChatClientController {
     }
 
     /**
-     * 这次要带哪些工具。
-     *
-     * <p>默认 = <b>所有 MCP 服务器的工具</b>(这个入口的语义就是「用外部工具对话」)。
-     * 传了 {@code tools} 就以它为准(可以只挑其中几个)。
+     * 这次要带哪些工具 —— 默认所有 MCP 服务器的工具;传了 {@code tools} 就以它为准(可以只挑其中几个)。
      */
     private List<Object> resolveTools(String tools) {
         if (tools != null && !tools.isBlank()) {

@@ -10,27 +10,10 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * 一次性迁移:把旧版「文件版记忆」搬进 Cassandra。
+ * 一次性迁移:把旧版「文件版记忆」搬进 Cassandra(启动后调一次 {@code POST /admin/chats/migrate-from-files})。
  *
- * <p><b>为什么需要它</b>:切到 Cassandra 之前,聊天记录是每个 chatId 一个 JSON 文件
- * ({@code ./data/chat-memory/xxx.json})。换了存储后端,前端「刷新页面恢复对话」
- * 会发现老会话全空了 —— 数据没丢,只是躺在没人看的文件里。
- * 这个类把那些文件读出来写进 Cassandra,老会话就回来了。
- *
- * <p><b>怎么用</b>:启动服务后调一次
- * <pre>POST /admin/chats/migrate-from-files</pre>
- *
- * <p><b>安全性</b>:
- * <ul>
- *   <li>只做「加」,不做「删」—— 迁移完文件还在,不满意可以自己处理</li>
- *   <li>目标端已有的会话<b>跳过不覆盖</b> —— 防止把 Cassandra 里更新的对话
- *       用旧文件覆盖回去(所以这个接口可以重复调用,幂等)</li>
- *   <li>空文件 / 坏文件跳过,不中断整批迁移</li>
- * </ul>
- *
- * <p>⚠️ 会话 ID 的一个小坑:旧文件把 chatId 里的非字母数字字符换成了 {@code _},
- * 所以 chatId 本身带特殊字符时,迁移过去的 ID 是「净化后」的版本,和前端当前持有的
- * 那个可能对不上。UUID 形式的 chatId(前端默认生成的)不受影响。
+ * <p>⚠️ 只做加不做删、目标端已有会话跳过不覆盖(可重复调用);旧文件把 chatId 里的非字母数字字符换成了
+ * {@code _},迁移后的 ID 是「净化后」的版本,和前端当前持有的可能对不上(UUID 形式不受影响)。
  */
 @Component
 public class ChatMemoryMigration {
@@ -62,11 +45,11 @@ public class ChatMemoryMigration {
         for (String chatId : chatIds) {
             List<Message> messages = legacy.findByConversationId(chatId);
             if (messages.isEmpty()) {
-                empty++; // 空文件 / 坏文件
+                empty++;
                 continue;
             }
             if (!repository.findByConversationId(chatId).isEmpty()) {
-                skipped++; // 目标端已有数据,不覆盖
+                skipped++;
                 continue;
             }
             repository.saveAll(chatId, messages);

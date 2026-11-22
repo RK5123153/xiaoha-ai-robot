@@ -41,38 +41,8 @@ import java.util.Map;
 /**
  * 文生图 —— 根据一段提示词生成图片。
  *
- * <p><b>用的什么模型</b>:MiniMax 的 {@code MiniMax-H3-Image}(OpenAI 兼容协议)。
- * <b>不需要引厂商 SDK</b> —— MiniMax 的图片生成端点
- * ({@code POST {base-url}/images/generations})请求体/响应体都是标准 OpenAI 图片格式,
- * 所以直接用 Spring AI 的 {@link OpenAiImageModel} 就行,和聊天模型一样是「配 yml 即用」。
- *
- * <p><b>和教程版的三个差别</b>:
- * <ol>
- *   <li><b>不引 dashscope-sdk-java</b>:MiniMax 的图片接口本来就是 OpenAI 兼容的,
- *       用 Spring AI 自带的 {@code OpenAiImageModel} 更省事(少一个依赖、少一层协议转换)</li>
- *   <li><b>返回的是「我们的链接」而不是厂商的临时链接</b>:厂商给的是 OSS 签名链接,
- *       实测<b>只有 24 小时有效期</b>,直接返回给前端,第二天图就全裂了。
- *       这里生成后立刻下载落盘,对前端暴露 {@code /v10/ai/image/xxx.jpg}</li>
- *   <li><b>返回结构化 JSON</b>而不是裸的厂商响应:教程版直接把厂商 JSON 甩给前端,
- *       前端得自己从几百个字段里刨出图片链接</li>
- * </ol>
- *
- * <p><b>接口</b>:
- * <ul>
- *   <li>{@code GET /v10/ai/text2img?prompt=...} —— 文生图(GET 方便浏览器直接试)</li>
- *   <li>{@code POST /v10/ai/text2img} —— 同上,但提示词放 JSON body(长提示词别塞 URL)</li>
- *   <li>{@code GET /v10/ai/image/{name}} —— 读取本地保存的生成图</li>
- * </ul>
- *
- * <p>调用示例:
- * <pre>
- *   # 简单一句
- *   http://localhost:8080/v10/ai/text2img?prompt=一只戴着帽子的柴犬
- *   # 换分辨率 / 换模型 / 换 provider
- *   http://localhost:8080/v10/ai/text2img?prompt=...&size=1536x1024&model=h3-image-fast
- *   # 只返回厂商临时链接,不落盘
- *   http://localhost:8080/v10/ai/text2img?prompt=...&persist=false
- * </pre>
+ * <p>用的是 MiniMax 的 {@code MiniMax-H3-Image}(OpenAI 兼容协议),直接用 Spring AI 的 {@link OpenAiImageModel},不引厂商 SDK。
+ * ⚠️ 厂商给的是 OSS 签名链接,实测<b>只有 24 小时有效期</b> —— 这里生成后立刻下载落盘,对前端暴露 {@code /v10/ai/image/xxx.jpg}。
  */
 @RestController
 @RequestMapping("/v10/ai")
@@ -123,9 +93,7 @@ public class Text2ImgController {
     }
 
     /**
-     * 文生图(POST,提示词放 body)。
-     *
-     * <p>长提示词(带权重语法、换行、逗号分隔的负面词)塞进 URL 会很难看,
+     * 文生图(POST,提示词放 body)—— 长提示词(带权重语法、换行、逗号分隔的负面词)塞进 URL 会很难看,
      * 也会撞上网关的 URL 长度限制,这种场景用这个接口。
      */
     @PostMapping("/text2img")
@@ -149,8 +117,7 @@ public class Text2ImgController {
     /**
      * 读取本地保存的生成图。
      *
-     * <p>文件名只允许字母数字和 {@code . _ -}(在 {@code GeneratedMediaStore} 里校验),
-     * 挡掉路径穿越。
+     * <p>文件名只允许字母数字和 {@code . _ -}(在 {@code GeneratedMediaStore} 里校验),挡掉路径穿越。
      */
     @GetMapping("/image/{name}")
     public ResponseEntity<org.springframework.core.io.Resource> image(@PathVariable String name) {
@@ -205,8 +172,7 @@ public class Text2ImgController {
         boolean persist = (persistParam != null) ? persistParam : imgProps.isPersist();
 
         // 本次请求的选项 = 模型默认选项 + 本次覆盖。
-        // ⚠️ 必须 from(默认选项) 再改:new 一个空 options 会把 apiKey / baseUrl / model 全丢掉,
-        //    请求直接废掉(和 /v3/ai/** 的 mergeOptions 同一个道理)。
+        // ⚠️ 必须 from(默认选项) 再改:new 一个空 options 会把 apiKey / baseUrl / model 全丢掉,请求直接废掉。
         OpenAiImageOptions.Builder optionsBuilder = OpenAiImageOptions.builder()
                 .from(imageModel.getOptions());
         if (size != null && !size.isBlank()) {
@@ -247,8 +213,7 @@ public class Text2ImgController {
 
             if (persist && b64 != null && !b64.isBlank()) {
                 // responseFormat 配成 b64_json 时厂商直接给 base64,不用下载,直接落盘。
-                // ⚠️ 扩展名按**文件头 magic**判断,不写死 "jpg":
-                //    厂商真返回 PNG 时,写死 jpg 会导致落盘文件后缀与真实格式不符,
+                // ⚠️ 扩展名按**文件头 magic**判断,不写死 "jpg":厂商真返回 PNG 时,后缀与真实格式不符,
                 //    读取时按后缀给 Content-Type: image/jpeg → 浏览器拿 JPEG 解 PNG → 坏图。
                 byte[] bytes = Base64.getDecoder().decode(b64);
                 String saved = mediaStore.save(Kind.IMAGE, bytes,

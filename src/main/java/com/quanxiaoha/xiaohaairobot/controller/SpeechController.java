@@ -18,20 +18,11 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.Map;
 
 /**
- * TTS 语音合成 —— 把一段文字转成 mp3。
+ * TTS 语音合成 —— 把一段文字转成 mp3 字节流。
  *
- * <p>调用方:MiniMax 原生 TTS 接口 {@code POST {base-url}/v1/t2a_v2}。
- * <p>⚠️ <b>不是</b> OpenAI 那个 {@code /v1/audio/speech} —— MiniMax 没有这个路由,调了是 404
- * (实测:404 page not found)。协议细节都收在 {@link TtsClient} 里,本类只管 HTTP 契约。
- *
- * <p>前端默认用浏览器内置的 speechSynthesis,这个接口只是"音质更好"的升级选项,
- * 所以 enabled=false 时返回 501,前端会安静地继续用浏览器 TTS。
- *
- * <p><b>和 {@code /v11/ai/text2audio} 的区别</b>:本接口返回音频<b>字节流</b>
- * (适合「点朗读,当场听」);那边落盘成文件并返回链接(适合做成素材)。
- * 两者共用同一个 {@link TtsClient}。
- *
- * <p>⚠️ 这个接口会拿 api-key 去调外部服务,生产环境要加鉴权/限流。
+ * <p>⚠️ 调的是 MiniMax 原生接口 {@code POST {base-url}/v1/t2a_v2},不是 OpenAI 的 {@code /v1/audio/speech}(MiniMax 没有这个路由,调了是 404);协议细节收在 {@link TtsClient} 里,本类只管 HTTP 契约。
+ * 和 {@code /v11/ai/text2audio} 的区别:本接口返回字节流(当场听),那边落盘成文件并返回链接(当素材用),两者共用同一个 {@link TtsClient}。
+ * ⚠️ 本接口会拿 api-key 去调外部服务,生产环境要加鉴权/限流。
  */
 @RestController
 @RequestMapping("/v2/ai")
@@ -91,9 +82,7 @@ public class SpeechController {
     /**
      * 从请求体里取要念的文本。
      *
-     * <p>⚠️ 以前是 {@code String.valueOf(body.getOrDefault("text", ""))} ——
-     * 传个数字或对象进来会被 {@code String.valueOf} 变成 "12345" / "{...}"
-     * 然后<b>真的念出来</b>。这里只接受字符串,其它类型一律当没传。
+     * <p>⚠️ 别用 {@code String.valueOf(body.getOrDefault("text", ""))}:传个数字或对象进来会被变成 "12345" / "{...}" 然后<b>真的念出来</b> —— 这里只接受字符串,其它类型一律当没传。
      */
     private static String textOf(Map<String, Object> body) {
         Object text = body.get("text");

@@ -1,15 +1,9 @@
-# ══════════════════════════════════════════════════════════════════════
-# 测试 / 联调环境
-# ══════════════════════════════════════════════════════════════════════
-# 特点:不烧 token(不真的调模型)、数据落到 target/ 不污染真实数据、日志安静。
-# 启动:SPRING_PROFILES_ACTIVE=test java -jar app.jar
-#
-# 注意:这里的 api-key 是占位串,调真实模型会 401。
-# 需要真跑一次模型时:export MINIMAX_API_KEY=xxx 再启动,环境变量会覆盖占位串。
+# 测试 / 联调环境 —— 启动:SPRING_PROFILES_ACTIVE=test java -jar app.jar
+# 特点:不烧 token(不真的调模型)、数据落到 target/ 不污染真实数据、日志安静。⚠️ api-key 是占位串(调真模型会 401)。
 
 spring:
-  # ── Cassandra(聊天记忆存储)─────────────────────────────────────
-  # 测试环境连的是同一台 Cassandra,但用<b>独立的键空间</b>,不碰开发环境的存量数据。
+  # ── Cassandra(聊天记忆存储)──
+  # 测试环境连同一台 Cassandra,但用<b>独立的键空间</b>,不碰开发环境的存量数据。
   cassandra:
     contact-points: ${CASSANDRA_CONTACT_POINTS:192.168.100.101}
     port: ${CASSANDRA_PORT:9042}

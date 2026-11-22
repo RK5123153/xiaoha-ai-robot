@@ -36,78 +36,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * ChatClient 入口 —— Spring AI 的高层门面写法。
+ * ChatClient 入口 —— Spring AI 的高层门面写法,带会话记忆、工具调用、回滚与反馈。
  *
- * <p>和 {@link ChatController} 的对比:
- * <ul>
- *   <li>URL 前缀不一样:/ai/... 是 ChatController,/v2/ai/... 是这条。两条独立存在方便对照</li>
- *   <li>ChatController 直接拿 ChatModel,可以读 metadata(包括 M3.1-Flash 那种深度思考)</li>
- *   <li>本条用 ChatClient,写法更简短({@code chatClient.prompt().user(m).call().content()})</li>
- *   <li>底层 ChatModel 仍来自我们的 ChatModelRegistry —— 多 provider / 思维链 / 各种 alias 都能用</li>
- * </ul>
- *
- * <p><b>事件分流约定</b>(前端零改动即可正常工作):
- * <ul>
- *   <li>正文   → {@code event: message},浏览器 {@code EventSource.onmessage} 自动收到,渲染进气泡</li>
- *   <li>思考链 → {@code event: thinking},只有显式 {@code addEventListener('thinking', ...)} 才收得到;
- *       不监听就自动忽略,不会污染气泡</li>
- *   <li>错误   → {@code event: error},模型没吐出正文时(如思考链把 max_tokens 吃光)补发,
- *       data 是中文原因说明;前端 {@code addEventListener('error', ...)} 可选监听</li>
- * </ul>
- *
- * <p><b>data 的格式是 JSON 信封</b>:{@code {"v":"分片原文"}}(见 {@code StreamPayload})。
- * 三种事件的 data 统一是这个格式 —— 前端 {@code parseChunkPayload} 新旧格式都认,
- * 所以前后端可以任意顺序上线。别再往信封外面补前置空格,那会让正文里真的多一个空格。
- *
- * <p><b>记忆策略(为什么不用 MessageChatMemoryAdvisor)</b>:
- * {@code MessageChatMemoryAdvisor.after()} 会把响应的<b>所有 Generation</b> 无差别写进 ChatMemory。
- * Anthropic 协议(minimax)开启 extended thinking 后,响应里既有「思考 Generation」也有「正文 Generation」,
- * 于是英文思考草稿被当成助手消息落盘 → 下一轮模型看到"上一条助手回复是大段英文推理",跟着用英文思考、
- * 英文作答,形成自我强化。所以这里<b>不用内置 advisor</b>,改为显式管理记忆:
- * <ul>
- *   <li>读历史:{@code chatMemory.get(chatId)} → {@code .messages(history)}</li>
- *   <li>写回:{@code chatMemory.add(chatId, [user 本轮提问, assistant 本轮【正文】])}</li>
- *   (实现都在 {@link ChatSupport} 里,/mcp/ai/** 那个入口复用同一套)
- * </ul>
- * 记忆里因此永远只有干净的正文对话,换任何模型都不会复发。
- *
- * <p><b>系统角色可以按请求动态指定</b>:{@code ?system=...} 就是教程里
- * {@code chatClient.prompt().system("...")} 那一行 —— 不传用全局默认身份,
- * 传了则<b>本次请求</b>临时换一套角色(输出格式规则保留,详见 {@link ChatClientConfig#composeSystem})。
- * ⚠️ 这个角色只对本次请求生效,<b>不会写进记忆</b>:记忆里只有「用户提问 + 助手正文」,
- * 下一轮如果还想用这个角色,前端继续带上 system 参数即可。
- *
- * <p><b>工具调用(Tool Calling)</b>:{@code ?tools=datetime,weather} 就是教程里
- * {@code chatClient.prompt().tools(...)} 那一行。流程由 Spring AI 2.0 的
- * {@code ToolCallingAdvisor} 自动完成:模型决定调用工具 → Spring 执行工具 →
- * 把结果回灌给模型 → 模型据此作答。<b>模型必须支持 tool calling</b>
- * (本项目默认的 minimax:M3 支持,实测可用)。
- * <ul>
- *   <li>工具清单:{@code GET /v2/ai/tools}</li>
- *   <li>不传 {@code ?tools=} → 用配置的默认工具({@code app.tools.default-tools},
- *       默认 {@code datetime})—— 所以前端<b>不用改</b>,问「今天是几号」就能答对</li>
- *   <li>{@code ?tools=amap} → 高德地图 MCP Server 的工具(天气 / IP 定位 / 周边搜索 / 路线规划……)</li>
- *   <li>{@code ?tools=none} → 本次请求一个工具都不开(纯聊天)</li>
- *   <li>开了工具之后,「工具调用过程」不会出现在 SSE 里(前端只看到最终答案),
- *       工具被调用的细节打在服务端日志([tool] 开头)</li>
- * </ul>
- *
- * 调用示例:
- * <ul>
- *   <li>普通(无记忆) http://localhost:8080/v2/ai/generate?message=用 Java 写个单例模式 (用默认 chatId="default")</li>
- *   <li>流式(无记忆) http://localhost:8080/v2/ai/generateStream?message=用 Java 写个单例模式</li>
- *   <li>多轮对话      http://localhost:8080/v2/ai/generateStream?message=你是谁&chatId=1
- *       → 同一 chatId 后续请求会自动记住上文</li>
- *   <li>临时换角色    http://localhost:8080/v2/ai/generateStream?message=你好&system=请你扮演一名客服人员</li>
- *   <li>工具调用      http://localhost:8080/v2/ai/generateStream?message=今天是几号,天气怎么样&chatId=2&tools=datetime,weather</li>
- * </ul>
- *
- * 前端 SSE 消费(EventSource):
- * <pre>
- * const es = new EventSource("http://localhost:8080/v2/ai/generateStream?message=hi&chatId=my-conv", {withCredentials: true});
- * es.onmessage = e => { chatUI.append(e.data); };                       // 正文
- * es.addEventListener('thinking', e => { console.log('思考:', e.data); }); // 思考链(可选)
- * </pre>
+ * <p><b>事件分流</b>:正文 {@code event: message}、思考链 {@code event: thinking}、错误 {@code event: error};data 统一是 JSON 信封 {@code {"v":"分片原文"}}(见 {@code StreamPayload}),前端 {@code parseChunkPayload} 新旧格式都认。
+ * <p><b>记忆里不写思考链</b>:不用内置 {@code MessageChatMemoryAdvisor}(它会把思考 Generation 也写进记忆,导致模型自我强化用英文思考),改为显式只写「用户提问 + 助手正文」(实现见 {@link ChatSupport},{@code /mcp/ai/**} 复用同一套)。
  */
 @RestController
 @RequestMapping("/v2/ai")
@@ -117,21 +49,15 @@ public class ChatClientController {
     private static final Logger log = LoggerFactory.getLogger(ChatClientController.class);
 
     /**
-     * 聊天管线(组装请求 / 跑模型 / 回写记忆 / SSE 输出)。
-     *
-     * <p>抽出来是为了让 {@code /mcp/ai/**} 那个入口复用同一套逻辑 ——
-     * 两个入口的记忆管理、思考链分流、SSE 协议必须完全一致,复制一份迟早漂移。
+     * 聊天管线(组装请求 / 跑模型 / 回写记忆 / SSE 输出)——
+     * 抽出来是为了让 {@code /mcp/ai/**} 复用同一套逻辑,复制一份迟早漂移。
      */
     @Resource
     private ChatSupport chatSupport;
 
     /**
-     * 记忆仓库(直接操作存储,做记忆的精确增删)。
-     *
-     * <p>和上面的 {@code chatMemory} 分工:
-     * {@code chatMemory} 负责「读历史 + 写回正文」,{@code memoryOps} 负责「精确改存储」
-     * (回滚最后一轮)。Spring AI 2.0 的 MessageWindowChatMemory 没有内存缓存,
-     * 所以直接改存储是安全的。
+     * 记忆仓库(直接操作存储,做记忆的精确增删)—— 分工:{@code chatMemory} 负责「读历史 + 写回正文」,
+     * 本字段负责「精确改存储」(回滚最后一轮);MessageWindowChatMemory 没有内存缓存,直接改存储是安全的。
      */
     @Resource
     private ChatMemoryOperations memoryOps;
@@ -152,12 +78,9 @@ public class ChatClientController {
     /**
      * 普通对话:一次性返回结果
      *
-     * @param chatId 对话 ID;相同的 ID 会共享历史,不同的 ID 互不干扰。传空或缺省时落到 "default",适合 dev 直连;
-     *             上线建议改必填并做 ID 生成策略(UUID/用户 ID)
-     * @param system 系统角色消息(可选):不传用全局默认身份,传了则本次请求临时换一套角色
-     * @param tools  要启用的工具(可选):逗号分隔的短名,例如 {@code datetime,weather};
-     *                {@code all} = 全开,{@code none} = 一个都不开;
-     *                不传 = 用配置的默认工具(app.tools.default-tools)
+     * @param chatId 对话 ID;相同 ID 共享历史,不同 ID 互不干扰;缺省落 "default",上线建议改必填并用 UUID/用户 ID
+     * @param system 系统角色(可选):不传用全局默认身份,传了则本次请求临时换一套角色(只对本次生效,不写进记忆)
+     * @param tools  要启用的工具(可选):逗号分隔的短名,{@code all} = 全开,{@code none} = 全关;不传 = 用配置的默认工具(app.tools.default-tools)
      */
     @GetMapping("/generate")
     public String generate(
@@ -179,15 +102,10 @@ public class ChatClientController {
     /**
      * 流式对话:SSE 输出,浏览器 EventSource / 前端 fetch+ReadableStream 都能消费。
      *
-     * <p>Spring AI 的 Anthropic 模块(minimax 走这条协议)会把「思考过程」文本直接放进
-     * AssistantMessage.content,并在 metadata 里打 {@code {"thinking": true}} 标记;
-     * OpenAI 协议(deepseek 等)则把思考内容放在 {@code metadata["reasoningContent"]} 里。
-     * 这里统一按这两个约定把「思考」和「正文」分流,避免思考草稿污染最终回答。
+     * <p>⚠️ 思考内容的位置按协议不同:Anthropic 模块(minimax 走这条)直接放进 {@code AssistantMessage.content} 并在 metadata 打 {@code {"thinking": true}};OpenAI 协议(deepseek 等)放在 {@code metadata["reasoningContent"]} —— 按这两个约定分流,避免思考草稿污染正文。
      *
-     * @param system 系统角色消息(可选):不传用全局默认身份,传了则本次请求临时换一套角色
-     * @param tools  要启用的工具(可选):逗号分隔的短名,例如 {@code datetime,weather};
-     *                {@code all} = 全开,{@code none} = 一个都不开;
-     *                不传 = 用配置的默认工具(app.tools.default-tools)
+     * @param system 系统角色(可选):不传用全局默认身份,传了则本次请求临时换一套角色(只对本次生效,不写进记忆)
+     * @param tools  要启用的工具(可选):逗号分隔的短名,{@code all} = 全开,{@code none} = 全关;不传 = 用配置的默认工具(app.tools.default-tools)
      */
     @GetMapping(value = "/generateStream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter generateStream(
@@ -202,11 +120,7 @@ public class ChatClientController {
     /**
      * 可用的工具清单 —— {@code ?tools=} 参数的取值范围。
      *
-     * <p>前端可以先拉这个清单,把工具做成开关让用户勾选;调试时也可以直接看
-     * 「现在到底注册了哪些工具、叫什么名」。
-     *
-     * <p>工具是<b>按需开启</b>的:不在 {@code ?tools=} 里点名的工具不会发给模型
-     * (工具定义本身要占 token,开多了模型还会动不动就调)。
+     * <p>工具按需开启:不在 {@code ?tools=} 里点名的工具不会发给模型(工具定义要占 token,开多了模型还会动不动就调)。
      */
     @GetMapping("/tools")
     public List<ToolRegistry.ToolInfo> tools() {
@@ -214,22 +128,13 @@ public class ChatClientController {
     }
 
     // ────────────────────────── 消息操作栏配套接口 ──────────────────────────
-    // 前端操作栏:🔊 朗读 / 📋 复制 / ⟳ 重新生成 / 👍 点赞 / 👎 点踩
-    // 「重新生成」和「点赞点踩」需要后端配合,契约见前端 Index.vue。
-    //
-    // ⚠️ 安全:这几个接口目前是裸的,任何人拿到 chatId 就能读别人的会话历史。
-    //    生产环境必须加鉴权(至少校验 chatId 的归属)——
-    //    chatId 本身是 UUID,只能算"不好猜",不能算访问控制。
+    // ⚠️ 安全:这几个接口目前是裸的,任何人拿到 chatId 就能读别人的会话历史;
+    //    生产环境必须加鉴权(至少校验 chatId 的归属)—— UUID 只能算"不好猜",不能算访问控制。
 
     /**
-     * 回滚最后一轮记忆 —— 前端「重新生成」按钮的前置动作。
+     * 回滚最后一轮记忆 —— 前端「重新生成」按钮的前置动作(2xx 后前端才重发同一个提问)。
      *
-     * <p>前端调用顺序:先 DELETE 这个接口,成功(2xx)后再重新发一次
-     * {@code GET /v2/ai/generateStream?message=<同一个提问>&chatId=<同一个 chatId>}。
-     * 本接口返回非 2xx 时,前端会弹提示并**放弃重新生成**(不会硬发请求),
-     * 避免模型带着上一版答案重答、也避免记忆被写脏。
-     *
-     * <p>只删最后一轮,前面的上下文留着 —— 重新生成的是「这一轮的回答」,不是清空会话。
+     * <p>只删最后一轮,前面的上下文留着;返回非 2xx 时前端放弃重新生成,避免模型带着上一版答案重答、记忆被写脏。
      *
      * @param chatId 对话 ID
      */
@@ -243,16 +148,7 @@ public class ChatClientController {
     /**
      * 查某个会话的历史消息 —— 前端「分享链接」和「刷新页面恢复对话」用。
      *
-     * <p>返回的消息顺序与记忆库里存的一致:[u1,a1,u2,a2,…]。
-     * 前端按 role 渲染:user 靠右(问),assistant 靠左(答)。
-     *
-     * <p>turn 是「第几轮」:第 k 轮 = 第 k 条 user + 第 k 条 assistant。
-     * assistant 那条带当前轮次(user 那条固定 0)—— 前端用它把「点赞/点踩」
-     * 关联到具体某一条回答,{@code turnIndexOf()} 取的就是这个值。
-     *
-     * <p>每条消息还带一个 {@code messageType}(USER / ASSISTANT / SYSTEM / TOOL),
-     * 就是 Spring AI 的 {@code MessageType} 枚举名 —— 角色(role)在前端够用,
-     * messageType 是同一件事的「协议视角」,排查问题时对着日志看更直观。
+     * <p>顺序与记忆库里存的一致:[u1,a1,u2,a2,…];{@code turn} = 第 k 条 user + 第 k 条 assistant,assistant 那条带当前轮次(user 固定 0),前端用它把点赞/点踩关联到具体某条回答;每条还带 {@code messageType}(Spring AI 的 MessageType 枚举名),排查时对日志更直观。
      *
      * @param chatId 对话 ID
      */
@@ -262,9 +158,8 @@ public class ChatClientController {
         List<Map<String, Object>> out = new ArrayList<>(messages.size());
         int turn = 0;
         for (Message m : messages) {
-            // ⚠️ 用 PromptSupport 取 role/text —— 和 /v4/ai/** 同一套实现。
-            //    以前这里自己写 instanceof 三元判断,把 TOOL 消息也归成了 "system",
-            //    而且强转 ((AbstractMessage) m) 在别的 Message 实现上会 ClassCastException。
+            // ⚠️ 用 PromptSupport 取 role/text —— 和 /v4/ai/** 同一套实现;
+            //    自己写 instanceof 三元判断会把 TOOL 消息归成 "system",强转 AbstractMessage 还会 ClassCastException。
             String role = PromptSupport.roleOf(m);
             if ("user".equals(role)) turn++;
             Map<String, Object> item = new LinkedHashMap<>();
@@ -279,20 +174,14 @@ public class ChatClientController {
     }
 
     /**
-     * 点赞/点踩上报。
+     * 点赞/点踩上报 —— 前端只上报「点了」,统计按「同一 chatId + turnIndex 的最后一条记录为准」。
      *
-     * <p>前端只上报「点了」,不上报「取消」—— 取消属于前端本地状态。
-     * 统计时按「同一 chatId + turnIndex 的最后一条记录为准」处理即可。
-     *
-     * <p>前端会忽略本接口的失败(try/catch 吞掉),所以这里出错不要抛 5xx,
-     * 记日志返回 200 更合适 —— 用户点了赞,不该看到报错。
+     * <p>前端会吞掉本接口的失败,所以出错不要抛 5xx,记日志返回 200 更合适。
      */
     @PostMapping("/feedback")
     public Map<String, Object> feedback(@RequestBody Map<String, Object> body) {
-        // ⚠️ 别用 String.valueOf(body.getOrDefault("chatId", "")):
-        //    body 里如果显式传了 "chatId": null,getOrDefault 返回 null,
-        //    String.valueOf(null) 会得到字符串 "null" —— 于是反馈记录里
-        //    会出现一个叫 "null" 的会话。
+        // ⚠️ 别用 String.valueOf(getOrDefault(...)):显式传 null 时会得到字符串 "null",
+        //    反馈记录里会出现一个叫 "null" 的会话。
         Object chatIdRaw = body.get("chatId");
         String chatId = (chatIdRaw instanceof String s) ? s.trim() : "";
         int turnIndex = body.get("turnIndex") instanceof Number n ? n.intValue() : 0;

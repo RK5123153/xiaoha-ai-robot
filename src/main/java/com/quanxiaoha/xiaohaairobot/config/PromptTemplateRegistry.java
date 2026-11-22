@@ -24,48 +24,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 提示词模板仓库 —— 启动时把 {@code classpath:prompts/*.st} 全量读进来。
+ * 提示词模板仓库 —— 启动时把 {@code classpath:prompts/*.st} 全量读进来;
+ * {@code #!delimiters=<>} 定界符、{@code #!role=system|user|assistant} 切分角色段(无 role 指令时默认整段为 user)。
  *
- * <p><b>为什么要从文件读</b>:提示词模板是「固定部分(角色 + 任务 + 格式要求)」+「占位符(变量)」。
- * 固定部分是要反复打磨的,写死在 Java 里改一次要重新编译发布;
- * 放进 {@code .st} 文件,改完重启就生效,业务代码一行都不用动。
- *
- * <p><b>模板文件长什么样</b>({@code prompts/code-assistant.st}):
- * <pre>
- * 你是一位资深 {lang} 开发工程师。请严格遵循以下要求编写代码：
- * 1. 功能描述：{description}
- * 2. 代码需包含详细注释
- * 3. 使用业界最佳实践
- * </pre>
- * {@code {lang}} / {@code {description}} 就是占位符,调用时用 Map 填进去。
- *
- * <p><b>加一个新模板 = 放一个文件</b>:往 {@code src/main/resources/prompts/} 里丢一个
- * {@code xxx.st},重启就多一个模板,Java 不用动。
- *
- * <p><b>指令行(以 {@code #!} 开头,渲染前会被剥掉)</b>:
- * <pre>
- * #!delimiters=&lt;&gt;      ← 自定义占位符定界符(默认 {});可选 curly / angle / square / hash
- * #!role=system            ← 从这里开始的内容是「系统角色」那一段
- * #!role=user              ← 从这里开始的内容是「用户角色」那一段
- * </pre>
- * <ul>
- *   <li>没有 {@code #!role=} 指令 → 整个文件就是一段,角色默认 <b>user</b>(用户角色)</li>
- *   <li>有多个 {@code #!role=} → 一个文件承载<b>多个角色</b>:
- *       系统角色段 + 用户角色段(也可以再来几段 user/assistant 组成 few-shot 示例)</li>
- *   <li>没有 {@code #!delimiters=} → 用默认的 {@code {}}</li>
- * </ul>
- *
- * <p>⚠️ <b>定界符换了,模板里就不能出现裸的定界符</b>:
- * <ul>
- *   <li>默认 {@code {}}:模板正文里不能有裸的 {@code {}(比如 Java 代码块 {@code if (x) { ... }}),
- *       要字面量花括号就写成 {@code \{} 和 \}}</li>
- *   <li>换成 {@code <>}:反过来不能有裸的 {@code < >}(比如泛型 {@code List<String>}、HTML 标签)——
- *       这正是「模板正文里要贴代码」时改用尖括号定界符的原因</li>
- *   <li>要输出字面量的定界符,在它前面加一个反斜杠就行:{@code \<= 0} 会渲染成 {@code <= 0}</li>
- * </ul>
- *
- * <p>⚠️ <b>ST 不支持「起始符 == 结束符」</b>:所以 {@code @@lang@@}、{@code $$lang$$} 这种写法
- * 会直接报「template string is not valid」—— 两个定界符必须是<b>不同的</b>字符。
+ * <p>⚠️ 定界符换了,模板正文里就不能出现裸的定界符(要字面量就加反斜杠转义);⚠️ ST 不支持起始符 == 结束符,
+ * {@code @@lang@@} 这类写法会直接报「template string is not valid」。
  */
 @Component
 public class PromptTemplateRegistry {
@@ -125,12 +88,10 @@ public class PromptTemplateRegistry {
     }
 
     /**
-     * 读模板文件 —— <b>显式按 UTF-8 解码</b>。
+     * 读模板文件 —— 显式按 UTF-8 解码。
      *
-     * <p>⚠️ Spring AI 的 {@code new PromptTemplate(Resource)} 用的是
-     * {@code Charset.defaultCharset()}:在中文 Windows 上是 GBK,
-     * 模板里的中文会变成乱码。虽然 JDK 18+ 默认就是 UTF-8,
-     * 但依赖平台默认值迟早会在某台机器上翻车 —— 自己按 UTF-8 读最稳。
+     * <p>⚠️ Spring AI 的 {@code new PromptTemplate(Resource)} 用 {@code Charset.defaultCharset()}
+     * (中文 Windows 上是 GBK),模板里的中文会变乱码。
      */
     private static String readUtf8(Resource resource) throws IOException {
         try (var in = resource.getInputStream()) {
@@ -149,9 +110,8 @@ public class PromptTemplateRegistry {
     private static TemplateDefinition parse(String name, String content) {
         String[] lines = content.split("\n", -1);
 
-        // ── 第一遍:先把「定界符」指令找出来 ──
-        // 它对整个文件生效,所以必须先于分段解析拿到手 ——
-        // 否则写在中间的 #!delimiters= 只会对它后面的段落生效。
+        // ── 第一遍:先找出「定界符」指令 ──
+        // 它对整个文件生效,必须先于分段解析拿到,否则写在中间的 #!delimiters= 只对后面的段落生效。
         char[] delimiters = null;
         for (String line : lines) {
             String trimmed = line.trim();
@@ -183,7 +143,6 @@ public class PromptTemplateRegistry {
             if (trimmed.startsWith(DIRECTIVE)) {
                 String[] parts = splitDirective(trimmed);
                 if ("role".equals(parts[0])) {
-                    // 上一段结束,开新的一段
                     if (sectionStarted) {
                         sections.add(buildSection(currentRole, current.toString(), effectiveDelimiters));
                     }
@@ -228,20 +187,10 @@ public class PromptTemplateRegistry {
     }
 
     /**
-     * 把定界符写法翻译成「起始符 + 结束符」两个字符。
+     * 把定界符写法翻译成「起始符 + 结束符」两个字符(具名预设 curly / angle / square / hash,或任意两个不同的字符)。
      *
-     * <p>支持具名预设,以及任意两个<b>不同</b>的字符:
-     * <ul>
-     *   <li>{@code curly} / {@code {}} → <code>{ }</code></li>
-     *   <li>{@code angle} / {@code <>} → <code>&lt; &gt;</code></li>
-     *   <li>{@code square} / {@code []} → <code>[ ]</code></li>
-     *   <li>{@code hash} / {@code #{}} → <code># {</code></li>
-     *   <li>{@code %%} → <code>% %</code>(任意两个不同字符都行)</li>
-     * </ul>
-     *
-     * <p>⚠️ <b>起始符和结束符不能是同一个字符</b>:StringTemplate 不支持
-     * {@code @@lang@@} 这种写法,会直接抛「template string is not valid」。
-     * 所以 {@code @@} / {@code $$} 这类写法在这里直接拒掉,并说明原因。
+     * <p>⚠️ 起始符和结束符不能是同一个字符:StringTemplate 不支持 {@code @@lang@@} 这种写法,
+     * 会直接抛「template string is not valid」。
      */
     static char[] resolveDelimiters(String spec) {
         return switch (spec) {
@@ -282,15 +231,10 @@ public class PromptTemplateRegistry {
     }
 
     /**
-     * <b>启动期</b>校验一段模板的语法能不能被渲染器解析。
+     * 启动期校验一段模板的语法能不能被渲染器解析(用空变量表渲染一次)。
      *
-     * <p>做法:用空变量表渲染一次。
-     * <ul>
-     *   <li>抛 {@code IllegalStateException}(缺变量)→ 语法没问题,模板本来就是给调用方填的,放过</li>
-     *   <li>抛 {@code IllegalArgumentException}(解析不了)→ <b>正文里有裸的定界符</b>,
-     *       比如用 {@code <>} 定界符时正文里写了 {@code i < n}、{@code List<String>}。
-     *       直接让服务起不来,并说清楚怎么改 —— 比等线上请求打进来报 500 强得多</li>
-     * </ul>
+     * <p>缺变量(IllegalStateException)→ 放过;解析不了(IllegalArgumentException)→ 正文里有裸的定界符
+     * (比如用 {@code <>} 定界符时写了 {@code i < n}、{@code List<String>}),直接让服务起不来。
      *
      * @param role      角色(只为了报错时好定位)
      * @param content   段落原文
@@ -313,15 +257,11 @@ public class PromptTemplateRegistry {
     }
 
     /**
-     * 按角色建 PromptTemplate。
+     * 按角色建 PromptTemplate;system 角色用 {@link SystemPromptTemplate}(它的 {@code createMessage()}
+     * 出来的是 {@code SystemMessage} 而不是 {@code UserMessage})。
      *
-     * <p><b>系统角色用 {@link SystemPromptTemplate}</b> —— 它的 {@code createMessage()} 出来的是
-     * {@code SystemMessage},而不是 {@code UserMessage}。
-     *
-     * <p>⚠️ <b>不能写成链式调用</b>:
-     * {@code SystemPromptTemplate.builder().renderer(r).template(c).build()}
-     * 拿到的是<b>普通 PromptTemplate</b> —— 因为父类的 {@code renderer()} 返回父类 Builder,
-     * 静态类型一断,后面调到的就是父类的 {@code build()}。必须分步写。
+     * <p>⚠️ 不能写成链式调用:父类的 {@code renderer()} 返回父类 Builder,静态类型一断,
+     * 后面调到的就是父类的 {@code build()}。必须分步写。
      */
     private static PromptTemplate buildPromptTemplate(String role, String content, TemplateRenderer renderer) {
         if ("system".equals(role)) {
@@ -334,11 +274,8 @@ public class PromptTemplateRegistry {
     }
 
     /**
-     * 从一段内容里扫出占位符名。
-     *
-     * <p>用正则而不是 ST 解析器:ST 内部的变量扫描是私有的,拿不到;
-     * 而业务模板用的就是 {@code {name}} 这种最朴素的写法,正则足够,
-     * 而且顺带排除了 ST 的列表表达式({@code {items; separator=", "}})和转义写法({@code \{}})。
+     * 从一段内容里扫出占位符名 —— 用正则(ST 的变量扫描是私有的,拿不到),顺带排除了 ST 的列表表达式
+     * ({@code {items; separator=", "}})和转义写法({@code \{}})。
      *
      * @param content   段落内容
      * @param delimiters 定界符(起始符 + 结束符)
@@ -379,13 +316,9 @@ public class PromptTemplateRegistry {
     /**
      * 渲染模板:把变量填进占位符,得到最终要发给模型的消息。
      *
-     * <p><b>先校验再渲染</b>:Spring AI 的 ST 渲染器在缺变量时会抛
-     * {@code IllegalStateException("Not all variables were replaced in the template...")},
-     * 那句英文对调用方不友好。这里提前算出缺哪些变量,给出中文提示。
-     *
-     * <p><b>变量别名</b>:模板里叫 {@code description} 的变量,
-     * 如果 yml 里配了 {@code aliases.code-assistant.description: message},
-     * 那么调用方传 {@code ?message=xxx} 也能填上它(同名参数优先)。
+     * <p>先校验再渲染:ST 渲染器缺变量时抛的英文异常对调用方不友好,这里提前算出缺哪些变量并给中文提示。
+     * 变量别名:模板里叫 {@code description} 的变量,yml 里配了 {@code aliases.<模板名>.description: message}
+     * 时,调用方传 {@code ?message=xxx} 也能填上它(同名参数优先)。
      *
      * @param name      模板名
      * @param variables 变量表

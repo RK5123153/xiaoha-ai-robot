@@ -19,20 +19,9 @@ import java.util.Base64;
 import java.util.Locale;
 
 /**
- * 图片来源解析 —— 把「一个字符串」或「一个上传文件」变成 Spring AI 的 {@link Media}。
+ * 图片来源解析 —— 把「一个字符串」或「一个上传文件」变成 Spring AI 的 {@link Media},顺带推断 MIME 类型、校验类型与大小。
  *
- * <p><b>为什么要单独抽一个类</b>:Spring AI 的 {@code Media} 有三种构造方式
- * (URL / classpath 资源 / 字节数组),而接口层要支持好几种图片来源,
- * 散在 controller 里会写一堆 if-else。这里统一收口,顺带做两件 controller 不该操心的事:
- * <ol>
- *   <li><b>推断 MIME 类型</b> —— 靠文件名后缀猜(jpg/png/webp/gif…)</li>
- *   <li><b>校验</b> —— 非图片类型直接报错;超大图片直接报错</li>
- * </ol>
- *
- * <p>⚠️ <b>为什么要校验 MIME 类型</b>:Spring AI 的 OpenAI 协议转换器只处理
- * {@code image/*} 的附件,遇到别的类型会<b>静默丢掉</b>(只打一行 INFO 日志),
- * 结果就是「图片没发出去,模型收到的只有一句文字」,排查起来非常费劲。
- * 所以在这里提前拦下来,把原因明确告诉调用方。
+ * <p>⚠️ <b>必须校验 MIME 类型</b>:Spring AI 的 OpenAI 协议转换器只处理 {@code image/*} 的附件,遇到别的类型会<b>静默丢掉</b>(只打一行 INFO 日志),结果就是「图片没发出去,模型收到的只有一句文字」。
  */
 public final class MediaSupport {
 
@@ -44,8 +33,7 @@ public final class MediaSupport {
     /**
      * 单张图片的大小上限(字节)。
      *
-     * <p>图片会先 base64 编码再放进请求体,体积膨胀约 1/3,
-     * 超过 10MB 很多网关会直接拒(或者等很久才返回 413)。这里提前拦。
+     * <p>图片要 base64 编码进请求体,体积膨胀约 1/3,超过 10MB 很多网关会直接拒(或者等很久才返回 413)。
      */
     public static final long MAX_IMAGE_BYTES = 10L * 1024 * 1024;
 
@@ -55,17 +43,14 @@ public final class MediaSupport {
     /**
      * 允许用 {@code file:} 读取的本地根目录。
      *
-     * <p>为什么要有这个限制:{@code file:} 分支的入参来自 HTTP 参数
-     * ({@code ?image=file:/任意路径}),不限制根目录就是「任意本地文件读取」——
-     * 文件内容会被 base64 后发给第三方模型厂商,属于实打实的信息泄露。
+     * <p>⚠️ {@code file:} 分支的入参来自 HTTP 参数({@code ?image=file:/任意路径}),不限制根目录就是「任意本地文件读取」—— 文件内容会被 base64 后发给第三方模型厂商。
      */
     private static final Path ALLOWED_LOCAL_ROOT = Paths.get("./data").toAbsolutePath().normalize();
 
     /**
      * 图片大小上限检查(按资源探大小)。
      *
-     * <p>⚠️ 原来只有「上传」分支查大小,{@code file:} / {@code classpath:} 分支不查 ——
-     * 一张大图会被整个读进内存再 base64(体积膨胀 1/3),能直接把堆撑爆。
+     * <p>⚠️ {@code file:} / {@code classpath:} 分支也要查大小,否则大图整个读进内存再 base64,能把堆撑爆。
      */
     private static void requireSize(Resource resource) {
         try {
@@ -87,13 +72,7 @@ public final class MediaSupport {
     }
 
     /**
-     * 按「引用」解析图片。支持四种写法:
-     * <ul>
-     *   <li>{@code https://example.com/cat.jpg} —— 网络图片,由模型服务自己去拉</li>
-     *   <li>{@code classpath:images/multimodal-test.jpg} —— classpath 资源</li>
-     *   <li>{@code file:/tmp/cat.jpg} —— 本地文件</li>
-     *   <li>{@code multimodal-test.jpg} —— 简写,等价于 {@code classpath:images/multimodal-test.jpg}</li>
-     * </ul>
+     * 按「引用」解析图片。支持四种写法:{@code http(s)://} 网络图、{@code classpath:} 资源、{@code file:} 本地文件、简写(等价 {@code classpath:images/xxx})。
      *
      * @param ref 图片引用(不能为空)
      * @return 可直接挂到 UserMessage 上的 Media
@@ -105,18 +84,17 @@ public final class MediaSupport {
         }
         String s = ref.trim();
 
-        // 1) 网络图片:交给模型服务自己去拉(省得我们的服务器中转一遍大文件)
+        // 网络图片:交给模型服务自己去拉(省得我们的服务器中转一遍大文件)
         if (s.startsWith("http://") || s.startsWith("https://")) {
             URI uri = URI.create(s);
             return new Media(guessMimeType(uri.getPath(), null), uri);
         }
 
-        // 2) classpath 资源
         if (s.startsWith("classpath:")) {
             String path = s.substring("classpath:".length());
             ClassPathResource resource = new ClassPathResource(path);
-            // ⚠️ 必须先检查存在性:Media 构造时读不到内容会抛 RuntimeException(FileNotFoundException),
-            //    那是 500;而「图片路径写错了」是调用方能自己改的问题,应该是 400。
+            // ⚠️ 必须先检查存在性:Media 构造时读不到内容会抛 RuntimeException(那是 500),
+            //    而「图片路径写错了」是调用方能自己改的问题,应该是 400。
             if (!resource.exists()) {
                 throw new IllegalArgumentException("classpath 里没有这个图片:" + path);
             }
@@ -124,10 +102,7 @@ public final class MediaSupport {
             return new Media(guessMimeType(path, null), resource);
         }
 
-        // 3) 本地文件
-        //    ⚠️ 必须限制在允许的根目录内:这个分支的入参是 HTTP 参数
-        //    (?image=file:/etc/xxx.png),不限制就等于开了一个「任意本地文件读取」的口子 ——
-        //    文件会被 base64 后发给第三方模型厂商。实测这类漏洞项目里踩过。
+        // ⚠️ 必须限制在允许的根目录内,否则等于开了一个「任意本地文件读取」的口子
         if (s.startsWith("file:")) {
             String path = s.substring("file:".length());
             Path resolved = Paths.get(path).toAbsolutePath().normalize();
@@ -143,7 +118,7 @@ public final class MediaSupport {
             return new Media(guessMimeType(path, null), resource);
         }
 
-        // 4) 简写:当成 classpath 下 images/ 目录里的文件
+        // 简写:当成 classpath 下 images/ 目录里的文件
         ClassPathResource resource = new ClassPathResource(DEFAULT_IMAGE_DIR + s);
         if (!resource.exists()) {
             throw new IllegalArgumentException("classpath 里没有这个图片:images/" + s);
@@ -189,13 +164,7 @@ public final class MediaSupport {
     /**
      * 把 {@link Media} 转成「可以直接发给厂商」的图片引用。
      *
-     * <ul>
-     *   <li>本地图片({@code data} 是 byte[])→ base64 data URL
-     *       ({@code data:image/jpeg;base64,...})</li>
-     *   <li>网络图片({@code data} 是 URI / URL 字符串)→ 原样返回,让厂商自己去拉</li>
-     * </ul>
-     *
-     * <p>图生视频(首帧图)用的就是这个 —— 厂商的接口接受这两种形式。
+     * <p>本地图片({@code data} 是 byte[])→ base64 data URL({@code data:image/jpeg;base64,...});网络图片({@code data} 是 URI)→ 原样返回,让厂商自己去拉。
      */
     public static String toDataUrl(Media media) {
         Object data = media.getData();

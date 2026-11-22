@@ -19,18 +19,10 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * 用户反馈(点赞/点踩)的存储 —— 追加写的 JSONL 文件。
+ * 用户反馈(点赞/点踩)的存储 —— 追加写的 JSONL 文件(一行一个 JSON 对象)。
  *
- * <p>文件格式:一行一个 JSON 对象,例如
- * <pre>{"chatId":"abc","turnIndex":1,"rating":"up","createdAt":"2026-11-10T06:00:00Z"}</pre>
- *
- * <p>为什么用文件而不是数据库:本地演示够用、不引额外依赖、能直接 tail 看。
- * 换 MySQL 只需把这个类里的读写换掉,Controller 那层契约不变。
- *
- * <p>用的 Jackson 2({@code com.fasterxml.jackson})和项目里其他落盘代码保持一致 ——
- * classpath 上 Jackson 2 / Jackson 3 都在,自己 new 一个不受 Spring 的自动配置影响。
- *
- * <p>并发:所有追加操作共用一把锁,避免多线程同时写导致行内容交叉。
+ * <p>用的 Jackson 2({@code com.fasterxml.jackson})与项目其他落盘代码一致:classpath 上 Jackson 2 / 3 都在,
+ * 自己 new 一个不受 Spring 自动配置影响;所有写操作共用一把锁,避免并发写导致行内容交叉。
  */
 @Component
 public class FeedbackRepository {
@@ -68,16 +60,14 @@ public class FeedbackRepository {
         entry.put("createdAt", Instant.now().toString());
         synchronized (lock) {
             try {
-                // ⚠️ 写之前确保目录还在:构造函数里的 createDirectories 只在启动时跑一次,
-                //    运行期目录被清理脚本删掉的话,后面每次写都会 NoSuchFileException,
-                //    而且目录不会自己长回来 —— 只能重启服务,反馈功能就哑了。
+                // ⚠️ 写之前确保目录还在:目录被清理脚本删掉后每次写都会 NoSuchFileException,
+                //    且目录不会自己长回来,只能重启服务。
                 Path parent = file.getParent();
                 if (parent != null) {
                     Files.createDirectories(parent);
                 }
                 String line = mapper.writeValueAsString(entry);
-                // 用 "\n" 而不是 System.lineSeparator():JSONL 是行分隔格式,
-                // 固定用 LF 才能在任何平台上被同一套工具读(Windows 上也是)
+                // 用 "\n" 而不是 System.lineSeparator():JSONL 固定用 LF 才能在任何平台上被同一套工具读
                 Files.write(file, (line + "\n").getBytes(StandardCharsets.UTF_8),
                         StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             } catch (IOException e) {
@@ -87,9 +77,7 @@ public class FeedbackRepository {
     }
 
     /**
-     * 读出全部反馈(测试/查看用)。
-     *
-     * <p>某一行解析失败就跳过那一行 —— 反馈数据坏一行不该让整个接口挂掉。
+     * 读出全部反馈(测试/查看用);某一行解析失败就跳过那一行,坏数据不该让整个接口挂掉。
      */
     public List<Map<String, Object>> findAll() {
         if (!Files.exists(file)) return List.of();

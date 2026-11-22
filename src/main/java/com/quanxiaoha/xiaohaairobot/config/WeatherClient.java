@@ -15,30 +15,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 天气查询客户端 —— 把「天气服务的协议细节」集中在一个地方。
+ * 天气查询客户端 —— wttr.in 的协议细节集中在这里,工具层不用关心 HTTP 路径和 JSON 字段名。
  *
- * <p><b>为什么抽出来</b>:工具层({@code WeatherTools})只该关心「模型问什么、我答什么」,
- * 不该知道 HTTP 路径长什么样、返回的 JSON 字段叫什么。协议一变只改这里。
- *
- * <p><b>数据源:wttr.in</b>(不用 key、不用注册):
- * <pre>
- *   GET https://wttr.in/{城市}?format=j1&amp;lang=zh
- * </pre>
- * 返回的 JSON 结构(实测):
- * <pre>
- *   {
- *     "current_condition": [ { "temp_C":"13", "FeelsLikeC":"12", "humidity":"78",
- *                             "windspeedKmph":"11", "weatherCode":"353",
- *                             "weatherDesc":[{"value":"Light rain shower"}], ... } ],
- *     "nearest_area":      [ { "areaName":[{"value":"Pootung"}], "region":[{"value":"Shanghai"}], ... } ],
- *     "weather":           [ { "date":"2026-11-16", "maxtempC":"19", "mintempC":"13",
- *                             "hourly":[...], "astronomy":[{"sunrise":"06:00 AM",...}] } , ... 共 3 天 ]
- *   }
- * </pre>
- *
- * <p>⚠️ <b>查不到地点时不是 404</b>:服务照样返回 200 + JSON,但内容是
- * {@code {"error":[{"msg":"Unknown location; please try..."}]}} —— 不检查这个字段,
- * 上层只会看到一个空响应,排查起来很费劲。
+ * <p>⚠️ 查不到地点时不是 404:服务照样返回 200 + JSON,但 body 里是
+ * {@code {"error":[{"msg":"Unknown location; please try..."}]}} —— 不检查这个字段,上层只会看到空响应。
  */
 @Component
 public class WeatherClient {
@@ -131,7 +111,7 @@ public class WeatherClient {
         JsonNode days = root.path("weather");
         List<WeatherDay> out = new ArrayList<>();
         for (JsonNode day : days) {
-            // 每天挑中午(第 5 个小时段)的天气作为当天的代表 —— 凌晨的天气不代表白天
+            // 每天取中午(第 5 个小时段)作为当天代表 —— 凌晨的天气不代表白天
             JsonNode hourly = day.path("hourly");
             JsonNode noon = hourly.path(4);
             out.add(new WeatherDay(
@@ -194,11 +174,8 @@ public class WeatherClient {
     }
 
     /**
-     * 天气状况的中文描述。
-     *
-     * <p>优先按 <b>WMO 天气码</b>映射(服务返回的 {@code weatherDesc} 是英文,
-     * 而且 {@code lang=zh} 对它也不生效,实测仍是英文)—— 映射表覆盖了常见码。
-     * 码不认识时退回服务给的英文描述。
+     * 天气状况的中文描述 —— 优先按 <b>WMO 天气码</b>映射(服务返回的 {@code weatherDesc} 是英文,
+     * {@code lang=zh} 对它不生效);码不认识时退回服务给的英文描述。
      */
     private static String conditionOf(JsonNode node) {
         String code = node.path("weatherCode").asText("");
@@ -261,10 +238,7 @@ public class WeatherClient {
             Map.entry("395", "中到大雷阵雪"));
 
     /**
-     * 天气服务调用失败。
-     *
-     * <p>单独一个异常类型,是为了让工具层能把它翻译成「一句能直接说给用户听的话」,
-     * 而不是把堆栈甩给模型。
+     * 天气服务调用失败 —— 单独一个异常类型,便于工具层翻译成「一句能直接说给用户听的话」。
      */
     public static class WeatherException extends RuntimeException {
 

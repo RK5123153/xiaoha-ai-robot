@@ -7,27 +7,16 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 
 /**
- * 项目里长耗时后台任务用的线程池。
+ * 项目里长耗时后台任务(视频轮询)用的线程池 —— 绝不能占住 Tomcat 业务线程。
  *
- * <p><b>为什么单独一个池</b>:视频生成要轮询好几分钟(实测 154~270 秒),
- * 这种任务绝不能跑在 Tomcat 的业务线程上 —— 一路并发就把连接池占满了。
- *
- * <p><b>为什么要自己定义而不是用默认的 {@code applicationTaskExecutor}</b>:
- * Boot 默认的那个队列是无界的(默认 core=8,queue=Integer.MAX_VALUE),
- * 任务排起来不设上限,极端情况下会堆几千个「等 15 分钟」的任务;
- * 这里队列有界,满了直接拒绝,让调用方立刻收到「忙」而不是干等。
- *
- * <p><b>拒绝策略</b>:用默认的 {@link ThreadPoolExecutor.AbortPolicy}(抛异常),
- * <b>不用</b> {@code CallerRunsPolicy} —— 那会让任务跑在<b>发起请求的那个 HTTP 线程</b>上,
- * 等于把「15 分钟的轮询」搬回 Tomcat 线程池,正好和这个池要解决的问题相反。
+ * <p>队列有界(Boot 默认的 {@code applicationTaskExecutor} 队列无界),满了直接拒绝,让调用方立刻收到「忙」;
+ * 拒绝策略用 {@link ThreadPoolExecutor.AbortPolicy} 而非 {@code CallerRunsPolicy},后者会把任务搬回 HTTP 线程。
  */
 @Configuration
 public class TaskExecutorConfig {
 
     /**
-     * 视频轮询用的线程池。
-     *
-     * <p>core=4 / max=16 / queue=32:够撑住正常并发,又不至于让机器被长任务压垮。
+     * 视频轮询用的线程池(core=4 / max=16 / queue=32):够撑住正常并发,又不至于让机器被长任务压垮。
      */
     @Bean("videoPollExecutor")
     public ThreadPoolTaskExecutor videoPollExecutor() {

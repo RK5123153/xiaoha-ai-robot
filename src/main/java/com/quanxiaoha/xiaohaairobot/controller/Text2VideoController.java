@@ -36,46 +36,10 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 图生视频 —— 给一张静态图 + 一段提示词,生成一段视频(让画面动起来)。
+ * 图生视频 —— 给一张静态图 + 一段提示词,生成一段视频。
  *
- * <p><b>用的什么模型</b>:MiniMax 的 {@code I2V-01}(原生视频接口,非 OpenAI 兼容)。
- *
- * <p><b>为什么是「两段式」而不是一个长请求</b>:
- * 视频生成很慢(实测 5 秒的片子要 <b>154~270 秒</b>),厂商的接口本身就是
- * 「提交拿 task_id → 轮询状态」两段式。教程版把这两步塞在一个 HTTP 请求里
- * (同步等 10 分钟),那会出三个问题:
- * <ol>
- *   <li>网关 / 浏览器 / 客户端超时(nginx 默认 60 秒)—— 请求直接断掉</li>
- *   <li>服务器的线程被占住 10 分钟</li>
- *   <li>前端只能转圈,不知道成没成、还要不要等</li>
- * </ol>
- * 所以本项目也做成两段式:
- * <ul>
- *   <li>{@code POST /v12/ai/text2video} —— 提交任务,<b>立刻</b>返回 task_id</li>
- *   <li>{@code GET /v12/ai/task/{taskId}} —— 查状态;出结果时顺带下载落盘,返回本地链接</li>
- *   <li>{@code GET /v12/ai/text2video/stream} —— 不想自己轮询的话,用这个:
- *       服务端提交 + 轮询 + 用 SSE 把进度推给前端,一条龙</li>
- * </ul>
- *
- * <p><b>视频会落盘</b>:厂商给的下载地址是 OSS 签名链接,<b>只有 24 小时有效期</b>,
- * 直接返回给前端第二天就全 404 了。所以出结果时立刻下载到本地
- * ({@code app.media.storage-path}/video),对外给 {@code /v12/ai/file/xxx.mp4}。
- *
- * <p><b>⚠️ SSE 事件协议和其它路径不同</b>:聊天路径的 {@code event: message} 装的是
- * 「文本分片」,本路径是「任务流」,装的是结构化对象。所以这里用
- * {@code event: progress} / {@code event: result} / {@code event: error},
- * <b>不</b>复用 {@code message} —— 否则前端同一个 handler 会收到两种载荷。
- * (data 用 Jackson 序列化,不再手拼字符串:手拼版不转义控制字符,
- * 上游的失败原因里只要有个换行,SSE data 就会被拆成多行、前端 JSON.parse 直接炸。)
- *
- * <p><b>接口</b>:
- * <ul>
- *   <li>{@code POST /v12/ai/text2video} —— 提交任务(JSON body: prompt + image)</li>
- *   <li>{@code GET /v12/ai/text2video} —— 提交任务(query 参数版)</li>
- *   <li>{@code GET /v12/ai/text2video/stream} —— 提交 + 轮询 + SSE 推进度</li>
- *   <li>{@code GET /v12/ai/task/{taskId}} —— 查任务状态(多 provider 时要带 {@code ?provider=})</li>
- *   <li>{@code GET /v12/ai/file/{name}} —— 播放 / 下载本地视频</li>
- * </ul>
+ * <p>生成很慢(实测 5 秒的片子要 154~270 秒),所以做成两段式:{@code POST /v12/ai/text2video} 提交拿 task_id,{@code GET /v12/ai/task/{taskId}} 查状态;厂商下载地址是 24 小时过期的签名链接,出结果时立刻下载落盘。
+ * ⚠️ SSE 事件协议和其它路径刻意不同({@code progress} / {@code result} / {@code error},不复用 {@code message});data 用 Jackson 序列化,上游失败原因里只要有换行,SSE data 就会被拆成多行、前端 JSON.parse 直接炸。
  */
 @RestController
 @RequestMapping("/v12/ai")
@@ -126,9 +90,7 @@ public class Text2VideoController {
     }
 
     /**
-     * 提交图生视频任务(POST,提示词和图片放 body)。
-     *
-     * <p>长提示词塞 URL 会很难看,也会撞网关的 URL 长度限制。
+     * 提交图生视频任务(POST,提示词和图片放 body)—— 长提示词塞 URL 会很难看,也会撞网关的 URL 长度限制。
      */
     @PostMapping("/text2video")
     public Map<String, Object> text2videoPost(@RequestBody Text2VideoRequest request) {
@@ -150,14 +112,8 @@ public class Text2VideoController {
     /**
      * 提交任务 + 服务端轮询 + SSE 推进度 —— 前端不用自己轮询。
      *
-     * <p>事件协议(和其它路径刻意不同,见类注释):
-     * <ul>
-     *   <li>{@code event: progress} —— 进度(Preparing / Queueing / Processing)</li>
-     *   <li>{@code event: result} —— 完成了,data 里是 {@code {taskId,status,url,width,height}}</li>
-     *   <li>{@code event: error} —— 失败或超时</li>
-     * </ul>
-     *
-     * <p>注意这条流会持续好几分钟(视频生成本来就慢),所以超时给得比普通对话长。
+     * <p>事件:{@code progress}(Preparing / Queueing / Processing)、{@code result}(data 里是 {@code {taskId,status,url,width,height}})、{@code error}(失败或超时);
+     * 这条流会持续好几分钟(视频生成本来就慢),所以超时给得比普通对话长。
      */
     @GetMapping(value = "/text2video/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter text2videoStream(
@@ -180,8 +136,7 @@ public class Text2VideoController {
         emitter.onTimeout(() -> closed.set(true));
         emitter.onError(e -> closed.set(true));
 
-        // 用有界线程池,不要 new Thread —— 否则并发几路就多几个裸线程,
-        // 而且客户端断开后线程还会空转到超时。
+        // 用有界线程池,不要 new Thread —— 否则并发几路就多几个裸线程,客户端断开后线程还会空转到超时。
         try {
             CompletableFuture.runAsync(() -> follow(providerName, taskId, emitter, closed), videoPollExecutor);
         }
@@ -227,8 +182,7 @@ public class Text2VideoController {
     /**
      * 播放 / 下载已生成的视频。
      *
-     * <p>文件名只允许字母数字和 {@code . _ -}(在 {@code GeneratedMediaStore} 里校验),
-     * 挡掉路径穿越。
+     * <p>文件名只允许字母数字和 {@code . _ -}(在 {@code GeneratedMediaStore} 里校验),挡掉路径穿越。
      */
     @GetMapping("/file/{name}")
     public ResponseEntity<org.springframework.core.io.Resource> file(@PathVariable String name) {
@@ -366,10 +320,8 @@ public class Text2VideoController {
     /**
      * 发一个 SSE 事件(data 用 Jackson 序列化)。
      *
-     * <p>⚠️ 不要手拼 JSON:手拼版不转义控制字符,上游的失败原因里只要有个换行,
-     * SSE data 就会被 Spring 拆成多个 data 行,前端 JSON.parse 直接失败。
-     *
-     * <p>发送失败(客户端已断开)不往外抛 —— 那不是业务错误,只记日志。
+     * <p>⚠️ 不要手拼 JSON:手拼版不转义控制字符,上游的失败原因里只要有个换行,SSE data 就会被 Spring 拆成多个 data 行,前端 JSON.parse 直接失败;
+     * 发送失败(客户端已断开)不往外抛 —— 那不是业务错误,只记日志。
      *
      * @return true = 发出去了;false = 客户端已经不在了
      */

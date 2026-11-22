@@ -17,15 +17,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link ToolRegistry} 与 {@link DateTimeTools} 的单元测试 —— <b>不起 Spring 上下文,不烧 token</b>。
- *
- * <p>覆盖的是「肉眼看不出来、出错了很难查」的地方:
- * 工具名解析的大小写/空格容错、默认工具的生效规则、MCP 分组的解析与缺失时的报错、
- * 未知工具名的报错内容、重复工具名的启动期失败、以及日期工具返回的到底是不是「今天」。
+ * {@link ToolRegistry} 与 {@link DateTimeTools} 的单元测试 —— 不起 Spring 上下文,不烧 token。
+ * <p>覆盖工具名解析容错、默认工具生效规则、MCP 分组解析与缺失时报错、重复工具名启动期失败等。
  */
 class ToolRegistryTests {
 
-    /** 造一个假的工具 —— 只关心注册表怎么管它 */
+    /** 造一个假的工具 —— 只需要名字、说明和标签 */
     private static AiTool fakeTool(String name) {
         return new AiTool() {
             @Override
@@ -79,7 +76,6 @@ class ToolRegistryTests {
         List<Object> tools = registry.resolve("datetime,weather");
         assertEquals(2, tools.size());
 
-        // 大写 + 前后空格也要认
         assertEquals(1, registry.resolve(" DateTime ").size());
     }
 
@@ -88,7 +84,6 @@ class ToolRegistryTests {
     void resolveUsesDefaults() {
         ToolRegistry registry = registry(propsWithDefault("datetime"), fakeTool("datetime"), fakeTool("weather"));
 
-        // 默认工具是 datetime:模型问「今天几号」时能直接答对
         assertEquals(1, registry.resolve(null).size());
         assertEquals(1, registry.resolve("").size());
         assertEquals(1, registry.resolve("  ").size());
@@ -128,8 +123,7 @@ class ToolRegistryTests {
         ToolRegistry registry = registry(propsWithDefault(), fakeTool("datetime"), fakeTool("weather"));
 
         assertEquals(2, registry.resolve("all").size());
-        // ⚠️ 同一个工具注册两次会被 Spring AI 直接拒绝("Multiple tools with the same name"),
-        //    所以 "datetime,all" 必须在这里折叠成 2 个,不能是 3 个
+        // ⚠️ 同一个工具注册两次会被 Spring AI 直接拒绝,所以 "datetime,all" 要折叠成 2 个
         assertEquals(2, registry.resolve("datetime,all").size());
         assertEquals(2, registry.resolve("all,datetime").size());
     }
@@ -141,7 +135,6 @@ class ToolRegistryTests {
 
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> registry.resolve("bogus"));
-        // 报错信息里必须带可用工具名,否则调用方不知道能填什么
         assertTrue(e.getMessage().contains("datetime"), "报错信息里应列出可用工具,实际:" + e.getMessage());
         // ⚠️ 名字看起来像 MCP 分组时,要提示去查 MCP 的开关和服务有没有起来
         assertTrue(e.getMessage().contains("spring.ai.mcp.client.enabled"), "报错应提示查 MCP 配置,实际:" + e.getMessage());
@@ -155,14 +148,11 @@ class ToolRegistryTests {
 
         List<Object> tools = registry.resolve("qq");
         assertEquals(1, tools.size());
-        // 解析出来的应该是那个分组的 provider(不是 null,也不是别的东西)
         assertTrue(tools.get(0) instanceof SyncMcpToolCallbackProvider,
                 "MCP 分组应解析成 provider,实际:" + tools.get(0));
 
-        // 和本地工具混着开
         assertEquals(2, registry.resolve("datetime,qq").size());
 
-        // 清单里要能看到这个分组(带中文标签)
         ToolRegistry.ToolInfo info = registry.describe().stream()
                 .filter(i -> "qq".equals(i.name()))
                 .findFirst()
@@ -182,7 +172,6 @@ class ToolRegistryTests {
     @Test
     @DisplayName("清单里能看到每个工具的名字、中文标签和默认开启状态")
     void describeListsTools() {
-        // 默认只开 datetime
         ToolRegistry registry = registry(propsWithDefault("datetime"), fakeTool("datetime"), fakeTool("weather"));
 
         List<ToolRegistry.ToolInfo> list = registry.describe();
@@ -190,8 +179,7 @@ class ToolRegistryTests {
         assertEquals("datetime", list.get(0).name());
         assertEquals("datetime 标签", list.get(0).label());
         assertEquals("weather 的说明", list.get(1).description());
-        // ⚠️ defaultEnabled 必须如实反映 app.tools.default-tools ——
-        //    前端靠它把「默认开启」的工具预先勾上,状态对不上就是骗用户
+        // ⚠️ defaultEnabled 必须如实反映 app.tools.default-tools,前端靠它预先勾选
         assertTrue(list.get(0).defaultEnabled());
         assertFalse(list.get(1).defaultEnabled());
         assertEquals(2, registry.size());
@@ -205,7 +193,7 @@ class ToolRegistryTests {
         String now = tools.getCurrentDateTime();
         String today = tools.getCurrentDate();
 
-        // 今天的日期必须出现在返回值里(工具输出的是中文格式:2026年11月16日)
+        // 工具输出的是中文日期格式:2026年11月16日
         String expected = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy年MM月dd日"));
         assertTrue(now.contains(expected), "返回的时间里应包含今天的日期,实际:" + now);
         assertTrue(today.contains(expected), "返回的日期应是今天,实际:" + today);

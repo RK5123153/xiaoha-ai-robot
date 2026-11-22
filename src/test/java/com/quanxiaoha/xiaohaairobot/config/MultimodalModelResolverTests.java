@@ -12,17 +12,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link MultimodalModelResolver} 的单元测试 —— <b>不起 Spring 上下文,不连 Cassandra,不烧 token</b>。
- *
- * <p>测的是几条容易改坏、又很难靠肉眼发现的规则:
- * 「默认模型没 key 要兜底」和「用户点名要的不兜底」这条分界,
- * 以及报错文案里有没有说清楚「缺什么、怎么改」。
+ * {@link MultimodalModelResolver} 的单元测试 —— 不起 Spring 上下文,不连 Cassandra,不烧 token。
+ * <p>覆盖:默认模型缺 key 时兜底 vs 显式点名不兜底,以及报错文案是否说清缺什么。
  */
 class MultimodalModelResolverTests {
 
     /**
-     * 造一个模型目录。
-     *
      * @param withKey 哪些 provider 配了 key
      */
     private static ModelCatalogProperties catalog(String... withKey) {
@@ -51,9 +46,8 @@ class MultimodalModelResolverTests {
         return props;
     }
 
-    /** 组一个解析器 */
     private static MultimodalModelResolver resolver(ModelCatalogProperties catalog, MultimodalProperties multimodal) {
-        // ChatModelRegistry 会按目录建 ChatModel 对象(只是 new,不联网),传个假 key 就行
+        // ChatModelRegistry 只 new ChatModel 对象,不联网,传个假 key 就行
         ChatModelRegistry registry = new ChatModelRegistry(catalog);
         ChatModelRouter router = new ChatModelRouter(catalog, registry);
         return new MultimodalModelResolver(router, catalog, multimodal);
@@ -91,7 +85,6 @@ class MultimodalModelResolverTests {
         ResponseStatusException e = assertThrows(ResponseStatusException.class,
                 () -> resolver.resolve("bailian"));
         assertEquals(503, e.getStatusCode().value());
-        // 报错要说清楚缺什么、怎么改
         assertTrue(e.getReason().contains("bailian"), "报错应点名 provider:" + e.getReason());
         assertTrue(e.getReason().contains("API key"), "报错应说明缺的是 API key:" + e.getReason());
     }

@@ -20,15 +20,7 @@ import java.util.List;
 /**
  * 聊天管线 —— 组装请求、跑模型、回写记忆,SSE 输出。
  *
- * <p><b>为什么抽出来</b>:本来这些逻辑都在 {@code ChatClientController} 里,
- * 后来要加「专门用 MCP 工具的对话」这个入口(/mcp/ai/**),
- * 如果照抄一遍,记忆怎么管、思考链怎么分流、SSE 怎么推就都有两份 ——
- * 改一处忘另一处,行为必然漂移(本项目已经吃过一次亏:思考链分流、max_tokens 兜底
- * 提示都是复制粘贴出来的)。抽到这里,两个入口共用同一套,行为天然一致。
- *
- * <p><b>记忆策略</b>(两个入口都一样):读历史 → 跑模型 → <b>只回写正文</b>。
- * 思考链不写进记忆 —— 开着 extended thinking 时,Anthropic 协议会把思考草稿
- * 和正文放在同一批 Generation 里,写进记忆等于让模型下一轮看着自己的英文草稿继续说英文。
+ * <p>抽出来是为了让 {@code /mcp/ai/**} 复用同一套逻辑;记忆只回写正文,思考链不落盘。
  */
 @Component
 public class ChatSupport {
@@ -71,10 +63,7 @@ public class ChatSupport {
     /**
      * 组装本次请求的 spec —— 消息的<b>角色</b>在这一步定下来。
      *
-     * <p>Spring AI 的 ChatClient 会把 spec 拼成一条 Prompt,顺序固定:
-     * <pre>
-     *   [system 消息] + [messages(...) 里的历史] + [user 本轮提问]
-     * </pre>
+     * <p>ChatClient 拼 Prompt 的顺序固定:[system 消息] + [messages(...) 里的历史] + [user 本轮提问]。
      *
      * @param history 历史对话(记忆里存的只有干净的正文)
      * @param system  本次请求的系统角色(空 → 用全局默认身份)
@@ -84,15 +73,14 @@ public class ChatSupport {
     public ChatClient.ChatClientRequestSpec spec(List<Message> history, String system, String message,
                                                  List<Object> tools) {
         ChatClient.ChatClientRequestSpec spec = chatClient.prompt()
-                .messages(history)                        // 历史对话(记忆里存的只有干净的正文)
-                .system(ChatClientConfig.composeSystem(system)) // 系统角色:定行为与输出格式
-                .user(message)                            // 本轮用户消息
+                .messages(history)
+                .system(ChatClientConfig.composeSystem(system))
+                .user(message)
                 // 工具调用预算:每次请求一个新的计数(见 ToolCallBudget 的说明)
                 .toolContext(ToolCallBudget.newContext(toolProps.getMaxCallsPerRequest(),
                         toolProps.getMaxToolCallMillis()));
 
-        // ⚠️ tools 一个都不开时**不要**调 .tools(...):
-        //    虽然传空数组也无害,但少一次无谓的分支,行为也更直白 —— 不传就是「模型看不到任何工具」。
+        // ⚠️ tools 一个都不开时不要调 .tools(...):不传就是「模型看不到任何工具」。
         if (tools != null && !tools.isEmpty()) {
             spec.tools(tools.toArray());
         }
@@ -113,11 +101,9 @@ public class ChatSupport {
     /**
      * 流式对话:SSE 输出,浏览器 EventSource / 前端 fetch+ReadableStream 都能消费。
      *
-     * <p>事件分流(正文 / thinking / error)由 {@link SseChatSupport} 统一处理,
-     * 回调里只拿到「正文」,思考链不会流进记忆。
+     * <p>事件分流由 {@link SseChatSupport} 统一处理,回调只拿到「正文」,思考链不会流进记忆。
      *
-     * <p>⚠️ 这里用 ChatClient 的 spec(不是 ChatModel):要从 .content() 改成 .chatResponse(),
-     * 才能拿到 metadata 做 thinking 分流 —— 所以走 pump() 而不是 stream() 便捷方法。
+     * <p>⚠️ 走 spec 而不是 ChatModel,是为了从 .content() 改成 .chatResponse() 拿到 metadata 做 thinking 分流。
      *
      * @param chatId 会话 ID(流结束后把正文写回它的记忆)
      */

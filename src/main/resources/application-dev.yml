@@ -1,32 +1,25 @@
-# ══════════════════════════════════════════════════════════════════════
 # 开发环境 —— 默认 profile(不指定任何 profile 时就是它)
-# ══════════════════════════════════════════════════════════════════════
-# 特点:日志最啰嗦、接口文档全开、错误详情全露、CORS 全放开、密钥带默认值(免配置)。
-# 启动:mvn spring-boot:run
+# 特点:接口文档全开、错误详情全露、CORS 全放开、密钥带默认值(免配置)。启动:mvn spring-boot:run
 
 spring:
-  # ── Cassandra(聊天记忆存储)─────────────────────────────────────
-  # 默认值指向本机的 Cassandra 虚拟机;换机器用环境变量覆盖:
-  #   export CASSANDRA_CONTACT_POINTS=192.168.100.101:9042
+  # ── Cassandra(聊天记忆存储)──
+  # 默认值指向本机的 Cassandra 虚拟机;换机器用环境变量覆盖:export CASSANDRA_CONTACT_POINTS=192.168.100.101:9042
   cassandra:
     contact-points: ${CASSANDRA_CONTACT_POINTS:192.168.100.101} # 集群节点地址(多个用逗号分隔)
     port: ${CASSANDRA_PORT:9042}
-    # 本地数据中心名 —— 必须和集群实际配置的一致(大小写敏感),不一致启动直接失败:
-    #   "The local DC 'xxx' is not found in the contact points' DC list"
+    # 本地数据中心名 —— 必须和集群实际配置的一致(大小写敏感),不一致启动直接失败。
     local-datacenter: ${CASSANDRA_LOCAL_DATACENTER:datacenter1}
-    # ⚠️ 账号密码别写在这里:本集群没开认证,填了空串反而会让驱动去做 SASL 握手然后失败。
-    #    万一以后集群开了认证,用环境变量(自动映射成 spring.cassandra.username/password):
-    #      export SPRING_CASSANDRA_USERNAME=xxx
-    #      export SPRING_CASSANDRA_PASSWORD=xxx
+    # ⚠️ 账号密码别写在这里:本集群没开认证,填了空串反而会让驱动去做 SASL 握手然后失败;
+    #    万一以后集群开了认证,用环境变量 SPRING_CASSANDRA_USERNAME / SPRING_CASSANDRA_PASSWORD。
 
-  # ── MCP Client(高德地图)────────────────────────────────────────
+  # ── MCP Client(高德地图)──
   # 开发环境把 MCP 打开:本机装了 Node.js,可以直接跑 npx 起高德 MCP Server。
-  # ⚠️ 打开后应用启动期会真的去连 MCP Server(拉起 node 子进程 + 握手),
-  #    连不上就启动失败 —— 本机没装 Node / npm 拉不动包时,
-  #    把 enabled 改回 false 就能跳过(其它功能不受影响)。
-  # ⚠️ 下面的连接名必须和 application.yml 里的**完全一致**:
-  #    Spring 的 YAML map 是「按 key 合并」的,这里写个新名字(application.yml 里没有的),
-  #    就会多出一个「只有 env、没有 command」的连接 → 启动报 "The command can not be null"。
+
+  # ⚠️ 打开后应用启动期会真的去连 MCP Server(拉起 node 子进程 + 握手),连不上就启动失败;
+  #    本机没装 Node / npm 拉不动包时,把 enabled 改回 false 就能跳过(其它功能不受影响)。
+
+  # ⚠️ 下面的连接名必须和 application.yml 里的**完全一致**:Spring 的 YAML map 是「按 key 合并」的,
+  #    这里写个新名字(application.yml 里没有的)会多出一个「只有 env、没有 command」的连接 → 启动报 "The command can not be null"。
   ai:
     mcp:
       client:
@@ -43,8 +36,7 @@ logging:
     root: INFO
     com.quanxiaoha.xiaohaairobot: DEBUG
     org.springframework.ai.chat.client.advisor: DEBUG
-    # 排查 springdoc 本身的问题(哪些配置文件被加载、谁覆盖了谁)时打开:
-    # org.springframework.boot.context.config: TRACE
+    # 排查配置加载顺序(哪些配置文件被加载、谁覆盖了谁)时打开:org.springframework.boot.context.config: TRACE
 
 app:
   # TTS 在开发环境开着,方便测音色/语速。
@@ -55,13 +47,10 @@ app:
 
   models:
     minimax:
-      # 开发环境带默认值,克隆下来不配任何环境变量也能直接跑。
-      # 想用自己账号的 key:export MINIMAX_API_KEY=xxx 就会覆盖掉默认值。
+      # 开发环境带默认值,克隆下来不配任何环境变量也能直接跑;用自己账号:export MINIMAX_API_KEY=xxx
       api-key: ${MINIMAX_API_KEY:sk-cp-EySd-3h6Bk1CIuWAaOXKNiMEz2_cWaXQXe5-Cg3nrZZtq7MgLLhRHWZsABHV58ROUGhG_QV-q4sJSddjKGpfxWJvCnE5mRZ9ZO51W3K-suKtL1xKb2biSBM}
 
-# 接口文档:开发环境全开
-#   UI   http://localhost:8080/scalar
-#   spec http://localhost:8080/v3/api-docs
+# 接口文档:开发环境全开(UI http://localhost:8080/scalar,spec http://localhost:8080/v3/api-docs)
 springdoc:
   api-docs:
     enabled: true

@@ -38,38 +38,9 @@ import java.util.function.Function;
 /**
  * 结构化输出 —— 让模型吐 JSON,直接变成 Bean / Map / List。
  *
- * <p><b>为什么需要</b>:大模型的回答天生是聊天式的自由文本,
- * 而数据库的表是结构化的(电影名、发行时间、简介……各占一列)。
- * 想把模型的回答直接入库,中间就得有一层「格式化」——
- * Spring AI 的<b>结构化输出转换器</b>就是干这个的:
- *
- * <ol>
- *   <li><b>调用前</b>:把「请按这个 JSON Schema 输出」的指令拼到提示词里(转换器的 {@code getFormat()})</li>
- *   <li><b>调用后</b>:把模型的文本 parse 成目标对象(转换器的 {@code convert(text)})</li>
- * </ol>
- *
- * <p>⚠️ <b>转换器只是「尽最大努力」</b>:模型可能没听懂、可能多嘴说了两句、可能字段给错了。
- * 所以本类在转换<b>之后</b>又加了一层<b>业务校验</b>(见各接口的 validate),
- * 不合格就返回 502 并把模型的原始输出带出来 —— 而不是把一个半残的对象丢给前端。
- *
- * <p><b>本项目为什么用 {@code ChatModel} 而不是 {@code ChatClient.entity(...)}</b>:
- * Spring AI 2.0 的 {@code ChatClient.entity()} 内部取的是
- * {@code ChatResponse.getResult()} —— <b>第一个</b> Generation。
- * 而开着深度思考的模型(minimax:M3),第一个 Generation 是<b>思考草稿</b>,
- * 拿思考草稿去 parse JSON 必然失败。这里统一用
- * {@link ChatContentSupport#extractAnswer} 取<b>最后一个</b> Generation(正文),再交给转换器。
- *
- * <p><b>本路径无状态</b>:结构化输出没有对话语义,而且记忆里存 JSON 反而会污染后续对话,
- * 所以不接 {@code ChatMemory}。
- *
- * <p><b>接口</b>:
- * <ul>
- *   <li>{@code GET /v8/ai/actor/films?name=周星驰} —— 演员代表作 → {@link ActorFilmography}(record)</li>
- *   <li>{@code GET /v8/ai/language-info?lang=Java} —— 编程语言信息 → {@code Map<String,Object>}</li>
- *   <li>{@code GET /v8/ai/city-list?country=中国} —— 主要城市 → {@code List<String>}</li>
- *   <li>{@code GET /v8/ai/book-info?name=三体} —— 书籍信息 → {@link Book}(普通 bean)</li>
- * </ul>
- * 都支持 {@code ?model=} 选模型(与其它路径同一套路由规则)。
+ * <p>转换器干两件事:调用前把 {@code getFormat()} 的 JSON Schema 指令拼进提示词,调用后把文本 {@code convert(text)} 成目标对象;它只是「尽最大努力」,所以转换后还有一层业务校验,不合格返回 502 并带上模型的原始输出。
+ * ⚠️ 不用 {@code ChatClient.entity()}:它内部取的是 {@code ChatResponse.getResult()}(<b>第一个</b> Generation),开着深度思考时那是思考草稿,拿去 parse JSON 必然失败 —— 这里统一用 {@link ChatContentSupport#extractAnswer} 取<b>最后一个</b> Generation。
+ * <p>本路径无状态(不接 {@code ChatMemory}):结构化输出没有对话语义,记忆里存 JSON 反而会污染后续对话。
  */
 @RestController
 @RequestMapping("/v8/ai")
@@ -83,10 +54,7 @@ public class StructuredOutputController {
     private ChatModelRouter router;
 
     /**
-     * 示例1:{@code BeanOutputConverter} —— 演员代表作。
-     *
-     * <p>{@link ActorFilmography} 是个 record,转换器按它生成 JSON Schema,
-     * 模型照着 Schema 输出,再被转回 record。
+     * 示例1:{@code BeanOutputConverter} —— 演员代表作({@link ActorFilmography} 是 record,转换器按它生成 JSON Schema)。
      */
     @GetMapping("/actor/films")
     public ActorFilmography actorFilms(
@@ -115,10 +83,8 @@ public class StructuredOutputController {
     }
 
     /**
-     * 示例2:{@code MapOutputConverter} —— 编程语言信息。
-     *
-     * <p>目标类型是 {@code Map<String,Object>},字段由提示词指定
-     * (Schema 只能约束「是个对象」,约束不了具体字段)。
+     * 示例2:{@code MapOutputConverter} —— 编程语言信息(目标类型是 {@code Map<String,Object>},
+     * 字段由提示词指定,Schema 只能约束「是个对象」,约束不了具体字段)。
      */
     @GetMapping("/language-info")
     public Map<String, Object> languageInfo(
@@ -148,11 +114,8 @@ public class StructuredOutputController {
     }
 
     /**
-     * 示例3:{@code ListOutputConverter} —— 主要城市列表。
-     *
-     * <p>注意它的格式指令不是 JSON,而是「用逗号分隔的列表」
-     * (转换器内部靠 {@code ConversionService} 按逗号切分),
-     * 所以提示词里也让模型直接输出逗号分隔的城市名。
+     * 示例3:{@code ListOutputConverter} —— 主要城市列表(格式指令不是 JSON,而是「用逗号分隔的列表」,
+     * 转换器内部靠 {@code ConversionService} 按逗号切分)。
      */
     @GetMapping("/city-list")
     public List<String> cityList(
@@ -170,11 +133,7 @@ public class StructuredOutputController {
     }
 
     /**
-     * 示例4:{@code BeanOutputConverter} + 普通 bean —— 书籍信息。
-     *
-     * <p>{@link Book} 是 Lombok {@code @Data} 的普通 bean(不是 record),
-     * 字段多、还有 {@code List<String>} 和 {@code Integer} —— 正好检验一下
-     * 「JSON Schema 能不能把字段类型也说清楚」。
+     * 示例4:{@code BeanOutputConverter} + 普通 bean —— 书籍信息({@link Book} 是 Lombok {@code @Data} 的普通 bean,不是 record)。
      */
     @GetMapping("/book-info")
     public Book bookInfo(
@@ -211,14 +170,8 @@ public class StructuredOutputController {
     // ────────────────────────── 内部方法 ──────────────────────────
 
     /**
-     * 结构化输出的完整流程(四个接口共用):
-     * <ol>
-     *   <li>按 {@code ?model=} 路由到 ChatModel</li>
-     *   <li>把转换器的 {@code getFormat()} 当成一个变量填进提示词 → 生成 JSON Schema 指令</li>
-     *   <li>调模型 → 取<b>最后一个</b> Generation(正文,不是思考草稿)</li>
-     *   <li>转换器把文本转成目标对象</li>
-     *   <li>业务校验 → 不合格返回 502,并带上模型的原始输出</li>
-     * </ol>
+     * 结构化输出的完整流程(四个接口共用):路由到 ChatModel → 把转换器的 {@code getFormat()} 当成变量填进提示词
+     * → 调模型取<b>最后一个</b> Generation(正文,不是思考草稿)→ 转换 → 业务校验。
      *
      * @param model     模型标识(空 = 默认模型)
      * @param template  用户提示词模板,必须含 {@code {format}} 占位符

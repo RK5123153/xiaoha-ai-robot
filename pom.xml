@@ -20,11 +20,8 @@
         <!-- Spring AI 版本 -->
         <spring-ai.version>2.0.0</spring-ai.version>
         <!--
-            OpenAPI 文档(springdoc)版本:
-            2.x 只支持 Spring Boot 3,3.x 才支持 Spring Boot 4(本项目是 Boot 4.1.x,别降级)。
-            换 UI 只改 artifactId:
-              springdoc-openapi-starter-webmvc-scalar → /scalar          (Scalar,推荐)
-              springdoc-openapi-starter-webmvc-ui    → /swagger-ui.html  (经典 Swagger UI)
+            OpenAPI 文档(springdoc)版本:3.x 才支持 Spring Boot 4(本项目是 Boot 4.1.x,别降级到 2.x)。
+            换 UI 只改 artifactId:scalar → /scalar,webmvc-ui → /swagger-ui.html
         -->
         <springdoc-openapi.version>3.2.0</springdoc-openapi.version>
     </properties>
@@ -68,14 +65,9 @@
         </dependency>
 
         <!--
-            MCP Client —— 让模型能调用 MCP Server 提供的工具。
-            高德地图官方 MCP Server(@amap/amap-maps-mcp-server)走的是 **stdio 传输**
-            (本地起一个 node 进程,通过 stdin/stdout 讲 MCP 协议),
-            所以用核心的 starter 就够了 —— 不需要 webflux 那个
-            (webflux 版多带 spring-webflux + reactor-netty,而本项目是 servlet 栈)。
-
-            ⚠️ MCP 客户端在启动期会去连 MCP Server,连不上会**启动失败**。
-            所以用 spring.ai.mcp.client.enabled 控制(默认关,各环境文件按需打开)。
+            MCP Client(走 **stdio 传输**:本地起 node 进程、通过 stdin/stdout 讲 MCP 协议)——
+            用核心 starter 就够了,不需要 webflux 那个(本项目是 servlet 栈)。
+            ⚠️ 客户端在启动期就去连 MCP Server,连不上会**启动失败** —— 用 spring.ai.mcp.client.enabled 控制(默认关)。
         -->
         <dependency>
             <groupId>org.springframework.ai</groupId>
@@ -83,10 +75,9 @@
         </dependency>
 
         <!--
-            Cassandra —— 聊天记忆持久化(替代文件版 FileChatMemoryRepository)。
-            spring-boot-starter-data-cassandra : 提供 CassandraTemplate / 连接工厂自动装配
-            spring-ai-starter-model-chat-memory-repository-cassandra : 提供
-                CassandraChatMemoryRepository(自动建 keyspace + 表,重启不丢记忆)
+            Cassandra —— 聊天记忆持久化(替代文件版 FileChatMemoryRepository);
+            starter-data-cassandra 提供 CassandraTemplate / 连接工厂自动装配,spring-ai 的 cassandra 仓库 starter
+            提供 CassandraChatMemoryRepository(自动建 keyspace + 表,重启不丢记忆)。
         -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -105,7 +96,7 @@
             <version>${commons-lang3.version}</version>
         </dependency>
 
-        <!-- 避免编写那些冗余的 Java 样板式代码，如 get、set 方法等 -->
+        <!-- Lombok:省掉 getter/setter 等样板代码 -->
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
@@ -113,9 +104,7 @@
         </dependency>
 
         <!--
-            接口文档:自动生成 OpenAPI 3 spec + Scalar UI。
-              UI    http://localhost:8080/scalar
-              spec  http://localhost:8080/v3/api-docs   (机器可读,Apifox/Postman/前端代码生成都吃这个)
+            接口文档:自动生成 OpenAPI 3 spec + Scalar UI(UI /scalar,spec /v3/api-docs,Apifox/Postman/前端代码生成都吃这个)。
             只在 webmvc(servlet)栈上生效 —— 本项目是 spring-boot-starter-webmvc,别用 webflux 那个。
         -->
         <dependency>

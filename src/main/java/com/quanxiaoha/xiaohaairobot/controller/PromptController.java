@@ -34,54 +34,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Prompt 说明书 —— 把 Spring AI 的「提示词容器」摊开给调用方看。
+ * Prompt 说明书 —— 把 Spring AI 的「提示词容器」(一组 Message + 可选 ChatOptions)摊开给调用方看。
  *
- * <p><b>Prompt 是什么</b>:一个容器,装着「一组 Message 消息对象」+「可选的 ChatOptions 请求配置」。
- * 组装好直接扔给 {@code ChatModel.call(prompt)} 或 {@code ChatModel.stream(prompt)}。
- *
- * <p><b>Message 是什么</b>:一条带角色的消息,角色由 {@code MessageType} 决定:
- * <ul>
- *   <li>{@code system}    —— 系统角色:定身份、行为和输出格式(「扮演客服」「只输出结论」)</li>
- *   <li>{@code user}      —— 用户角色:本轮的提问,构成 AI 回答的依据</li>
- *   <li>{@code assistant} —— 助手角色:AI 上一轮的回复,带上它多轮对话才连贯</li>
- *   <li>{@code tool}      —— 工具角色:外部工具(天气、数据库)的调用结果回填</li>
- * </ul>
- *
- * <p><b>本类提供的四个接口</b>:
- * <ul>
- *   <li>{@code GET /v3/ai/prompt} —— <b>只构造不调用</b>,把 Prompt 的内部结构原样返回:
- *       每条消息的位置 / 角色 / 类型 / 文本,以及本次生效的 ChatOptions。用来回答
- *       「我这次到底给模型喂了些什么」。</li>
- *   <li>{@code GET /v3/ai/roles} —— MessageType 四种角色的说明书。</li>
- *   <li>{@code GET /v3/ai/generate} —— ChatModel + Prompt 的同步对话:
- *       {@code new SystemMessage(...) + new UserMessage(...) → new Prompt(...)}。</li>
- *   <li>{@code GET /v3/ai/generateStream} —— 同上,流式输出(SSE)。</li>
- * </ul>
- *
- * <p><b>和 /ai/** 的区别</b>:
- * <ul>
- *   <li>{@code /ai/**}:多模型路由为主({@code ?model=}),系统角色固定用全局默认</li>
- *   <li>{@code /v3/ai/**}:Prompt 的结构为主 —— 支持「本次请求临时换角色」({@code ?system=})
- *       和「本次请求临时改采样参数」({@code ?temperature=} / {@code ?maxTokens=})</li>
- * </ul>
- * 两条路径的模型路由规则完全一致(共用 {@link ChatModelRouter})。
- *
- * <p><b>事件分流约定</b>(和另外两条路径一致,前端零改动):
- * <ul>
- *   <li>正文   → {@code event: message}</li>
- *   <li>思考链 → {@code event: thinking}</li>
- *   <li>错误   → {@code event: error}(模型没吐出正文时补发)</li>
- * </ul>
- * data 是 JSON 信封:{@code {"v":"分片原文"}}。
- *
- * 调用示例:
- * <ul>
- *   <li>http://localhost:8080/v3/ai/prompt?message=你好</li>
- *   <li>http://localhost:8080/v3/ai/prompt?message=你好&amp;system=请你扮演一名客服人员</li>
- *   <li>http://localhost:8080/v3/ai/roles</li>
- *   <li>http://localhost:8080/v3/ai/generate?message=用 Java 写个单例模式&amp;system=请你扮演一名客服人员</li>
- *   <li>http://localhost:8080/v3/ai/generateStream?message=你好&amp;temperature=0.2&amp;maxTokens=2048</li>
- * </ul>
+ * <p>四个接口:{@code GET /v3/ai/prompt}(只构造不调用)、{@code GET /v3/ai/roles}(MessageType 角色说明)、{@code GET /v3/ai/generate}(同步)、{@code GET /v3/ai/generateStream}(流式);与 {@code /ai/**} 的区别是支持本次请求临时换角色、临时改采样参数。
+ * <p><b>事件分流</b>:正文 {@code event: message}、思考链 {@code event: thinking}、错误 {@code event: error};data 是 JSON 信封 {@code {"v":"分片原文"}}。
  */
 @RestController
 @RequestMapping("/v3/ai")
@@ -101,21 +57,6 @@ public class PromptController {
 
     /**
      * 把 Prompt 的内部结构摊开 —— <b>只构造 Prompt,不调用模型</b>(不烧 token)。
-     *
-     * <p>返回示例:
-     * <pre>
-     * {
-     *   "provider": "minimax",
-     *   "model": "M3",
-     *   "systemSource": "request",          // default = 用的全局默认身份;request = 本次请求指定的
-     *   "chatOptions": {"model": "M3", "temperature": 0.7, "maxTokens": 4096},
-     *   "messageCount": 2,
-     *   "messages": [
-     *     {"index": 0, "role": "system", "messageType": "SYSTEM", "content": "..."},
-     *     {"index": 1, "role": "user",   "messageType": "USER",   "content": "你好"}
-     *   ]
-     * }
-     * </pre>
      */
     @GetMapping("/prompt")
     public Map<String, Object> prompt(
@@ -140,9 +81,7 @@ public class PromptController {
     }
 
     /**
-     * MessageType 四种角色的说明书 —— 对应教程里「角色分类(Roles)」那一节。
-     *
-     * <p>{@code tool}(工具角色)本项目还没接函数调用,这里只作概念说明。
+     * MessageType 四种角色的说明书 —— {@code tool}(工具角色)本项目还没接函数调用,这里只作概念说明。
      */
     @GetMapping("/roles")
     public List<PromptSupport.RoleDoc> roles() {
@@ -151,14 +90,6 @@ public class PromptController {
 
     /**
      * 同步对话 —— ChatModel + Prompt 的标准写法。
-     *
-     * <p>等价于:
-     * <pre>
-     *   SystemMessage systemMessage = new SystemMessage("...");
-     *   UserMessage   userMessage   = new UserMessage("用户的问题");
-     *   Prompt prompt = new Prompt(List.of(systemMessage, userMessage), chatOptions);
-     *   chatModel.call(prompt);
-     * </pre>
      */
     @GetMapping("/generate")
     public String generate(
@@ -206,19 +137,10 @@ public class PromptController {
     }
 
     /**
-     * 组装 Prompt —— <b>本类的心脏</b>。
+     * 组装 Prompt —— 系统角色 + 用户角色两条消息,再挂上本次请求想改的 ChatOptions。
      *
-     * <p>Prompt 里放两条消息:
-     * <ol>
-     *   <li>{@link SystemMessage}:系统角色 —— 身份(默认或本次请求指定)+ 输出格式规则</li>
-     *   <li>{@link UserMessage}:用户角色 —— 本轮提问</li>
-     * </ol>
-     * 再挂上 ChatOptions(可选):本次请求想改的采样参数。
-     *
-     * <p><b>ChatOptions 怎么来的</b>:从 ChatModel 自己的默认选项 mutate 一份再改 ——
-     * <b>不能</b> new 一个空的 ChatOptions 塞进去:
-     * {@code AnthropicChatModel} 只会认 {@code AnthropicChatOptions},
-     * 塞个通用 ChatOptions 进去,model / max_tokens / 思考预算全丢,请求直接废掉。
+     * <p>⚠️ 不能 new 一个空的 ChatOptions 塞进去:{@code AnthropicChatModel} 只认 {@code AnthropicChatOptions},
+     * model / max_tokens / 思考预算全丢,请求直接废掉 —— 要从模型自己的默认选项 mutate 一份。
      */
     private Prompt buildPrompt(ChatModel chatModel, Resolved resolved, String message,
                                String system, Double temperature, Integer maxTokens) {
@@ -232,8 +154,7 @@ public class PromptController {
     /**
      * 在模型默认选项的基础上,叠加本次请求临时指定的采样参数。
      *
-     * <p>实现挪到了 {@link PromptOptionsSupport} —— {@code /v9/ai/**} 也用同一份,
-     * 免得「思考预算校验」这种规则在一条路径有、另一条路径没有。
+     * <p>实现挪到了 {@link PromptOptionsSupport}({@code /v9/ai/**} 共用同一份),免得「思考预算校验」这种规则在一条路径有、另一条路径没有。
      */
     private ChatOptions mergeOptions(ChatModel chatModel, Resolved resolved,
                                      Double temperature, Integer maxTokens) {

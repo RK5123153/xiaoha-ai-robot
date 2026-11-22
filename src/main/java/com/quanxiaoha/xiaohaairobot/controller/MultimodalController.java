@@ -39,58 +39,9 @@ import java.util.List;
 /**
  * 多模态(看图说话)—— 输入一张图片,让多模态模型识别 / 描述图片里的东西。
  *
- * <p><b>核心链路</b>(和纯文本那条链路的唯一区别就是多了个 {@link Media}):
- * <pre>
- *   图片(URL / classpath / 上传文件)
- *        ↓  MediaSupport 解析成 Media(顺带推断 MIME、校验大小和类型)
- *   UserMessage.builder().text(问题).media(图片)
- *        ↓
- *   Prompt = [SystemMessage(角色)] + [UserMessage(问题 + 图片)]
- *        ↓  chatModel.stream(prompt)
- *   SSE 事件流(正文 / 思考链 / 错误,和项目其它路径完全一致)
- * </pre>
- *
- * <p><b>图片是怎么传给模型的</b>(Spring AI 2.0 的 OpenAI 协议转换器):
- * <ul>
- *   <li>本地图片 / 上传文件 → 读成字节 → base64 → {@code data:image/png;base64,...}</li>
- *   <li>网络图片 URL → 原样放进 {@code image_url.url},由模型服务自己去拉</li>
- * </ul>
- * 最终请求体里长这样:
- * <pre>
- *   "content": [
- *     {"type":"text","text":"图片里面是什么东西"},
- *     {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0K..."}}
- *   ]
- * </pre>
- *
- * <p><b>为什么必须用支持图片的模型</b>:纯文本模型(deepseek 等)收到 {@code image_url}
- * 会直接报错。所以本接口默认走 {@code app.multimodal.default-model}
- * (默认 minimax:M3 —— 它的 key 已经配好,开箱即用,实测能看图),
- * 并用 {@code app.multimodal.vision-providers} 白名单做前置校验 ——
- * 选错模型时直接给一句人话,而不是把厂商的原始错误甩给前端。
- * <p>⚠️ 白名单里的 provider 如果没配 API key,默认模型会自动切到另一个能用的
- * (见 {@link #resolveModel}),不用为了一个附加功能去申请 key。
- *
- * <p><b>本路径无状态</b>:不接 {@code ChatMemory}。原因:聊天记忆里只存文本,
- * 图片存不进去 —— 下一轮模型会看到「用户问了什么」却看不到那张图,上下文对不上,
- * 反而更迷惑。要连着看图,前端每次都把图带上。
- *
- * <p><b>接口</b>:
- * <ul>
- *   <li>{@code GET /v9/ai/generateStream?message=...&image=...} —— 流式(SSE)</li>
- *   <li>{@code GET /v9/ai/generate?message=...&image=...} —— 同步,一次性返回</li>
- *   <li>{@code POST /v9/ai/generateStream}(multipart: file + message)—— 上传图片 + 流式</li>
- * </ul>
- *
- * <p>调用示例:
- * <pre>
- *   # 内置示例图(湖畔人像)
- *   http://localhost:8080/v9/ai/generateStream?message=图片里面是什么东西
- *   # 换成自己的图(网络图片)
- *   http://localhost:8080/v9/ai/generateStream?message=这是什么花&image=https://.../flower.jpg
- *   # 换成自己的图(classpath 里的其他图)
- *   http://localhost:8080/v9/ai/generateStream?message=这是什么&image=classpath:images/cat.png
- * </pre>
+ * <p>图片传给模型的方式:本地 / 上传文件读成字节 → base64 {@code data:image/png;base64,...};网络图片 URL 原样放进 {@code image_url.url},由厂商自己去拉。
+ * ⚠️ 纯文本模型(deepseek 等)收到 {@code image_url} 会直接报错,所以默认走 {@code app.multimodal.default-model},并用 {@code app.multimodal.vision-providers} 白名单做前置校验。
+ * <p>本路径无状态(不接 {@code ChatMemory}):记忆里只存文本,图片存不进去,下一轮模型看不见那张图,上下文对不上。
  */
 @RestController
 @RequestMapping("/v9/ai")
@@ -153,10 +104,8 @@ public class MultimodalController {
     }
 
     /**
-     * 流式对话:<b>上传</b>图片(而不是给个路径)。
-     *
-     * <p>前端用 {@code fetch} + FormData 发,再用 ReadableStream 读 SSE ——
-     * 浏览器的 {@code EventSource} 只支持 GET,发不了 multipart。
+     * 流式对话:<b>上传</b>图片(而不是给个路径)—— 浏览器的 {@code EventSource} 只支持 GET,
+     * 发不了 multipart,前端要用 {@code fetch} + FormData 再用 ReadableStream 读 SSE。
      *
      * @param file 上传的图片
      */
@@ -185,10 +134,7 @@ public class MultimodalController {
     // ────────────────────────── 同步 ──────────────────────────
 
     /**
-     * 同步对话:带图片提问,一次性返回结果。
-     *
-     * <p>多模态模型并非「只支持流式」—— 走 OpenAI 兼容协议时同步调用同样可用,
-     * 拿不到流式分片、又不想接 SSE 的场景用这个。
+     * 同步对话:带图片提问,一次性返回结果(OpenAI 兼容协议下同步调用同样可用)。
      */
     @GetMapping("/generate")
     public String generate(
@@ -221,8 +167,7 @@ public class MultimodalController {
     /**
      * 把「解析图片」可能抛的 IllegalArgumentException 翻译成 400。
      *
-     * <p>不翻译的话前端只会看到一个 500 + 一句 Java 异常栈,
-     * 而这里的原因(类型不对 / 太大)都是调用方能自己改的。
+     * <p>不翻译前端只会看到 500 + 一句 Java 异常栈,而这里的原因(类型不对 / 太大)都是调用方能自己改的。
      */
     private Media toMedia(java.util.function.Supplier<Media> supplier) {
         try {
@@ -236,29 +181,15 @@ public class MultimodalController {
     /**
      * 解析并校验模型 —— 规则在 {@link MultimodalModelResolver} 里(有单测兜着)。
      *
-     * <p>三道校验,都是为了<b>把厂商的原始错误翻译成人话</b>:
-     * <ol>
-     *   <li>provider 必须配了 API key —— 否则厂商返回 401,前端看不出是没配 key</li>
-     *   <li>provider 必须在多模态白名单里 —— 否则纯文本模型收到图片直接报错</li>
-     *   <li>模型 ID 必须在 app.models 里能查到 —— 否则路由直接抛异常</li>
-     * </ol>
-     *
-     * <p>⚠️ <b>兜底规则:显式指定的模型不兜底,默认模型才兜底</b>。
-     * 用户点名要某个模型({@code ?model=xxx})却因为没 key 用不了,
-     * 那是「你点的菜没这家店」,得明确报错让人去配 key;
-     * 而<b>默认</b>模型因为某个 provider 少配了一个 key 就让整个「看图说话」瘫掉,
-     * 是很冤的 —— 白名单里往往还有另一个能用的,自动切过去更好。
+     * <p>⚠️ 兜底规则:显式指定的模型不兜底(点名却没 key 就明确报错让人去配 key),默认模型才兜底(白名单里往往还有另一个能用的)。
      */
     private Resolved resolveModel(String model) {
         return modelResolver.resolve(model);
     }
 
     /**
-     * 组装 Prompt:一条系统角色 + 一条带图的用户消息。
-     *
-     * <p><b>系统角色复用全局默认</b>({@link ChatClientConfig#composeSystem}):
-     * 输出格式规则是跟前端渲染器对着写的,多模态回答同样走同一套渲染器,
-     * 用同一份 prompt 才不会出现「同一个项目两种排版」。
+     * 组装 Prompt:一条系统角色 + 一条带图的用户消息(系统角色复用全局默认
+     * {@link ChatClientConfig#composeSystem},输出格式规则是跟前端渲染器对着写的)。
      */
     private Prompt buildPrompt(ChatModel chatModel, Resolved r, String message, String system,
                                Media media, Double temperature, Integer maxTokens) {
@@ -278,18 +209,12 @@ public class MultimodalController {
     /**
      * 在模型默认选项基础上叠加本次请求指定的采样参数。
      *
-     * <p><b>不能 new 一个空的 ChatOptions 塞进去</b>:那样 model / max_tokens / api-key
-     * 全丢,请求直接废掉。必须从模型自己的默认选项 mutate 一份再改
-     * (和 {@code /v3/ai/**} 的做法一致)。
-     *
-     * <p>⚠️ 教程里写的 {@code userMessage.metadata().put("temperature", 0.7)} 是<b>无效</b>的:
-     * Spring AI 的请求参数只从 {@code Prompt} 的 {@code ChatOptions} 里读,
-     * 消息 metadata 里放 temperature 不会生效。这里走正规途径。
+     * <p>⚠️ 不能 new 一个空的 ChatOptions 塞进去(model / max_tokens / api-key 全丢,请求直接废掉),必须从模型默认选项 mutate 一份;
+     * 消息 metadata 里放 temperature 是无效的 —— 请求参数只从 Prompt 的 ChatOptions 读。
      */
     private org.springframework.ai.chat.prompt.ChatOptions mergeOptions(ChatModel chatModel, Resolved r,
                                                                       Double temperature, Integer maxTokens) {
-        // 与 /v3/ai/** 共用同一份实现 —— 以前这里漏了「思考预算校验」,
-        // 同一个坑在一条路径堵了、在另一条路径没堵。
+        // 与 /v3/ai/** 共用同一份实现 —— 以前这里漏了「思考预算校验」,同一个坑只堵了一条路径。
         return PromptOptionsSupport.merge(chatModel, router.thinkingBudgetOf(r.provider()),
                 temperature, maxTokens);
     }

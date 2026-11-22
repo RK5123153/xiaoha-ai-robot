@@ -20,19 +20,10 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 /**
- * 文件版 {@link ChatMemoryRepository} —— <b>旧版实现,现已不再作为存储后端</b>。
+ * 文件版 {@link ChatMemoryRepository} —— 旧版实现,现在只作为 {@link ChatMemoryMigration} 的迁移数据源(不是 bean)。
  *
- * <p><b>现状</b>:聊天记忆已经改用 Cassandra(见 {@link ChatMemoryConfig}),
- * 本类现在只作为<b>一次性迁移的数据源</b>被 {@link ChatMemoryMigration} 使用:
- * 把 {@code ./data/chat-memory/*.json} 里的老会话读出来,写进 Cassandra。
- * 迁移完这个目录就可以删了 —— 它<b>不是</b> bean,新的对话不会再落到文件里。
- *
- * <p>格式说明(迁移要读它,所以留着):
- * 每个 chatId 一个文件 <code>{chatId}.json</code>,
- * 内容是 JSON 数组,每条形如 <code>{"type":"user|assistant|system","content":"..."}</code>。
- *
- * <p>线程安全:所有读写共用一个 lock 对象,避免并发写冲突;
- * 单文件粒度也小,锁竞争影响忽略。
+ * <p>格式:每个 chatId 一个 {@code {chatId}.json},内容是 JSON 数组,每条形如
+ * {@code {"type":"user|assistant|system","content":"..."}}。所有读写共用一把 lock,避免并发写冲突。
  */
 public class FileChatMemoryRepository implements ChatMemoryRepository {
 
@@ -121,14 +112,10 @@ public class FileChatMemoryRepository implements ChatMemoryRepository {
     }
 
     /**
-     * 回滚最后一轮对话(删掉最后一条 assistant 和它前面那条 user)。
+     * 回滚最后一轮对话(删掉最后一条 assistant 和它前面那条 user)—— 前端「重新生成」按钮用。
      *
-     * <p>用途:前端的「重新生成」按钮 —— 重新生成前必须先把上一版问答从记忆里去掉,
-     * 否则模型会带着上一版答案重答(变成改写而不是重答),而且每点一次记忆文件就多脏一轮。
-     *
-     * <p>实现说明:直接操作文件即可 —— Spring AI 2.0 的 MessageWindowChatMemory
-     * 没有内存缓存({@code get}/{@code add} 都是直接读写 repository),
-     * 不存在缓存与文件不一致的问题。
+     * <p>最后一条不是 assistant(比如上一轮流被中断)→ 只删它自己;窗口里只剩一条被中断的 user → 一并删掉,
+     * 否则「重新生成」重发同一个提问后模型会看到重复的问题。
      *
      * @param conversationId 对话 ID
      * @return 被删掉的消息条数(0 = 本来就没有可删的)
@@ -143,23 +130,20 @@ public class FileChatMemoryRepository implements ChatMemoryRepository {
                 List<Map<String, String>> rawList = mapper.readValue(json, typeRef);
                 if (rawList.isEmpty()) return 0;
 
-                // 从尾部往前找:最后一条 assistant,以及它前面那条 user。
-                // 正常结构是 [u1,a1,u2,a2,…],所以要删的是最后两条;
-                // 但如果最后一条不是 assistant(比如上一轮流被中断,只存了 user),
-                // 就只删那一条 user —— 宁可少删,不能把更早的对话删掉。
+                // 从尾部往前找:最后一条是 assistant 就删它和它前面那条 user;不是就只删它自己
+                // (宁可少删,不能把更早的对话删掉)。
                 int end = rawList.size();
                 if ("assistant".equals(rawList.get(end - 1).get("type"))) {
-                    end = end - 1; // 删 assistant
+                    end = end - 1;
                     if (end > 0 && "user".equals(rawList.get(end - 1).get("type"))) {
-                        end = end - 1; // 再删它前面的 user
+                        end = end - 1;
                     }
                 } else {
-                    end = end - 1; // 最后一条不是 assistant,只删它自己
+                    end = end - 1;
                 }
 
-                // kept 可以是空列表(比如文件里只剩一条被中断的 user):
-                // 这时应该把它删掉 —— 否则「重新生成」重发同一个提问后,
-                // 记忆里会同时留着上一轮那条没答完的提问,模型会看到重复的问题。
+                // kept 为空(比如文件里只剩一条被中断的 user)时删掉它,否则「重新生成」重发同一个提问后,
+                // 记忆里会留着上一轮那条没答完的提问,模型会看到重复的问题。
                 List<Map<String, String>> kept = rawList.subList(0, end);
                 Files.write(file, mapper.writeValueAsString(kept).getBytes(StandardCharsets.UTF_8));
                 return rawList.size() - kept.size();

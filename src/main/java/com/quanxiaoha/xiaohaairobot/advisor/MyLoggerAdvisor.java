@@ -13,19 +13,7 @@ import reactor.core.publisher.Flux;
 /**
  * 自定义日志记录 Advisor —— 同时支持 {@link CallAdvisor} 同步 和 {@link StreamAdvisor} 流式。
  *
- * <p>Spring AI Advisor 的工作链路:
- * <pre>
- *   请求 → advisor.before → ChatModel.call/stream → advisor.after → 业务返回
- * </pre>
- * 多个 advisor 通过 {@link #getOrder()} 决定顺序,小者先执行。
- *
- * <p>为什么不直接用 Spring AI 内置的 {@code SimpleLoggerAdvisor}?
- * <ul>
- *   <li>SimpleLoggerAdvisor 只在 yml 配 DEBUG 后才有详细输出,且对流式 chunk 也打 debug(量大)</li>
- *   <li>本 Advisor 用 INFO 级,打"进出节点"的简洁标记,方便跟 SimpleLoggerAdvisor 互补:
- *     一个管概览(本类)、一个管细节(内置)</li>
- *   <li>本 Advisor 同时实现两个接口,sync / stream 都有"开始 / 结束"日志可看,便于排查卡住/超时</li>
- * </ul>
+ * <p>用 INFO 级打「进出节点」的简洁标记,和内置的 {@code SimpleLoggerAdvisor}(DEBUG 级细节)互补;多个 advisor 按 {@link #getOrder()} 排序,小者先执行。
  */
 public class MyLoggerAdvisor implements CallAdvisor, StreamAdvisor {
 

@@ -9,19 +9,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * provider 的「守门人」—— 把「这个 provider 配了没 / 支不支持这个能力 / 配 key 了没」
- * 这三类检查收在一处。
+ * provider 的「守门人」—— 把「配了没 / 支不支持这个能力 / 配 key 了没」三类检查收在一处。
  *
- * <p><b>为什么抽出来</b>:这三个检查在三个控制器里各写了一份,
- * 结构一模一样、只有错误文案措辞不同(图片/多模态/视频)。
- * 更糟的是:<b>六个聊天路径一个都没做这些检查</b> ——
- * 聊天模型的 key 没配时,错误由厂商以 401 的形式返回,前端看到的是一句
- * 「AuthenticationError」,没人知道是「配置漏了」。
- *
- * <p><b>设计取舍</b>:这里直接抛 {@link ResponseStatusException}——
- * 本项目所有控制器的错误出口都是它,统一在这里抛,错误形状才一致。
- * (它属于 HTTP 适配层的东西混进了 config 包,这是个已知的取舍;
- *  真要分层,应该把异常类型下沉到 service 层、由 {@code @RestControllerAdvice} 翻译。)
+ * <p>直接抛 {@link ResponseStatusException}:本项目所有控制器的错误出口都是它,统一在这里抛错误形状才一致。
  */
 @Component
 public class ProviderSupport {
@@ -51,8 +41,7 @@ public class ProviderSupport {
     /**
      * 校验 provider 配了 API key。
      *
-     * <p>没有这一步,厂商会返回 401 —— 前端只能看到一句英文的认证错误,
-     * 没人知道是「环境变量没配」。
+     * <p>没有这一步厂商会返回 401,前端只看到一句英文认证错误,猜不到是「环境变量没配」。
      *
      * @throws ResponseStatusException key 没配(503)
      */

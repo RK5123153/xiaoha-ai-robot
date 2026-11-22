@@ -27,40 +27,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 文生音频 —— 把一段文字合成为音频文件。
+ * 文生音频 —— 把一段文字合成为音频文件并落盘。
  *
- * <p><b>用的什么模型</b>:MiniMax 的 TTS(和 {@code /v2/ai/speech} 同一个,
- * {@code app.tts.*} 配置),<b>不需要引厂商 SDK</b>。
- *
- * <p><b>和已有 {@code /v2/ai/speech} 的区别</b>:
- * <ul>
- *   <li>{@code /v2/ai/speech}:直接返回 mp3 <b>字节流</b> —— 适合「点朗读,当场听」,
- *       前端拿到 blob 直接播,关掉页面就没了</li>
- *   <li>{@code /v11/ai/text2audio}(本类):合成后<b>落盘</b>,返回一份「素材」——
- *       有稳定链接、可以反复播放 / 下载 / 分享(带货配音、课程音频这类场景)</li>
- * </ul>
- *
- * <p><b>和教程版的三个差别</b>:
- * <ol>
- *   <li><b>不引 dashscope-sdk-java</b>:MiniMax 的 TTS 是自己的原生协议
- *       ({@code POST {base-url}/v1/t2a_v2}),本来就得自己发 HTTP;
- *       教程引百炼的 CosyVoice SDK 是因为要用它自带的音色体系</li>
- *   <li><b>不写死路径</b>:教程写的是 {@code E:\\result-audio.mp3}(换台机器就废了),
- *       这里落盘目录走配置,文件名带时间戳,并通过接口对外提供</li>
- *   <li><b>不只返回 "success"</b>:返回结构化 JSON(链接、时长、字数、音色),
- *       前端直接就能渲染</li>
- * </ol>
- *
- * <p><b>音色</b>:见 {@code app.tts.voices} 清单(都是实测能用的),
- * 也可以用 {@code GET /v11/ai/voices} 拿。
- *
- * <p><b>接口</b>:
- * <ul>
- *   <li>{@code GET /v11/ai/text2audio?prompt=...} —— 合成 + 落盘</li>
- *   <li>{@code POST /v11/ai/text2audio} —— 同上,文案放 JSON body(长文案别塞 URL)</li>
- *   <li>{@code GET /v11/ai/audio/{name}} —— 播放/下载已生成的音频</li>
- *   <li>{@code GET /v11/ai/voices} —— 可用音色清单</li>
- * </ul>
+ * <p>和 {@code /v2/ai/speech} 的区别:那边直接返回 mp3 字节流(适合「点朗读,当场听」),
+ * 本类合成后落盘,返回一份「素材」(有稳定链接,可反复播放 / 下载 / 分享);两者共用同一个 {@link TtsClient}。
+ * 音色见 {@code app.tts.voices} 清单(都是实测能用的),也可以用 {@code GET /v11/ai/voices} 拿。
  */
 @RestController
 @RequestMapping("/v11/ai")
@@ -105,9 +76,7 @@ public class Text2AudioController {
     }
 
     /**
-     * 文生音频(POST,文案放 body)。
-     *
-     * <p>带货文案那种又长又带标点的文本塞 URL 会很难看,也会撞网关的 URL 长度限制。
+     * 文生音频(POST,文案放 body)—— 带货文案那种又长又带标点的文本塞 URL 会很难看,也会撞网关的 URL 长度限制。
      */
     @PostMapping("/text2audio")
     public Map<String, Object> text2audioPost(@RequestBody Text2AudioRequest request) {
@@ -127,8 +96,7 @@ public class Text2AudioController {
     /**
      * 播放 / 下载已生成的音频。
      *
-     * <p>文件名只允许字母数字和 {@code . _ -}(在 {@code GeneratedMediaStore} 里校验),
-     * 挡掉路径穿越。
+     * <p>文件名只允许字母数字和 {@code . _ -}(在 {@code GeneratedMediaStore} 里校验),挡掉路径穿越。
      */
     @GetMapping("/audio/{name}")
     public ResponseEntity<org.springframework.core.io.Resource> audio(@PathVariable String name) {
@@ -146,8 +114,7 @@ public class Text2AudioController {
     /**
      * 可用音色清单 —— 前端渲染「音色选择器」用。
      *
-     * <p>清单里的每个 id 都是<b>实测</b>能合成成功的(厂商返回 status_code=0),
-     * 不会出现「前端选了、后台报 voice id not exist」的情况。
+     * <p>清单里的每个 id 都是<b>实测</b>能合成成功的(厂商返回 status_code=0),不会出现「前端选了、后台报 voice id not exist」。
      */
     @GetMapping("/voices")
     public List<TtsProperties.Voice> voices() {
@@ -182,10 +149,8 @@ public class Text2AudioController {
             result = ttsClient.synthesize(text, voice, speed, vol, pitch, emotion);
         }
         catch (TtsClient.TtsException e) {
-            // 上游说「音色不存在(2054)/ 音色没权限(2042)」→ 调用方能自己改的参数问题,给 400;
-            // 其它(网络挂了、key 无效)算上游问题,给 502。
-            // ⚠️ 判断依据是<b>状态码</b>,不是错误消息里的字样 ——
-            //    靠嗅探字符串的话,上游改个文案就失效("access" 这种词还会误命中)。
+            // 上游说「音色不存在(2054)/ 音色没权限(2042)」→ 调用方能自己改的参数问题,给 400;其它给 502。
+            // ⚠️ 判断依据是<b>状态码</b>,不是错误消息里的字样 —— 靠嗅探字符串的话,上游改个文案就失效。
             Integer upstream = e.getUpstreamStatus();
             boolean paramIssue = upstream != null && (upstream == 2054 || upstream == 2042);
             throw new ResponseStatusException(paramIssue ? HttpStatus.BAD_REQUEST : HttpStatus.BAD_GATEWAY,

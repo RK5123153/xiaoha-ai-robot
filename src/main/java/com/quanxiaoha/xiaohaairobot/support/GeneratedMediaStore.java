@@ -23,22 +23,7 @@ import java.time.format.DateTimeFormatter;
 /**
  * 生成产物(图 / 音频 / 视频)的落盘仓库。
  *
- * <p><b>为什么落盘</b>:厂商返回的都是 OSS <b>签名链接</b>,实测<b>只有 24 小时有效期</b>
- * ({@code ?Expires=...&Signature=...})。直接把它返回给前端,第二天的产物就全变成 404 ——
- * 用户的聊天记录里全是裂图/失效音频。所以生成完立刻下载存本地,对外只暴露我们自己的链接。
- *
- * <p><b>为什么合并成一个类</b>:之前图片、音频、视频各有一个 Store,
- * 三个类的 {@code load()} / {@code storageDir()} / 常量 / 构造逻辑**逐字相同**
- * (约 170 行逐字重复)。差异只有「子目录」「默认扩展名」「日志前缀」,
- * 这三个用参数表达就够了。
- *
- * <p><b>目录结构</b>:{@code app.media.storage-path} 下按类型分子目录:
- * <pre>
- *   data/media/
- *     images/  20261115-090528-64fb0.jpg
- *     audio/   20261115-115605-17b978.mp3
- *     video/   20261115-125358-5c11f4.mp4
- * </pre>
+ * <p>厂商返回的是 OSS 签名链接,实测只有 24 小时有效期,所以生成完立刻下载存本地;目录按类型分子目录({@code app.media.storage-path} 下)。
  */
 @Component
 public class GeneratedMediaStore {
@@ -145,10 +130,7 @@ public class GeneratedMediaStore {
     /**
      * 下载厂商给的产物并落盘。
      *
-     * <p>⚠️ <b>必须用 {@code URI.create(url)} 而不是把 url 当字符串模板传</b>:
-     * OSS 的签名是对「原始 query 串」算的,而 URL 模板展开会把签名里的
-     * {@code +} 转义成 {@code %2B}(或者反过来),签名对不上 → 403
-     * {@code SignatureDoesNotMatch}。实测踩过。
+     * <p>⚠️ <b>必须用 {@code URI.create(url)} 而不是把 url 当字符串模板传</b>:URL 模板展开会改写签名里的转义(如 {@code +} → {@code %2B}),签名对不上 → 403 {@code SignatureDoesNotMatch}。
      *
      * @param kind      产物类型
      * @param url       厂商返回的下载地址(带签名,24 小时有效)
@@ -174,7 +156,7 @@ public class GeneratedMediaStore {
             log.warn("{} 下载产物失败:响应体为空", kind.logTag());
             return null;
         }
-        // 图片的扩展名按文件头 magic 判断(厂商可能返回 PNG/WebP,写死 jpg 会导致坏图)
+        // 图片的扩展名按文件头 magic 判断(厂商可能返回 PNG/WebP)
         String ext = extension;
         if (kind == Kind.IMAGE && (ext == null || ext.isBlank())) {
             ext = detectImageExtension(bytes);
@@ -221,9 +203,7 @@ public class GeneratedMediaStore {
     /**
      * 猜图片的真实扩展名 —— 看文件头 magic,不靠调用方传字符串。
      *
-     * <p>为什么需要:之前调用方一律硬编码 "jpg",厂商真返回 PNG 时,
-     * 落盘文件后缀还是 {@code .jpg},读取时按后缀给 {@code Content-Type: image/jpeg}
-     * → 浏览器拿 JPEG 解 PNG → **坏图**。
+     * <p>厂商可能返回 PNG/WebP,后缀写死 jpg 会按 {@code Content-Type: image/jpeg} 发出去 → 坏图。
      *
      * @param bytes 图片内容
      * @return 扩展名(不含点);认不出来返回 null(调用方决定用默认扩展名)

@@ -7,20 +7,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 语音合成(TTS)的配置 —— 对应 {@code app.tts.*}。
- *
- * <p>用 {@code @ConfigurationProperties} 而不是一堆 {@code @Value}:
- * 字段多、还有列表(音色清单),而且类型(枚举/嵌套对象)比字符串安全。
+ * 语音合成(TTS)的配置 —— 对应 {@code app.tts.*};字段多且带列表,绑成类型化属性比散落的
+ * {@code @Value} 安全。
  */
 @Component
 @ConfigurationProperties(prefix = "app.tts")
 public class TtsProperties {
 
     /**
-     * 开关。关掉时 {@code /v2/ai/speech} 返回 501(前端安静回退到浏览器内置 TTS),
-     * {@code /v11/ai/text2audio} 返回 503。
-     *
-     * <p>⚠️ TTS 是<b>按量计费</b>的,生产环境默认关。
+     * 开关。关掉时 {@code /v2/ai/speech} 返回 501(前端回退到浏览器内置 TTS),
+     * {@code /v11/ai/text2audio} 返回 503。⚠️ TTS <b>按量计费</b>,生产环境默认关。
      */
     private boolean enabled;
 
@@ -48,7 +44,7 @@ public class TtsProperties {
     /**
      * 一个音色。
      *
-     * @param id   MiniMax 的 voice_id(真正发给厂商的就是它)
+     * @param id   MiniMax 的 voice_id(发给厂商的就是它)
      * @param name 中文名(前端展示用)
      * @param desc 简单说明(前端展示用)
      */
