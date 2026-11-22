@@ -3,9 +3,11 @@ package com.quanxiaoha.xiaohaairobot.tools;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.quanxiaoha.xiaohaairobot.config.ToolProperties;
 import com.quanxiaoha.xiaohaairobot.support.JsonSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.net.URI;
@@ -24,7 +26,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 /**
- * 工具结果里的「图片地址体检」—— 上游给的图片地址可能已经失效。
+ * 工具结果的「体检 + 瘦身」—— 喂给模型之前先收拾一下。
+ *
+ * <p><b>两件事</b>:
+ * <ol>
+ *   <li><b>图片地址体检</b>:上游给的图片地址可能已经失效(见下面的说明)</li>
+ *   <li><b>结果瘦身</b>:工具一次可能返回巨量数据,把模型的上下文撑爆</li>
+ * </ol>
  *
  * <p><b>为什么需要它</b>:工具返回的数据来自第三方网站,而第三方随时可能改规则。
  * 实例:QQ 头像接口返回的 {@code https://q.qlogo.cn/headimg_d?dst_uin=…} 地址
@@ -49,9 +57,9 @@ import java.util.function.Predicate;
  * 别让它能指向本地文件之类的奇怪协议。
  */
 @Component
-public class ImageUrlGuard {
+public class ToolResultGuard {
 
-    private static final Logger log = LoggerFactory.getLogger(ImageUrlGuard.class);
+    private static final Logger log = LoggerFactory.getLogger(ToolResultGuard.class);
 
     /**
      * 探测单个地址的超时。
@@ -67,6 +75,35 @@ public class ImageUrlGuard {
 
     /** 嵌套 JSON 的最大处理层数(MCP 的返回值是双层 JSON) */
     private static final int MAX_DEPTH = 3;
+
+    /**
+     * 数组最多保留几个元素。
+     *
+     * <p>⚠️ 为什么必须瘦身:工具一次可能返回**巨量**数据。
+     * 实测:GitHub 搜索 20 个仓库 = **134 KB ≈ 3.3 万 token** ——
+     * 模型带上这个上下文再说话,单次调用就要 2 分钟,一个请求能拖到 5 分钟超时。
+     * 而模型真正需要的往往只是前几个结果。
+     *
+     * <p>只裁数组、不动对象字段:数组里是「一批同类记录」,砍掉尾部是安全的;
+     * 动对象字段有风险(可能把真正的数据删掉 —— 比如 QQ 接口的 data 字段)。
+     */
+    private int maxArrayItems = 5;
+
+    /**
+     * 单个字符串最多保留多少字符。
+     *
+     * <p>兜底:工具返回一大坨纯文本时(不是 JSON),按字符数砍一刀,
+     * 并在末尾留个标记,让模型知道「后面被截掉了」。
+     */
+    private int maxStringChars = 20000;
+
+    public void setMaxArrayItems(int maxArrayItems) {
+        this.maxArrayItems = maxArrayItems;
+    }
+
+    public void setMaxStringChars(int maxStringChars) {
+        this.maxStringChars = maxStringChars;
+    }
 
     /**
      * 探测用的执行器:每个任务起一个虚拟线程。
@@ -91,12 +128,16 @@ public class ImageUrlGuard {
     /** 探测结果缓存:URL → (能不能访问, 什么时候探的) */
     private final Map<String, ProbeCache> probeCache = new ConcurrentHashMap<>();
 
-    public ImageUrlGuard() {
-        this(ImageUrlGuard::probeHttp);
+    /** Spring 用的构造器:探测走真实 HTTP,瘦身阈值取配置 */
+    @Autowired
+    public ToolResultGuard(ToolProperties props) {
+        this(ToolResultGuard::probeHttp);
+        this.maxArrayItems = props.getMaxResultItems();
+        this.maxStringChars = props.getMaxResultChars();
     }
 
     /** 包内构造:塞一个假探测器,单测不用联网 */
-    ImageUrlGuard(Predicate<String> prober) {
+    ToolResultGuard(Predicate<String> prober) {
         this.prober = prober;
     }
 
@@ -116,7 +157,10 @@ public class ImageUrlGuard {
      *              所以要能钻进字符串里继续解析;深度上限防止无限递归。
      */
     private String repair(String raw, int depth) {
-        if (raw == null || raw.isBlank() || !raw.contains("http") || depth > MAX_DEPTH) {
+        // ⚠️ 这里**不能**再用「没有 http 就直接返回」的短路:
+        //    那是当初只做图片体检时的优化,现在还要做「结果瘦身」——
+        //    跟有没有 URL 无关(工具返回一大坨纯文本同样要瘦身)。
+        if (raw == null || raw.isBlank() || depth > MAX_DEPTH) {
             return raw;
         }
         JsonNode root;
@@ -146,6 +190,18 @@ public class ImageUrlGuard {
             }
         }
         else if (node instanceof ArrayNode arr) {
+            // 数组瘦身:只留前 N 个元素(尾部的记录模型多半用不上)
+            if (arr.size() > maxArrayItems) {
+                int before = arr.size();
+                ArrayNode trimmed = arr.deepCopy();
+                while (trimmed.size() > maxArrayItems) {
+                    trimmed.remove(trimmed.size() - 1);
+                }
+                arr.removeAll();
+                arr.addAll(trimmed);
+                log.info("[tool-result] 数组太长,只保留前 {} 个(共 {} 个)", maxArrayItems, before);
+                changed = true;
+            }
             for (JsonNode child : arr) {
                 changed |= repairNode(child, depth);
             }
@@ -173,6 +229,12 @@ public class ImageUrlGuard {
             String text = value.asText();
             String trimmed = text.stripLeading();
             if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+                // 不是 JSON 的长文本 → 按字符数截断(末尾留个标记,让模型知道被截了)
+                if (text.length() > maxStringChars) {
+                    obj.put(entry.getKey(),
+                            text.substring(0, maxStringChars) + "…(内容过长,已截断,共 " + text.length() + " 字符)");
+                    changed = true;
+                }
                 continue;
             }
             String fixed = repair(text, depth + 1);

@@ -65,6 +65,48 @@ public class ToolProperties {
      */
     private Map<String, List<String>> mcpToolDeny = new LinkedHashMap<>();
 
+    /**
+     * 一次请求里最多允许几次工具调用(所有 MCP 工具加起来)。
+     *
+     * <p>工具开始报错时(上游限流、接口挂了),模型往往不会停,会换个参数接着试 ——
+     * 每次调用都等上游超时,一个请求能拖好几分钟,最后把 SSE 的总时限耗光。
+     * 这个上限就是那个闸门:用满之后不再执行工具,回一句「别再调了,直接作答」。
+     *
+     * <p>设成 0 = 不限制。
+     */
+    private int maxCallsPerRequest = 8;
+
+    /**
+     * 一次请求里,工具调用的总时限(毫秒)。
+     *
+     * <p>为什么还要时间这一道:次数管不住「一次调用就挂很久」的情况 ——
+     * 比如官方 GitHub MCP Server 没配 PAT 时会去做 OAuth 设备码认证,
+     * 那一步连不上 github.com 就会一直挂着,一次调用就把整个请求的时间吃掉。
+     * 超时之后不再发起新的工具调用,让模型拿已有信息收尾。
+     *
+     * <p>0 = 不限制。
+     */
+    private int maxToolCallMillis = 60000;
+
+    /**
+     * 工具返回的数组最多保留几个元素。
+     *
+     * <p>⚠️ 为什么必须限制:工具一次可能返回**巨量**数据。
+     * 实测 GitHub 搜 20 个仓库 = 134 KB ≈ 3.3 万 token ——
+     * 模型的上下文被它撑爆后,单次调用就要 2 分钟,一个请求能拖到 5 分钟超时。
+     * 而模型真正需要的往往只是前几个结果。
+     *
+     * <p>0 = 不限制。
+     */
+    private int maxResultItems = 5;
+
+    /**
+     * 工具返回的单个字符串最多保留多少字符(兜底,针对非 JSON 的大段文本)。
+     *
+     * <p>0 = 不限制。
+     */
+    private int maxResultChars = 20000;
+
     public List<String> getDefaultTools() {
         return defaultTools;
     }
@@ -87,5 +129,37 @@ public class ToolProperties {
 
     public void setMcpToolDeny(Map<String, List<String>> mcpToolDeny) {
         this.mcpToolDeny = mcpToolDeny;
+    }
+
+    public int getMaxCallsPerRequest() {
+        return maxCallsPerRequest;
+    }
+
+    public void setMaxCallsPerRequest(int maxCallsPerRequest) {
+        this.maxCallsPerRequest = maxCallsPerRequest;
+    }
+
+    public int getMaxToolCallMillis() {
+        return maxToolCallMillis;
+    }
+
+    public void setMaxToolCallMillis(int maxToolCallMillis) {
+        this.maxToolCallMillis = maxToolCallMillis;
+    }
+
+    public int getMaxResultItems() {
+        return maxResultItems;
+    }
+
+    public void setMaxResultItems(int maxResultItems) {
+        this.maxResultItems = maxResultItems;
+    }
+
+    public int getMaxResultChars() {
+        return maxResultChars;
+    }
+
+    public void setMaxResultChars(int maxResultChars) {
+        this.maxResultChars = maxResultChars;
     }
 }

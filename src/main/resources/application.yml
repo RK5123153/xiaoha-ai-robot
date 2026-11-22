@@ -93,27 +93,41 @@ spring:
                 # 高德开放平台的 Key(各环境文件里给默认值/环境变量)
                 AMAP_MAPS_API_KEY: ${AMAP_MAPS_API_KEY:}
 
-            # ── GitHub MCP Server ────────────────────────────────────
-            # 教程里用的是 `docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN mcp/github`,
-            # 但本机没装 Docker,所以走 **npm 版**(@modelcontextprotocol/server-github),
-            # 同样是 stdio 传输,用法完全一致。
-            # ⚠️ 这个 npm 包已被官方归档(archived,不再维护),能用但别指望它更新;
-            #    想用官方新版(Go 写的 github/github-mcp-server)就装 Docker 后换成:
-            #      command: docker
-            #      args: [run, -i, --rm, -e, GITHUB_PERSONAL_ACCESS_TOKEN, mcp/github]
+            # ── GitHub MCP Server(官方版)────────────────────────────
+            # 官方文档:https://github.com/github/github-mcp-server
+            # 三种跑法,本机(Docker / Go 都没装)只能走「官方 Releases 的预编译二进制」:
+            #   1. Docker:   docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server
+            #   2. 本地二进制:官方 Releases 有 Windows_x86_64.zip,解压即用(用的就是这个)
+            #   3. 远程服务器:https://api.githubcopilot.com/mcp/ (streamable-http + PAT 头)
             #
-            # PAT 可以不填:GitHub 的**搜索**接口允许匿名调用(限流 60 次/小时),
-            # 实测能搜到仓库;但读文件/建 issue 这类要鉴权的操作会 401,
-            # 需要的话 export GITHUB_PERSONAL_ACCESS_TOKEN=xxx 再启动。
+            # 路径用环境变量带出来,换机器只要改 GITHUB_MCP_COMMAND。
+            # ⚠️ 二进制不在的话,MCP 客户端启动期就起不来 —— 换机器记得先下载。
+            #
+            # --read-only:只要读的工具(create_or_update_file / push_files /
+            #   merge_pull_request 这些配了 PAT 之后模型是真能推代码的,「问一句」不该有这种权限)
+            # --tools:官方默认工具集有 46 个工具,全塞给模型太占上下文;
+            #   这里只留搜索 / 读文件 / 看 issue 这几个(⚠️ 工具名写错会让服务启动即失败)
             github:
-              command: cmd
+              command: ${GITHUB_MCP_COMMAND:C:/Users/Administrator/AppData/Local/xiaoha-mcp/github-mcp-server.exe}
               args:
-                - /c
-                - npx
-                - -y
-                - "@modelcontextprotocol/server-github"
+                - stdio
+                - --read-only
+                - --tools
+                - search_repositories,search_code,get_file_contents,list_commits,search_issues,list_issues
               env:
+                # ⚠️ 官方版没有 PAT 会走 OAuth 设备码流程 —— 无头环境跑不了(它得去连 github.com),
+                #    工具调用会失败。所以用官方版**必须**配 PAT:
+                #      export GITHUB_PERSONAL_ACCESS_TOKEN=ghp_xxx
                 GITHUB_PERSONAL_ACCESS_TOKEN: ${GITHUB_PERSONAL_ACCESS_TOKEN:}
+            #
+            # 备选:归档的 npm 版(不用 PAT,匿名也能搜,但限流 60 次/小时、已不再维护):
+            #   github-npm:
+            #     command: cmd
+            #     args: [/c, npx, -y, "@modelcontextprotocol/server-github"]
+            #     env:
+            #       GITHUB_PERSONAL_ACCESS_TOKEN: ${GITHUB_PERSONAL_ACCESS_TOKEN:}
+            # ⚠️ 和上面的 github **二选一** —— 两个都开工具会重名,Spring AI 直接抛
+            #    "Multiple tools with the same name"。
 
         # ── Streamable-HTTP 传输:MCP Server 是「独立跑着的服务」,不是本地 npx 起的 ──
         # 两种传输可以同时用:stdio 接本地包,streamable-http 接独立部署的服务。
@@ -124,6 +138,15 @@ spring:
               # url = 服务根地址;后面的路径默认是 /mcp(endpoint 可以单独覆盖)
               # ⚠️ 这个服务得先跑起来 —— MCP 客户端在启动期就要握手,连不上 = 应用启动失败
               url: http://localhost:8000
+
+            # 官方 GitHub MCP Server 的**远程版**(官方文档「Remote GitHub MCP Server」):
+            #   https://api.githubcopilot.com/mcp/ + Authorization: Bearer <PAT>
+            # PAT 头由 McpPatAuthCustomizer 自动加上(app.mcp.github-pat / app.mcp.pat-connections)。
+            # ⚠️ 和上面的 github(stdio 本地二进制)**二选一** —— 两个都开的话工具重名
+            #    (search_repositories 两边都有),Spring AI 会直接抛
+            #    "Multiple tools with the same name"。
+            # github-remote:
+            #   url: https://api.githubcopilot.com/mcp/
 
     # ── 聊天记忆落 Cassandra ──────────────────────────────────────
     # /v2/ai/** 的多轮对话上下文存在 Cassandra,服务重启不丢。
@@ -198,6 +221,14 @@ app:
   # 不给工具的话,用户问「今天是几号」只能得到一句「我无法读取实时日期」。
   # datetime 零成本(不调任何外部服务),天气工具会真的发 HTTP 请求,所以不放默认里。
   # 想让「天气怎么样」也能直接答,就在下面加一行 - weather。
+  # MCP 客户端的补充配置
+  mcp:
+    # 官方 GitHub MCP Server(远程版)的 PAT —— 用环境变量注入,别写进配置文件
+    github-pat: ${GITHUB_PERSONAL_ACCESS_TOKEN:}
+    # 哪些连接需要带 PAT(填连接名)
+    pat-connections:
+      - github-remote
+
   tools:
     # 默认开启的工具(请求没带 ?tools= 时用这一组)
     #
@@ -205,10 +236,31 @@ app:
     #    (比如 MCP 没连上时,qq 这一项会被跳过)。
     #
     # datetime:零成本(不调任何外部服务),让「今天几号」能直接答对
-    # qq:QQ 信息查询(高德那组 12 个工具不放默认里 —— 它们的 Schema 太占 token)
+    # qq / github / amap:三个 MCP 分组 —— **默认全开**,和教程里
+    #   `.defaultTools(tools)` 的做法一致:
+    #   工具不勾上 = 模型压根看不到它,会直接说「我没有联网搜索的能力」然后凭记忆瞎答。
+    #   代价是每条消息多带 ~2.6k token 的工具 Schema(实测 1022 → 3643);
+    #   介意的话把这里改小,或者让前端那排开关按需勾(前端的选择会记住)。
     default-tools:
       - datetime
       - qq
+      - github
+      - amap
+    # 一次请求里最多允许几次工具调用(所有 MCP 工具加起来);0 = 不限制
+    #
+    # ⚠️ 为什么要有这个闸门:工具开始报错时(上游限流/接口挂了),模型往往不会停,
+    #    会换个参数接着重试 —— 每次都等上游超时,一个请求能拖好几分钟,
+    #    最后把 SSE 的 5 分钟总时限耗光,前端只看到一个「超时」。
+    #    用满预算后不再执行工具,回一句「别再调了,直接用已有信息作答」。
+    max-calls-per-request: 8
+    # 工具返回的数据要瘦身:数组最多留前 N 个元素、单段文本最多留 N 个字符
+    #
+    # ⚠️ 为什么:工具一次可能返回巨量数据 —— 实测 GitHub 搜 20 个仓库就是
+    #    134 KB ≈ 3.3 万 token,模型的上下文被撑爆后单次调用要 2 分钟,
+    #    一个请求能拖到 5 分钟超时。而模型真正需要的往往只是前几个结果。
+    # 0 = 不限制
+    max-result-items: 5
+    max-result-chars: 20000
     # MCP 服务器的中文标签:key = MCP 连接名(spring.ai.mcp.client.*.connections 里的名字)
     # 前端拿它做按钮标签;没配的连接用连接名兜底。
     mcp-labels:
@@ -224,12 +276,20 @@ app:
     #    要让模型能改仓库就把对应的前缀删掉。
     mcp-tool-deny:
       github:
+        # 写操作:配了 PAT 之后模型是能推代码、建 issue 的 —— 「问一句」不该有这种权限
         - create_
         - update_
         - push_
         - merge_
         - fork_
         - add_
+        # PR 相关的这 6 个很少用得上,却各占一份 Schema(工具总数直接决定每条消息的 token 成本)
+        - get_pull_request
+        - list_pull_requests
+        - get_pull_request_files
+        - get_pull_request_status
+        - get_pull_request_comments
+        - get_pull_request_reviews
 
   # 天气查询(工具调用 /v2/ai/**?tools=weather 用)
   #

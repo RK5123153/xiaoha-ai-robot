@@ -85,6 +85,24 @@ app:
     # 会用 default-provider 的配置动态 build ChatModel,继承 apiKey / thinking budget 等所有 provider 字段。
     # 兜底模式下启动日志会打 [model-registry] 动态构建 passthrough ChatModel ...,便于排查。
 
+    # ─── provider: DeepSeek (OpenAI 兼容协议)─────────────────────────
+    # 用 ?model=deepseek(或 ds / ds-r1)切过去。
+    # ⚠️ key 要自己申请(https://platform.deepseek.com/api_keys):
+    #    export DEEPSEEK_API_KEY=sk-xxx
+    #    没配 key 时调用会返回「没有配置 API key」的提示 —— 别的 provider 同样如此。
+    # ⚠️ base-url 要带 /v1:Spring AI 的 OpenAI 客户端会在后面自己拼 /chat/completions
+    #    (百炼那个也是这么写的)
+    deepseek:
+      type: openai
+      base-url: https://api.deepseek.com/v1
+      api-key: ${DEEPSEEK_API_KEY:}
+      temperature: 0.7
+      max-tokens: 4096
+      default-model: deepseek-chat
+      aliases:
+        ds: deepseek-chat
+        ds-r1: deepseek-reasoner
+
     # ─── provider: 阿里百炼 (OpenAI 兼容协议)—— 多模态 / 视觉模型 ────────
     # 百炼的 OpenAI 兼容端点。base-url 要带 /v1,SDK 自己往后拼 /chat/completions:
     #   完整地址 = https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions

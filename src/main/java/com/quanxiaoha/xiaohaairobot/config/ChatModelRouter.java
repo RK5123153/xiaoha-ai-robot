@@ -2,7 +2,9 @@ package com.quanxiaoha.xiaohaairobot.config;
 
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties.ProviderConfig;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
 
@@ -120,6 +122,17 @@ public class ChatModelRouter {
      * 这样「yml 里没预注册的模型 ID」也能临时试。
      */
     public ChatModel chatModelOf(String providerName, String modelId) {
+        // ⚠️ 先检查 API key 有没有配:没配就直接调模型,厂商那边会返回
+        // 401 / 「api key is required」之类的原始错误,前端只能看到一个笼统的 500,
+        // 根本猜不到是「key 没配」。这里提前拦一道,给一句能照着改的话
+        // (和 MultimodalModelResolver 的做法一致)。
+        ModelCatalogProperties.ProviderConfig cfg = catalog.getModels().get(providerName);
+        if (cfg != null && (cfg.getApiKey() == null || cfg.getApiKey().isBlank())) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, String.format(
+                    "provider '%s' 没有配置 API key(app.models.%s.api-key),厂商会直接拒绝。"
+                            + "请设置对应的环境变量后重试;或者用 ?model= 换一个已配好 key 的模型",
+                    providerName, providerName));
+        }
         ChatModel cm = registry.getOrBuild(providerName, modelId);
         if (cm == null) {
             throw new IllegalStateException(

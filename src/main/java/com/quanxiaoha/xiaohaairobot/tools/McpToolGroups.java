@@ -1,5 +1,6 @@
 package com.quanxiaoha.xiaohaairobot.tools;
 
+import com.quanxiaoha.xiaohaairobot.config.McpProperties;
 import com.quanxiaoha.xiaohaairobot.config.ToolProperties;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -81,8 +82,9 @@ public class McpToolGroups {
     public McpToolGroups(ObjectProvider<List<McpSyncClient>> clients,
                          ObjectProvider<McpToolNamePrefixGenerator> nameGenerator,
                          ToolProperties props,
-                         ImageUrlGuard imageUrlGuard) {
-        this(clients.getIfAvailable(), nameGenerator.getIfAvailable(), props, imageUrlGuard);
+                         ToolResultGuard imageUrlGuard,
+                         McpProperties mcpProps) {
+        this(clients.getIfAvailable(), nameGenerator.getIfAvailable(), props, imageUrlGuard, mcpProps);
     }
 
     /**
@@ -101,7 +103,7 @@ public class McpToolGroups {
      * @param props     配置(取 MCP 服务器的中文标签)
      */
     McpToolGroups(List<McpSyncClient> clients, McpToolNamePrefixGenerator generator, ToolProperties props,
-                  ImageUrlGuard imageUrlGuard) {
+                  ToolResultGuard imageUrlGuard, McpProperties mcpProps) {
         if (clients == null || clients.isEmpty()) {
             log.info("[mcp] 没有连上的 MCP Server(工具清单里不会有 mcp 分组)");
             return;
@@ -128,7 +130,7 @@ public class McpToolGroups {
             List<String> names = new ArrayList<>();
             List<ToolCallback> wrapped = new ArrayList<>();
             for (ToolCallback callback : provider.getToolCallbacks()) {
-                ToolCallback safe = withImageUrlGuard(callback, imageUrlGuard);
+                ToolCallback safe = withToolResultGuard(callback, imageUrlGuard);
                 String toolName = safe.getToolDefinition().name();
                 names.add(toolName);
                 wrapped.add(safe);
@@ -143,6 +145,13 @@ public class McpToolGroups {
             names.forEach(n -> toolOwner.put(n, group));
 
             log.info("[mcp] MCP Server '{}'({}) 已连接,{} 个工具: {}", connName, serverName, names.size(), names);
+            // 官方 GitHub MCP Server 没有 PAT 会去做 OAuth 设备码认证 —— 无头环境跑不了,
+            // 工具调用会失败(还可能挂住)。这里提前提醒,免得以为「工具没接上」。
+            if ("github".equals(connName) && (mcpProps == null || isBlank(mcpProps.getGithubPat()))) {
+                log.warn("[mcp] 官方 GitHub MCP Server 没配 GITHUB_PERSONAL_ACCESS_TOKEN —— "
+                        + "它会走 OAuth 设备码流程(无头环境跑不了),GitHub 相关的工具调用会失败。"
+                        + "申请 PAT:https://github.com/settings/personal-access-tokens");
+            }
             if (!deny.isEmpty()) {
                 log.info("[mcp] '{}' 已屏蔽 {} 类工具(前缀:{})", connName, deny.size(), String.join(", ", deny));
             }
@@ -150,11 +159,15 @@ public class McpToolGroups {
     }
 
     /**
-     * 给工具回调套一层「图片地址体检」。
+     * 给工具回调套两层:「图片地址体检」+「调用次数预算」。
      *
      * <p>只改<b>返回内容</b>里的图片地址,工具本身的语义、名字、描述都不动。
+     *
+     * <p>预算用完时不再真的调工具,而是回一句「别再调了,直接作答」——
+     * 工具连着报错时模型往往会不停换参数重试,没有这个闸门一个请求能拖好几分钟
+     * (见 {@link ToolCallBudget})。
      */
-    private static ToolCallback withImageUrlGuard(ToolCallback callback, ImageUrlGuard guard) {
+    private static ToolCallback withToolResultGuard(ToolCallback callback, ToolResultGuard guard) {
         if (guard == null) {
             return callback;
         }
@@ -176,9 +189,20 @@ public class McpToolGroups {
 
             @Override
             public String call(String toolInput, ToolContext toolContext) {
+                Object budget = (toolContext != null) ? toolContext.getContext().get(ToolCallBudget.CONTEXT_KEY) : null;
+                if (!ToolCallBudget.tryConsume(budget)) {
+                    log.warn("[mcp] 工具 '{}' 的调用次数已达上限,不再执行,让模型用已有信息作答",
+                            callback.getToolDefinition().name());
+                    return "已达到本次请求的工具调用上限,请不要再调用工具,"
+                            + "直接根据已有的信息回答;如果信息不足,就如实说明暂时查不到。";
+                }
                 return guard.repair(callback.call(toolInput, toolContext));
             }
         };
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
     }
 
     /** 工具名命中黑名单前缀了吗 */

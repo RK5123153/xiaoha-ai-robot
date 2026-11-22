@@ -1,25 +1,21 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
-import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatMemoryOperations;
 import com.quanxiaoha.xiaohaairobot.config.FeedbackRepository;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
+import com.quanxiaoha.xiaohaairobot.support.ChatSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
-import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
+import com.quanxiaoha.xiaohaairobot.config.ToolProperties;
+import com.quanxiaoha.xiaohaairobot.tools.ToolCallBudget;
 import com.quanxiaoha.xiaohaairobot.tools.ToolRegistry;
 import com.quanxiaoha.xiaohaairobot.tools.ToolRegistry.ToolInfo;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AbstractMessage;
-import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.UserMessage;
-import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -71,6 +67,7 @@ import java.util.Map;
  * <ul>
  *   <li>读历史:{@code chatMemory.get(chatId)} → {@code .messages(history)}</li>
  *   <li>写回:{@code chatMemory.add(chatId, [user 本轮提问, assistant 本轮【正文】])}</li>
+ *   (实现都在 {@link ChatSupport} 里,/mcp/ai/** 那个入口复用同一套)
  * </ul>
  * 记忆里因此永远只有干净的正文对话,换任何模型都不会复发。
  *
@@ -117,18 +114,16 @@ import java.util.Map;
 @Tag(name = "对话 · ChatClient + 会话记忆", description = "/v2/ai/** —— 带记忆的对话、工具调用(Tool Calling)、回滚、历史查询、点赞点踩")
 public class ChatClientController {
 
-    /** SSE 超时配置(app.sse.timeout-ms) */
-    @Resource
-    private SseProperties sseProps;
-
     private static final Logger log = LoggerFactory.getLogger(ChatClientController.class);
 
+    /**
+     * 聊天管线(组装请求 / 跑模型 / 回写记忆 / SSE 输出)。
+     *
+     * <p>抽出来是为了让 {@code /mcp/ai/**} 那个入口复用同一套逻辑 ——
+     * 两个入口的记忆管理、思考链分流、SSE 协议必须完全一致,复制一份迟早漂移。
+     */
     @Resource
-    private ChatClient chatClient;
-
-    /** 聊天记忆 —— 由本类显式管理(只回写正文),不再依赖 MessageChatMemoryAdvisor */
-    @Resource
-    private ChatMemory chatMemory;
+    private ChatSupport chatSupport;
 
     /**
      * 记忆仓库(直接操作存储,做记忆的精确增删)。
@@ -149,6 +144,10 @@ public class ChatClientController {
     @Resource
     private ToolRegistry toolRegistry;
 
+    /** 工具相关配置(默认开启哪些工具、单次请求最多调几次) */
+    @Resource
+    private ToolProperties toolProps;
+
 
     /**
      * 普通对话:一次性返回结果
@@ -166,20 +165,14 @@ public class ChatClientController {
             @RequestParam(value = "chatId", defaultValue = "default") String chatId,
             @RequestParam(value = "system", defaultValue = "") String system,
             @RequestParam(value = "tools", defaultValue = "") String tools) {
-        List<Message> history = loadHistory(chatId);
+        List<Message> history = chatSupport.history(chatId);
 
-        ChatResponse cr = newSpec(history, system, message, toolRegistry.resolve(tools))
-                .call()
-                .chatResponse();
-
-        // 正文取 getResults() 的最后一个(Anthropic 非流式下正文 Generation 排在最后)
-        String answer = ChatContentSupport.requireAnswer(cr);
-
-        // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens)。
-        // 这种情况下返回空串前端只能看到空气泡,不如直接报错说清楚。
+        // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens),
+        // 这种情况下直接报错说清楚(前端只能看到空气泡)。
+        String answer = chatSupport.call(history, system, message, toolRegistry.resolve(tools));
 
         // 只回写正文,不把思考链写进记忆
-        saveToMemory(chatId, message, answer);
+        chatSupport.remember(chatId, message, answer);
         return answer;
     }
 
@@ -202,28 +195,8 @@ public class ChatClientController {
             @RequestParam(value = "chatId", defaultValue = "default") String chatId,
             @RequestParam(value = "system", defaultValue = "") String system,
             @RequestParam(value = "tools", defaultValue = "") String tools) {
-        // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
-        SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
-
-        List<Message> history = loadHistory(chatId);
-
-        // 事件分流(正文 / thinking / error)由 SseChatSupport 统一处理,三条路径行为一致;
-        // 回调里只拿到「正文」,思考链不会流进记忆。
-        //
-        // ⚠️ 这里用 ChatClient 的 spec(不是 ChatModel):要从 .content() 改成 .chatResponse(),
-        //    才能拿到 metadata 做 thinking 分流 —— 所以走 pump() 而不是 stream() 便捷方法。
-        SseChatSupport.pump(
-                newSpec(history, system, message, toolRegistry.resolve(tools))
-                        .stream()
-                        .chatResponse(),
-                emitter,
-                // 流正常结束 → 只把正文写回记忆
-                answer -> saveToMemory(chatId, message, answer),
-                // 一条正文都没有 → 记日志(前端已经收到 error 事件了)
-                reason -> log.warn("[stream] 没有正文输出,chatId={} finishReason={} → {}",
-                        chatId, reason, ChatContentSupport.emptyAnswerTip(reason)));
-
-        return emitter;
+        List<Message> history = chatSupport.history(chatId);
+        return chatSupport.stream(history, system, message, toolRegistry.resolve(tools), chatId);
     }
 
     /**
@@ -238,56 +211,6 @@ public class ChatClientController {
     @GetMapping("/tools")
     public List<ToolRegistry.ToolInfo> tools() {
         return toolRegistry.describe();
-    }
-
-    /**
-     * 组装本次请求的 ChatClient spec —— 消息的<b>角色</b>在这一步定下来。
-     *
-     * <p>Spring AI 的 ChatClient 会把 spec 拼成一条 Prompt,顺序固定:
-     * <pre>
-     *   [system 消息] + [messages(...) 里的历史] + [user 本轮提问]
-     * </pre>
-     *
-     * <p><b>关于 .system(...)</b>:{@code ChatClient.builder(...).defaultSystem(...)} 配的是「全局身份」,
-     * 而 {@code .system(text)} 是「本次请求的身份」。Spring AI 2.0 的实现里
-     * {@code prompt()} 先拷贝一份默认 spec,{@code system(text)} 直接改写其中的 systemText ——
-     * 所以<b>调用一次 .system() 就是整体替换</b>默认身份,不会变成两条 system 消息。
-     *
-     * <p>本项目把默认身份拆成了「身份」和「输出格式规则」两部分
-     * (见 {@link ChatClientConfig#composeSystem}),临时换角色时只换身份、
-     * 保留格式规则 —— 格式规则是跟前端渲染器对着写的,丢了页面排版就散架了。
-     *
-     * @param history 历史对话(记忆里存的只有干净的正文)
-     * @param system  本次请求的系统角色(空 → 用全局默认身份)
-     * @param message 本轮用户提问
-     * @param tools   要启用的工具(空 = 不启用,模型就是普通聊天)
-     */
-    private ChatClient.ChatClientRequestSpec newSpec(List<Message> history, String system, String message,
-                                                     List<Object> tools) {
-        ChatClient.ChatClientRequestSpec spec = chatClient.prompt()
-                .messages(history) // 历史对话(记忆里存的只有干净的正文)
-                .system(ChatClientConfig.composeSystem(system)) // 系统角色:定行为与输出格式
-                .user(message);     // 本轮用户消息
-
-        // ⚠️ tools 一个都不开时**不要**调 .tools(...):
-        //    虽然传空数组也无害,但少一次无谓的分支,行为也更直白 —— 不传就是「模型看不到任何工具」。
-        if (!tools.isEmpty()) {
-            spec.tools(tools.toArray());
-        }
-        return spec;
-    }
-
-    /** 读历史对话;chatId 不存在时返回空列表 */
-    private List<Message> loadHistory(String chatId) {
-        List<Message> history = chatMemory.get(chatId);
-        return (history == null) ? List.of() : history;
-    }
-
-    /** 写回记忆:只写「本轮提问 + 本轮正文」,思考链永不落盘 */
-    private void saveToMemory(String chatId, String userMessage, String assistantAnswer) {
-        chatMemory.add(chatId, List.of(
-                new UserMessage(userMessage),
-                new AssistantMessage(assistantAnswer)));
     }
 
     // ────────────────────────── 消息操作栏配套接口 ──────────────────────────

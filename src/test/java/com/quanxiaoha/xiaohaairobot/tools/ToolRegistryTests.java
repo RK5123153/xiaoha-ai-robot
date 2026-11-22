@@ -54,7 +54,7 @@ class ToolRegistryTests {
 
     /** 没有连上任何 MCP Server 的分组表 */
     private static McpToolGroups noMcp() {
-        return new McpToolGroups(List.of(), null, propsWithDefault(), null);
+        return new McpToolGroups(List.of(), null, propsWithDefault(), null, null);
     }
 
     /** 假装有个叫 qq 的 MCP 分组(里面有一个工具 getQQInfo) */
