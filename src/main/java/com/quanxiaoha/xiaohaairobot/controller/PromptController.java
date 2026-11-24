@@ -8,6 +8,7 @@ import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptOptionsSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
+import com.quanxiaoha.xiaohaairobot.support.StreamAnswerLogger;
 import com.quanxiaoha.xiaohaairobot.support.LogSupport;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
@@ -100,6 +101,8 @@ public class PromptController {
         ChatModel chatModel = router.chatModelOf(r);
 
         ChatResponse response = chatModel.call(buildPrompt(chatModel, r, message, system, temperature, maxTokens));
+        // 把完整回答打进日志(直连 ChatModel 的路径没有 advisor 链,只能在这里打)
+        StreamAnswerLogger.logComplete(response);
         // 正文取 getResults() 的最后一个(Anthropic 非流式下思考 Generation 排在前面)
         String answer = ChatContentSupport.requireAnswer(response);
 

@@ -1,6 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.config;
 
 import com.quanxiaoha.xiaohaairobot.advisor.MyLoggerAdvisor;
+import com.quanxiaoha.xiaohaairobot.advisor.StreamAnswerAdvisor;
 import com.quanxiaoha.xiaohaairobot.advisor.TokenUsageAdvisor;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties.ProviderConfig;
 import org.springframework.ai.chat.client.ChatClient;
@@ -158,11 +159,13 @@ public class ChatClientConfig {
      * <p>⚠️ 抽成方法只有一个原因:动态选模型的路径({@code /chat/completion})要自己建 ChatClient,
      * 两处各写一份 advisor 列表,改一处忘了另一处,日志和 token 统计就会时有时无。
      *
-     * <p>三个 advisor 都是无状态的,多个 ChatClient 共用同一批实例没问题。
+     * <p>四个 advisor 都是无状态的,多个 ChatClient 共用同一批实例没问题。
      * 不挂 {@code MessageChatMemoryAdvisor} —— 它会把思考链一起写进记忆。
      */
     public static List<Advisor> defaultAdvisors() {
-        // SimpleLoggerAdvisor(DEBUG 全量出入参)、MyLoggerAdvisor(INFO 进出节点标记)、TokenUsageAdvisor(INFO token usage)
-        return List.of(new SimpleLoggerAdvisor(), new MyLoggerAdvisor(), new TokenUsageAdvisor());
+        // SimpleLoggerAdvisor(DEBUG 全量出入参)、MyLoggerAdvisor(INFO 进出节点标记)、
+        // TokenUsageAdvisor(INFO token usage)、StreamAnswerAdvisor(INFO 完整回答)
+        return List.of(new SimpleLoggerAdvisor(), new MyLoggerAdvisor(),
+                new TokenUsageAdvisor(), new StreamAnswerAdvisor());
     }
 }

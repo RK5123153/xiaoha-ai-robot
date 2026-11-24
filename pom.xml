@@ -35,6 +35,12 @@
             ⚠️ 有性能开销,生产环境不要开(见 application-prod.yml,那里用真实的 pg 驱动)。
         -->
         <p6spy.version>3.9.1</p6spy.version>
+        <!--
+            Guava 版本(Google 的工具库)—— 后续业务开发常用。
+            ⚠️ 必须自己写版本号:Spring Boot 的 BOM 只管 com.github.ben-manes.caffeine:guava,
+               不管 com.google.guava:guava(别被名字骗了,那是两个不同的包)。
+        -->
+        <guava.version>33.0.0-jre</guava.version>
     </properties>
 
     <dependencyManagement>
@@ -140,6 +146,18 @@
             <groupId>org.apache.commons</groupId>
             <artifactId>commons-lang3</artifactId>
             <version>${commons-lang3.version}</version>
+        </dependency>
+
+        <!--
+            Guava —— Google 的工具库,后续业务开发会经常用到:
+            集合(Lists / Maps / Sets / ImmutableList)、字符串(Splitter / Joiner / CharMatcher)、
+            预条件(Preconditions)、缓存(CacheBuilder)等。
+            ⚠️ -jre 后缀是「普通 JVM 版」(区别于 -android 版,后者功能阉割过)。
+        -->
+        <dependency>
+            <groupId>com.google.guava</groupId>
+            <artifactId>guava</artifactId>
+            <version>${guava.version}</version>
         </dependency>
 
         <!-- 参数校验(Bean Validation)—— @NotBlank / @Size 要它才生效;Boot 4 里模块叫 spring-boot-validation -->

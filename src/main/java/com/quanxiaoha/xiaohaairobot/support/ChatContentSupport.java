@@ -51,23 +51,28 @@ public final class ChatContentSupport {
             metadata = Map.of();
         }
 
-        // —— 情况 1:OpenAI 协议,思考文本在 metadata["reasoningContent"] ——
-        Object reasoningObj = metadata.get("reasoningContent");
-        if (reasoningObj != null && !String.valueOf(reasoningObj).isBlank()) {
-            return new StreamChunk(String.valueOf(reasoningObj), true);
-        }
-
-        // —— 情况 2:Anthropic 协议,思考文本在 content 里,靠 metadata["thinking"] 标记识别 ——
+        // —— 情况 1:Anthropic 协议,思考文本在 content 里,靠 metadata["thinking"] 标记识别 ——
         Object thinkingFlag = metadata.get("thinking");
         boolean isThinking = Boolean.TRUE.equals(thinkingFlag)
                 || "true".equalsIgnoreCase(String.valueOf(thinkingFlag));
 
         String text = output.getText();
-        if (text == null || text.isEmpty()) {
-            // 跳过 message_start / ping / signature 之类的空结果块
-            return null;
+        if (text != null && !text.isEmpty()) {
+            // ⚠️ 正文优先:OpenAI 协议有可能在同一个分片里同时带 reasoning_content 和 content。
+            //    早先的写法是「看到 reasoning_content 就直接返回它」—— 同一分片里的正文就被丢了
+            //    (前端少看到一句话,而且是静默的,极难排查)。
+            //    思考链是「有则更好」,正文才是不能丢的,所以正文优先。
+            return new StreamChunk(text, isThinking);
         }
-        return new StreamChunk(text, isThinking);
+
+        // —— 情况 2:OpenAI 协议,思考文本单独放在 metadata["reasoningContent"] 里 ——
+        Object reasoningObj = metadata.get("reasoningContent");
+        if (reasoningObj != null && !String.valueOf(reasoningObj).isBlank()) {
+            return new StreamChunk(String.valueOf(reasoningObj), true);
+        }
+
+        // 跳过 message_start / ping / signature 之类的空结果块
+        return null;
     }
 
     /**

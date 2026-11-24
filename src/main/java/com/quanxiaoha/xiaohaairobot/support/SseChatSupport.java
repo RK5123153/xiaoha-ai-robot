@@ -25,7 +25,11 @@ public final class SseChatSupport {
     }
 
     /**
-     * 「建 emitter + 订阅模型流」一步到位 —— 8 条对话路径都这么用。
+     * 「建 emitter + 订阅模型流」一步到位 —— 直连 ChatModel 的路径都这么用。
+     *
+     * <p>⚠️ 「完整回答」的日志打在<b>这一层</b>:直连 ChatModel 的路径没有 advisor 链,
+     * 没有别的地方能聚合分片了(走 ChatClient 的路径由 {@code StreamAnswerAdvisor} 打,
+     * 两边不会重复打同一份回答)。
      *
      * @param chatModel 模型
      * @param prompt    本次请求
@@ -37,7 +41,7 @@ public final class SseChatSupport {
     public static SseEmitter stream(ChatModel chatModel, Prompt prompt, long timeoutMs,
                                     Consumer<String> onAnswer, Consumer<String> onEmpty) {
         SseEmitter emitter = new SseEmitter(timeoutMs);
-        pump(chatModel.stream(prompt), emitter, onAnswer, onEmpty);
+        pump(StreamAnswerLogger.logAnswer(chatModel.stream(prompt)), emitter, onAnswer, onEmpty);
         return emitter;
     }
 
@@ -63,6 +67,11 @@ public final class SseChatSupport {
      *
      * <p>流异常时(上游 500 / 连接断了)既没有正文也没有结束原因,前两个回调都不会被调用;
      * 需要知道「这一轮失败了」的调用方用这个重载(比如把失败的对话记进数据库)。
+     *
+     * <p>⚠️ 这一层<b>不</b>打印完整回答:调用方传进来的流有两种来路 ——
+     * 直连 ChatModel 的(本类 {@code stream()} 内部,那一层已经打了)、
+     * 走 ChatClient 的({@code StreamAnswerAdvisor} 在 advisor 链里打了)。
+     * 谁构造流谁负责打,这里再打一遍就是同一份回答打两次。
      *
      * @param flux      模型流
      * @param emitter   要往哪个 emitter 上推

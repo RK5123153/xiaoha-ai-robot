@@ -8,6 +8,7 @@ import com.quanxiaoha.xiaohaairobot.config.ManualChatMemoryStore;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
+import com.quanxiaoha.xiaohaairobot.support.StreamAnswerLogger;
 import com.quanxiaoha.xiaohaairobot.support.LogSupport;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
@@ -81,6 +82,9 @@ public class ManualMemoryController {
 
         Prompt prompt = buildPrompt(chatId, message, system);
         ChatResponse response = chatModel.call(prompt);
+
+        // 把完整回答打进日志(直连 ChatModel 的路径没有 advisor 链,只能在这里打)
+        StreamAnswerLogger.logComplete(response);
 
         // ⚠️ 取正文要用「最后一个 Generation」,不是 getResult()(那是思考草稿)
         String answer = ChatContentSupport.requireAnswer(response);
