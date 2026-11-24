@@ -17,6 +17,9 @@ import javax.sql.DataSource;
  * 而本项目的单元测试约定是「不起 Spring 上下文、不连 Cassandra、不烧 token」。
  * 这里只手工搭一个 SqlSessionFactory,连的是真 PostgreSQL —— 查表名、列名映射、SQL 对不对,都能验出来。
  *
+ * <p>默认走 <b>p6spy</b>(和开发环境一致),控制台会打印实际执行的 SQL + 耗时;关掉:
+ * {@code -Dpostgres.p6spy=false} 或环境变量 {@code POSTGRES_P6SPY=false}。
+ *
  * <p>连接参数走系统属性 / 环境变量,和 application-dev.yml 保持同一套名字:
  * {@code -Dpostgres.url=... -Dpostgres.username=... -Dpostgres.password=...}
  * 或环境变量 {@code POSTGRES_URL / POSTGRES_USERNAME / POSTGRES_PASSWORD}。
@@ -28,17 +31,39 @@ public final class MybatisTestSupport {
     private static final String DEFAULT_USER = "postgres";
     private static final String DEFAULT_PASSWORD = "postgres";
 
+    /** 要不要走 p6spy(打印实际执行的 SQL) */
+    private static final boolean P6SPY_ENABLED = !"false".equalsIgnoreCase(
+            prop("postgres.p6spy", "true"));
+
     private MybatisTestSupport() {
     }
 
     /** 数据源 */
     public static DataSource dataSource() {
         DriverManagerDataSource ds = new DriverManagerDataSource();
-        ds.setDriverClassName("org.postgresql.Driver");
-        ds.setUrl(prop("postgres.url", DEFAULT_URL));
+        String url = prop("postgres.url", DEFAULT_URL);
+        if (P6SPY_ENABLED) {
+            // ⚠️ spy.properties 里 deregisterdrivers=true,会把真实的 pg 驱动从 DriverManager 里摘掉;
+            //    而 DriverManagerDataSource 走的是 DriverManager.getConnection ——
+            //    所以 URL 必须带 jdbc:p6spy: 前缀,否则报 "No suitable driver"。
+            ds.setDriverClassName("com.p6spy.engine.spy.P6SpyDriver");
+            ds.setUrl(withSpyPrefix(url));
+        } else {
+            ds.setDriverClassName("org.postgresql.Driver");
+            ds.setUrl(url);
+        }
         ds.setUsername(prop("postgres.username", DEFAULT_USER));
         ds.setPassword(prop("postgres.password", DEFAULT_PASSWORD));
         return ds;
+    }
+
+    /** 给 URL 补上 p6spy 前缀(已经有了就别重复加) */
+    private static String withSpyPrefix(String url) {
+        if (url.startsWith("jdbc:p6spy:")) {
+            return url;
+        }
+        String real = url.startsWith("jdbc:") ? url.substring("jdbc:".length()) : url;
+        return "jdbc:p6spy:" + real;
     }
 
     /**

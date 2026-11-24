@@ -30,6 +30,11 @@
                后者带的是 mybatis-spring 3.x,和 Boot 4 的 jakarta.* / 自动装配机制不兼容。
         -->
         <mybatis-plus.version>3.5.16</mybatis-plus.version>
+        <!--
+            p6spy 版本 —— 代理 JDBC 驱动,打印实际执行的 SQL + 耗时(开发/测试环境用)。
+            ⚠️ 有性能开销,生产环境不要开(见 application-prod.yml,那里用真实的 pg 驱动)。
+        -->
+        <p6spy.version>3.9.1</p6spy.version>
     </properties>
 
     <dependencyManagement>
@@ -124,6 +129,19 @@
         <dependency>
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!--
+            p6spy —— 代理 JDBC 驱动,把「实际执行的 SQL + 耗时」打到控制台,方便排查慢 SQL。
+            ⚠️ runtime 作用域:Java 代码不引用它,只在运行时被 driver-class-name 加载。
+            ⚠️ 开发/测试环境用(com.p6spy.engine.spy.P6SpyDriver + jdbc:p6spy: 前缀),
+            生产环境用真实的 org.postgresql.Driver —— p6spy 每次查询都有额外开销。
+        -->
+        <dependency>
+            <groupId>p6spy</groupId>
+            <artifactId>p6spy</artifactId>
+            <version>${p6spy.version}</version>
             <scope>runtime</scope>
         </dependency>
 

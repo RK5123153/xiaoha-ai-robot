@@ -22,6 +22,8 @@ spring:
   # 没有默认值:生产必须显式给连接串(填错 IP 会直接起不来,不会悄悄把会话写进别处的库)。
   # 必须是已有 t_chat / t_chat_message / t_ai_model 三张表的库。
   datasource:
+    # ⚠️ 生产用真实驱动,不要 p6spy —— p6spy 每次查询都有额外开销,线上扛不住。
+    #    (开发/测试环境才用 com.p6spy.engine.spy.P6SpyDriver + jdbc:p6spy: 前缀,见 application-dev.yml)
     driver-class-name: org.postgresql.Driver
     url: ${POSTGRES_URL}
     username: ${POSTGRES_USERNAME}

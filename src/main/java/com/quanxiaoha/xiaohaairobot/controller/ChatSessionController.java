@@ -2,9 +2,13 @@ package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatDO;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
+import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
+import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import com.quanxiaoha.xiaohaairobot.service.ChatSessionService;
+import com.quanxiaoha.xiaohaairobot.utils.Response;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -40,13 +44,14 @@ public class ChatSessionController {
      * @param limit 最多返回多少条(默认 50,上限 500)
      */
     @GetMapping("/chats")
-    public List<Map<String, Object>> listChats(
+    public Response<List<Map<String, Object>>> listChats(
             @RequestParam(value = "limit", defaultValue = "50") int limit) {
         // limit 兜个底:别让人传个 limit=1000000 把库拖垮
-        int safeLimit = Math.max(1, Math.min(limit, 500));
-        return sessionService.listRecent(safeLimit).stream()
+        // (Math.clamp 是 JDK 21 才有的,别降级 JDK —— 本项目 java.version=21)
+        int safeLimit = Math.clamp(limit, 1, 500);
+        return Response.success(sessionService.listRecent(safeLimit).stream()
                 .map(ChatSessionController::toSummary)
-                .toList();
+                .toList());
     }
 
     /**
@@ -55,10 +60,15 @@ public class ChatSessionController {
      * @param uuid 会话 uuid(= 前端传的 chatId)
      */
     @GetMapping("/chats/{uuid}")
-    public List<Map<String, Object>> chatHistory(@PathVariable String uuid) {
-        return sessionService.listMessages(uuid).stream()
+    public Response<List<Map<String, Object>>> chatHistory(@PathVariable String uuid) {
+        List<ChatMessageDO> messages = sessionService.listMessages(uuid);
+        if (messages.isEmpty()) {
+            // 会话不存在(或者已被软删)—— 走业务异常,错误体里带业务码 20001
+            throw new BizException(ResponseCodeEnum.CHAT_NOT_FOUND, HttpStatus.NOT_FOUND);
+        }
+        return Response.success(messages.stream()
                 .map(ChatSessionController::toMessage)
-                .toList();
+                .toList());
     }
 
     /**
@@ -67,9 +77,9 @@ public class ChatSessionController {
      * @param uuid 会话 uuid
      */
     @DeleteMapping("/chats/{uuid}")
-    public Map<String, Object> deleteChat(@PathVariable String uuid) {
+    public Response<Map<String, Object>> deleteChat(@PathVariable String uuid) {
         boolean deleted = sessionService.softDelete(uuid);
-        return Map.of("uuid", uuid, "deleted", deleted);
+        return Response.success(Map.of("uuid", uuid, "deleted", deleted));
     }
 
     /** 会话摘要(列表里用) */

@@ -2,6 +2,7 @@ package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.domain.dos.AiModelDO;
 import com.quanxiaoha.xiaohaairobot.service.AiModelCatalogService;
+import com.quanxiaoha.xiaohaairobot.utils.Response;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,10 +31,10 @@ public class ModelCatalogController {
      * 列出所有<b>启用</b>的模型,按排序号排 —— 前端模型选择器用这个。
      */
     @GetMapping("/models")
-    public List<ModelInfo> models() {
-        return catalogService.listEnabled().stream()
+    public Response<List<ModelInfo>> models() {
+        return Response.success(catalogService.listEnabled().stream()
                 .map(ModelInfo::from)
-                .toList();
+                .toList());
     }
 
     /**

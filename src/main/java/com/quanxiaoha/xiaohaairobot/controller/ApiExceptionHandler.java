@@ -1,5 +1,6 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
+import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,6 +41,23 @@ public class ApiExceptionHandler {
                     status.value(), reason, ex);
         }
         return ResponseEntity.status(status).body(body(status, reason, request));
+    }
+
+    /**
+     * 业务异常 —— 各处主动抛的 {@link BizException}(带业务异常码)。
+     *
+     * <p>⚠️ 响应体<b>沿用</b> Spring 默认形状(timestamp/status/error/message/path),只是多带一个
+     * {@code errorCode} —— 前端现有的错误处理读的是 {@code message},不能因为加了个业务码就换形状。
+     */
+    @ExceptionHandler(BizException.class)
+    public ResponseEntity<Map<String, Object>> handleBizException(BizException ex,
+                                                                   HttpServletRequest request) {
+        HttpStatus status = (ex.getHttpStatus() != null) ? ex.getHttpStatus() : HttpStatus.BAD_REQUEST;
+        log.warn("[api] {} {} -> {} ({}): {}", request.getMethod(), request.getRequestURI(),
+                status.value(), ex.getErrorCode(), ex.getErrorMessage());
+        Map<String, Object> body = body(status, ex.getErrorMessage(), request);
+        body.put("errorCode", ex.getErrorCode());
+        return ResponseEntity.status(status).body(body);
     }
 
     /**
