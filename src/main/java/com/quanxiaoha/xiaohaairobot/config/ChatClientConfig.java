@@ -5,9 +5,12 @@ import com.quanxiaoha.xiaohaairobot.advisor.TokenUsageAdvisor;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties.ProviderConfig;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.SimpleLoggerAdvisor;
+import org.springframework.ai.chat.client.advisor.api.Advisor;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.util.List;
 
 /**
  * ChatClient 客户端配置 —— 绑定到 {@code app.default-provider} 的 default-model。
@@ -144,13 +147,22 @@ public class ChatClientConfig {
         return ChatClient.builder(chatModel)
                 // defaultSystem:调用方没显式设 system 时用这条(与 ChatController 共用同一常量)
                 .defaultSystem(DEFAULT_SYSTEM)
-                // Advisor 链:SimpleLoggerAdvisor(DEBUG 全量出入参)、MyLoggerAdvisor(INFO 进出节点标记)、TokenUsageAdvisor(INFO token usage);
-                // 不挂 MessageChatMemoryAdvisor —— 它会把思考链一起写进记忆。
-                .defaultAdvisors(
-                        new SimpleLoggerAdvisor(),
-                        new MyLoggerAdvisor(),
-                        new TokenUsageAdvisor()
-                )
+                // Advisor 链:所有 ChatClient 实例共用这一份(见 defaultAdvisors)
+                .defaultAdvisors(defaultAdvisors())
                 .build();
+    }
+
+    /**
+     * 所有 ChatClient 实例共用的 advisor 链。
+     *
+     * <p>⚠️ 抽成方法只有一个原因:动态选模型的路径({@code /chat/completion})要自己建 ChatClient,
+     * 两处各写一份 advisor 列表,改一处忘了另一处,日志和 token 统计就会时有时无。
+     *
+     * <p>三个 advisor 都是无状态的,多个 ChatClient 共用同一批实例没问题。
+     * 不挂 {@code MessageChatMemoryAdvisor} —— 它会把思考链一起写进记忆。
+     */
+    public static List<Advisor> defaultAdvisors() {
+        // SimpleLoggerAdvisor(DEBUG 全量出入参)、MyLoggerAdvisor(INFO 进出节点标记)、TokenUsageAdvisor(INFO token usage)
+        return List.of(new SimpleLoggerAdvisor(), new MyLoggerAdvisor(), new TokenUsageAdvisor());
     }
 }

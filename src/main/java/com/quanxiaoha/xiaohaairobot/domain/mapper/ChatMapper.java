@@ -42,25 +42,30 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
     List<ChatDO> listRecent(@Param("limit") int limit);
 
     /**
-     * 累计消息条数 / token 消耗,并刷新模型和更新时间。
+     * 累计消息条数 / token 消耗,并刷新模型、联网搜索标记和更新时间。
      *
      * <p>⚠️ 用 SQL 里的 {@code column = column + n} 做累加,而不是「查出来在 Java 里加一再写回」——
      * 后者在同一会话并发提问时会丢更新(两个请求都读到 message_count=4,各自写回 5)。
      *
      * <p>{@code model} 用 {@code COALESCE(#{model}, model)}:传 null 时保留原来的值,别把已有模型名抹成空。
+     *
+     * <p>{@code web_search} 记的是<b>最近一轮</b>有没有走联网搜索(每轮覆盖上一轮的值)——
+     * 会话列表上前端就能看出「这次对话是联网查过的」。
      */
     @Update("""
             UPDATE t_chat
                SET message_count = message_count + #{messageDelta},
                    total_tokens  = total_tokens + #{tokenDelta},
                    model         = COALESCE(#{model}, model),
+                   web_search    = #{webSearch},
                    update_time   = now()
              WHERE uuid = #{uuid}
             """)
     int accumulate(@Param("uuid") String uuid,
                    @Param("messageDelta") int messageDelta,
                    @Param("tokenDelta") int tokenDelta,
-                   @Param("model") String model);
+                   @Param("model") String model,
+                   @Param("webSearch") boolean webSearch);
 
     /**
      * 软删一个会话(连带记下删除时间)。

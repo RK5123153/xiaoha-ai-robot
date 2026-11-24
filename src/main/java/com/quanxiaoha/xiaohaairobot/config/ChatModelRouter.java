@@ -8,18 +8,28 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
- * 把 {@code ?model=xxx} 解析成「用哪个 provider 的哪个模型」,供 {@code /ai/**} 和 {@code /v3/ai/**} 共用同一套规则。
+ * 把 {@code ?model=xxx} 解析成「用哪个 provider 的哪个模型」,供 {@code /ai/**}、{@code /v3/ai/**}、
+ * {@code /chat/completion} 共用同一套规则。
  *
  * <p>规则(按顺序):空 → 默认 provider 的 default-model;是 provider 名 → 该 provider 的 default-model;
- * 是 alias → 该 provider 的真实模型 ID;是数据库模型清单(t_ai_model)里的 code → 该清单指定的 provider + 模型;
+ * 是 alias → 该 provider 的真实模型 ID;是数据库模型清单(t_ai_model)里的 <b>code</b> 或 <b>展示名</b>
+ * → 该清单指定的 provider + 模型;是「provider 名 - alias」(比如 minimax-m3)→ 该 alias 指向的模型;
  * 都不是 → 走默认 provider 并原样当模型 ID 透传。
  *
  * <p>⚠️ 顺序不能随意调:yml 里的 provider 名和 alias 优先级高于数据库清单 ——
  *    前端模型选择器给的是清单里的 code,但老代码用的一直是别名,别让数据库改个名就把老调用打翻。
+ *
+ * <p>⚠️ <b>清单里的「展示名」也要认</b>:前端摆给用户看的是 name(比如「DeepSeek-V3」),
+ *    真正要调的是 code(比如「deepseek-chat」)。只认 code 的话,用户手输展示名会一路兜底到默认 provider,
+ *    最后拿到厂商一句「unknown model 'DeepSeek-V3'」—— 错误发生在错误的厂商身上,极难排查。
  */
 @Component
 public class ChatModelRouter {
@@ -74,20 +84,125 @@ public class ChatModelRouter {
             }
         }
 
-        // (4) 命中数据库模型清单(t_ai_model)里的 code —— 前端模型选择器给的就是它
-        Optional<AiModelDO> byCode = modelCatalog.findEnabledByCode(input);
-        if (byCode.isPresent()) {
-            AiModelDO m = byCode.get();
-            // ⚠️ 清单里的 provider 必须在 application-models.yml 里有配置(连接参数在那儿),
-            //    否则这个模型根本调不起来 —— 当没命中,继续往下走兜底逻辑。
-            if (m.getProvider() != null && catalog.getModels().containsKey(m.getProvider())) {
-                return new Resolved(m.getProvider(), m.getCode());
+        // (4) 命中数据库模型清单(t_ai_model)—— 前端模型选择器给的就是它
+        //     ⚠️ code 和 name 都要认:前端展示给用户看的是 name(比如「DeepSeek-V3」),
+        //     真正要调的是 code(比如「deepseek-chat」)。用户照着界面手输展示名、
+        //     或者从别处抄了个模型名,只会给 name —— 只认 code 的话,这种请求会一路兜底到
+        //     默认 provider,最后被厂商一句「unknown model」怼回来,排查起来很绕。
+        for (Function<AiModelDO, String> field : List.<Function<AiModelDO, String>>of(
+                AiModelDO::getCode, AiModelDO::getName)) {
+            Optional<Resolved> hit = findInCatalog(input, field).flatMap(this::resolveCatalog);
+            if (hit.isPresent()) {
+                return hit.get();
             }
         }
 
-        // (5) 兜底:走 default-provider,原输入原样作为 model ID 透传
+        // (5) 「provider 名 - 别名」这种写法(比如「minimax-m3」)
+        //     ⚠️ 放在清单之后:模型清单里的 code 是厂商认的真模型 ID,优先认它。
+        //     不这么写的话,「minimax-m3」只能靠厂商宽容才调得动 ——
+        //     MiniMax 恰好认了,但换个严格的厂商就是一句 unknown model。
+        Optional<Resolved> prefixed = resolveProviderPrefixed(input);
+        if (prefixed.isPresent()) {
+            return prefixed.get();
+        }
+
+        // (6) 兜底:走 default-provider,原输入原样作为 model ID 透传
         Resolved fb = resolveDefault();
         return new Resolved(fb.provider(), input);
+    }
+
+    /**
+     * 解析「provider 名 - 别名」的写法(比如「minimax-m3」→ minimax 的 m3 → MiniMax-M3)。
+     *
+     * <p>⚠️ 只认「前缀是某个已配置的 provider 名 + 后缀是它的某个 alias」这一种形态;
+     * 后缀不是 alias(比如「minimax-m4」这种没配过的)就不认,留给兜底透传 ——
+     * 「临时试一个新模型 ID」的路子得留着。
+     *
+     * @param input 调用方给的模型标识
+     * @return 解析结果;不匹配返回 empty
+     */
+    private Optional<Resolved> resolveProviderPrefixed(String input) {
+        int dash = input.indexOf('-');
+        if (dash <= 0 || dash == input.length() - 1) {
+            return Optional.empty();
+        }
+        String provider = input.substring(0, dash).toLowerCase(Locale.ROOT);
+        ProviderConfig cfg = catalog.getModels().get(provider);
+        if (cfg == null || cfg.getAliases() == null) {
+            return Optional.empty();
+        }
+        String actual = lookupAlias(cfg.getAliases(), input.substring(dash + 1).toLowerCase(Locale.ROOT));
+        return (actual == null) ? Optional.empty() : Optional.of(new Resolved(provider, actual));
+    }
+
+    /**
+     * 在模型清单里按某个字段匹配(大小写不敏感)。
+     *
+     * @param input 调用方给的模型标识
+     * @param field 拿哪个字段去比(模型 ID / 展示名)
+     */
+    private Optional<AiModelDO> findInCatalog(String input, Function<AiModelDO, String> field) {
+        if (input == null || input.isBlank()) {
+            return Optional.empty();
+        }
+        String probe = input.strip();
+        List<AiModelDO> all = modelCatalog.listEnabled();
+        if (all == null || all.isEmpty()) {
+            return Optional.empty();
+        }
+        return all.stream()
+                .filter(m -> {
+                    String value = field.apply(m);
+                    return value != null && value.equalsIgnoreCase(probe);
+                })
+                .findFirst();
+    }
+
+    /**
+     * 清单里的一行 → (provider, 模型 ID)。
+     *
+     * <p>⚠️ 清单里的 provider 必须在 application-models.yml 里有配置(连接参数在那儿),
+     * 否则这个模型根本调不起来 —— 当没命中,继续往下走兜底逻辑。
+     */
+    private Optional<Resolved> resolveCatalog(AiModelDO m) {
+        if (m.getProvider() != null && catalog.getModels().containsKey(m.getProvider())) {
+            return Optional.of(new Resolved(m.getProvider(), m.getCode()));
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * 列出这个 provider 下能用的模型名 —— 报错时列给用户看,省得他自己猜。
+     *
+     * <p>来源三处:yml 里的 default-model、yml 里的别名指向的真实模型 ID、模型清单里指向该 provider 的 code。
+     *
+     * @param providerName provider 名
+     * @return 模型名清单(去重、保序);provider 没配就是空列表
+     */
+    public List<String> availableModels(String providerName) {
+        ProviderConfig cfg = catalog.getModels().get(providerName);
+        if (cfg == null) {
+            return List.of();
+        }
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        if (cfg.getDefaultModel() != null && !cfg.getDefaultModel().isBlank()) {
+            names.add(cfg.getDefaultModel());
+        }
+        if (cfg.getAliases() != null) {
+            cfg.getAliases().values().forEach(actual -> {
+                if (actual != null && !actual.isBlank()) {
+                    names.add(actual);
+                }
+            });
+        }
+        List<AiModelDO> all = modelCatalog.listEnabled();
+        if (all != null) {
+            all.stream()
+                    .filter(m -> providerName.equals(m.getProvider()) && m.getCode() != null)
+                    .map(AiModelDO::getCode)
+                    .forEach(names::add);
+        }
+        return List.copyOf(names);
     }
 
     /**

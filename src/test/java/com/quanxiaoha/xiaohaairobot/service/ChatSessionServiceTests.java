@@ -170,4 +170,28 @@ class ChatSessionServiceTests {
             assertTrue(service.listRecent(50).stream().noneMatch(c -> testUuid.equals(c.getUuid())));
         }
     }
+
+    @Test
+    @DisplayName("走了联网搜索的一轮 → 会话头和回答都记上 web_search")
+    void recordWebSearchTurn() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            service.record(testUuid, "今天有什么新闻", "今天有这些新闻",
+                    new TurnMeta("qwen3.5-omni-flash", 64, true), ChatSessionService.STATUS_COMPLETED);
+            session.commit();
+
+            // 会话头记的是「最近一轮有没有联网搜索」
+            ChatDO chat = session.getMapper(ChatMapper.class).selectByUuid(testUuid);
+            assertEquals(Boolean.TRUE, chat.getWebSearch(), "会话头应记下这一轮走了联网搜索");
+
+            List<ChatMessageDO> messages = session.getMapper(ChatMessageMapper.class)
+                    .listByChatUuid(testUuid);
+            assertEquals(2, messages.size());
+            // 提问那条是用户自己发的,没走搜索;回答那条才是模型联网搜出来的
+            assertEquals(Boolean.FALSE, messages.get(0).getWebSearch());
+            assertEquals(Boolean.TRUE, messages.get(1).getWebSearch(), "回答那条应记下走了联网搜索");
+        }
+    }
 }

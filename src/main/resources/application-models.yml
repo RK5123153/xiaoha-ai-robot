@@ -29,6 +29,11 @@ app:
         m2.7: MiniMax-M2.7
         m3.1-flash: MiniMax-M3.1-Flash-Preview
 
+      # ⚠️ 本 provider **没有** web-search 节点 = 它的模型不支持联网搜索:
+      #    POST /chat/completion 传 networkSearch=true 会直接 400(不会静默降级成「没搜」)。
+      #    原因:MiniMax 的联网搜索是它自己的另一个接口,不是 Anthropic 协议的 web search 工具,
+      #    套不上 Spring AI 的 AnthropicChatOptions —— 真要用得另写一个客户端。
+
       # ─── 图片生成(文生图 /v10/ai/text2img)──
       # ⚠️ base-url 必须带 /v1(OpenAI Java SDK 自己拼 /images/generations,不带会 404);图片模型走 OpenAI 兼容协议,不用引 dashscope-sdk-java 那种厂商 SDK。
       image:
@@ -81,6 +86,16 @@ app:
       aliases:
         qwen-omni: qwen3.5-omni-flash
         qwen3.5-omni: qwen3.5-omni-flash
+
+      # 联网搜索(POST /chat/completion 的 networkSearch=true 时用)。
+      # ⚠️ 阿里百炼的联网搜索是「请求体里带 enable_search:true」,由厂商服务端去搜 —— 走 OpenAI 兼容协议,
+      #    所以这里配成 extraBody。不同厂商的开关名字不一样(百炼是 enable_search,别的平台各有各的写法),
+      #    换厂商时改 body 里的键名即可。
+      # ⚠️ 不是所有百炼模型都支持这个参数:模型不支持时厂商会直接报错(不会忽略)。用之前确认目标模型支持。
+      web-search:
+        enabled: true
+        body:
+          enable_search: true
 
     # ─── provider: Ollama (本地大模型)──
     # 跑在本地 http://localhost:11434,不需要真 api key,填个占位即可;模型名按 `ollama list` 里实际显示的填(含 tag)。

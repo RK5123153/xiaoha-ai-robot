@@ -46,6 +46,7 @@ public class AiModelCatalogService implements ModelCatalog {
      *
      * <p>⚠️ 数据库不可用时<b>不抛异常</b>:返回上一次缓存(可能是空列表),别让「模型清单」拖垮聊天请求。
      */
+    @Override
     public List<AiModelDO> listEnabled() {
         long now = System.currentTimeMillis();
         if (loaded && now - loadedAt < CACHE_TTL_MILLIS) {
@@ -78,7 +79,6 @@ public class AiModelCatalogService implements ModelCatalog {
      *
      * @param code 模型 ID(大小写不敏感 —— 调用方会先转小写)
      */
-    @Override
     public Optional<AiModelDO> findEnabledByCode(String code) {
         if (code == null || code.isBlank()) {
             return Optional.empty();

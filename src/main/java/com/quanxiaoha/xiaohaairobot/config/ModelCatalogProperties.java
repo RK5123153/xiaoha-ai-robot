@@ -82,6 +82,13 @@ public class ModelCatalogProperties {
          */
         private ImageConfig image;
         /**
+         * 该 provider 的联网搜索配置(见 {@code /chat/completion} 的 networkSearch 参数)。
+         *
+         * <p>⚠️ 没配这个节点 = 该 provider 的模型<b>不支持</b>联网搜索:请求带 networkSearch=true
+         * 会直接 400,不会静默降级成「没搜」。
+         */
+        private WebSearchConfig webSearch;
+        /**
          * Anthropic extended thinking 的 token 预算。
          * <p>null 或 0 → 不启用;>= 1024 → 启用。目前只对 AnthropicChatOptions 有意义(type=anthropic 时生效)。
          */
@@ -110,6 +117,9 @@ public class ModelCatalogProperties {
 
         public ImageConfig getImage() { return image; }
         public void setImage(ImageConfig image) { this.image = image; }
+
+        public WebSearchConfig getWebSearch() { return webSearch; }
+        public void setWebSearch(WebSearchConfig webSearch) { this.webSearch = webSearch; }
 
         /**
          * 该 provider 的视频生成配置(图生视频,见 {@code /v12/ai/text2video})。
@@ -185,5 +195,41 @@ public class ModelCatalogProperties {
         public void setN(Integer n) { this.n = n; }
         public Map<String, String> getAliases() { return aliases; }
         public void setAliases(Map<String, String> aliases) { this.aliases = aliases; }
+    }
+
+    /**
+     * 一个 provider 的联网搜索配置(对应 yml 里 {@code models.<name>.web-search.*})。
+     *
+     * <p>「联网搜索」在不同厂商那儿是两套完全不同的机制,所以配置里只放<b>协议差异</b>那一部分,
+     * 走哪套由 {@code type} 决定(见 {@code WebSearchSupport}):
+     * <ul>
+     *   <li>{@code type: openai} —— 往请求体里塞厂商自己的开关(阿里百炼是 {@code enable_search: true});</li>
+     *   <li>{@code type: anthropic} —— 用 Anthropic 原生的 web search 工具(服务端托管的搜索)。</li>
+     * </ul>
+     *
+     * <p>⚠️ 别把这个节点配成「开了就一定能用」:厂商得真的支持这个参数才行,
+     * 不支持时厂商会直接报错(而不是忽略)。配之前先看厂商文档。
+     */
+    public static class WebSearchConfig {
+
+        /** 是否启用联网搜索;false / 不配 = 该 provider 的模型不支持联网搜索 */
+        private Boolean enabled = false;
+
+        /**
+         * OpenAI 兼容协议:往请求体里额外加的字段。
+         *
+         * <p>不配就用默认的 {@code {"enable_search": true}}(阿里百炼的写法)。
+         */
+        private Map<String, Object> body = new LinkedHashMap<>();
+
+        /** Anthropic 协议:一次回答里最多允许搜索几次(不配 = 用厂商默认) */
+        private Integer maxUses;
+
+        public Boolean getEnabled() { return enabled; }
+        public void setEnabled(Boolean enabled) { this.enabled = enabled; }
+        public Map<String, Object> getBody() { return body; }
+        public void setBody(Map<String, Object> body) { this.body = body; }
+        public Integer getMaxUses() { return maxUses; }
+        public void setMaxUses(Integer maxUses) { this.maxUses = maxUses; }
     }
 }

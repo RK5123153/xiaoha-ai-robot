@@ -11,9 +11,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
- * 把模型流统一转成 SSE 事件 —— 三条对话路径(/ai、/v2/ai、/v3/ai)共用同一套协议。
+ * 把模型流统一转成 SSE 事件 —— 全部对话路径共用同一套协议。
  *
- * <p><b>事件分流约定</b>:正文 → {@code event: message}(EventSource.onmessage 自动收到);思考链 → {@code event: thinking}(需显式 addEventListener,不监听就忽略);错误 → {@code event: error}(没吐出正文时补发)。data 是 JSON 信封 {@code {"v":"分片原文"}}(见 {@link StreamPayload})。
+ * <p><b>事件分流约定</b>:正文 → {@code event: message}(EventSource.onmessage 自动收到);思考链 → {@code event: thinking}(需显式 addEventListener,不监听就忽略);错误 → {@code event: error}。data 是 JSON 信封 {@code {"v":"分片原文"}}(见 {@link StreamPayload})。
+ *
+ * <p>⚠️ <b>失败也走 SSE 协议</b>:模型报错、上游挂了、连接断了 —— 一律补发一个 {@code event: error}
+ * 再正常收尾,而不是把异常抛回容器。抛回去的话,前端要么收到一个 500 的 JSON 体
+ * (在 SSE 的解析器里读不到),要么只看到一段被截断的流 —— 两种都看不出「到底哪错了」。
  */
 public final class SseChatSupport {
 
@@ -99,12 +103,21 @@ public final class SseChatSupport {
                                 emitter.completeWithError(e);
                             }
                         },
-                        // 流异常 → 告诉浏览器出错了(此时不写回记忆,避免落盘半截内容)
+                        // 流异常 → 补发一个 error 事件,再正常收尾
                         error -> {
                             if (onError != null) {
                                 onError.accept(error);
                             }
-                            emitter.completeWithError(error);
+                            // ⚠️ 别用 completeWithError:那会把异常抛回容器,
+                            //    前端在 SSE 里读到的就只剩一段被截断的流(或者一个 500 JSON 体),
+                            //    压根不知道发生了什么。补一个 error 事件,前端才拿得到原因。
+                            try {
+                                emitter.send(SseEmitter.event().name("error")
+                                        .data(StreamPayload.envelope(ChatContentSupport.errorTip(error))));
+                            } catch (IOException e) {
+                                // 客户端已经断开,忽略
+                            }
+                            emitter.complete();
                         },
                         () -> {
                             String answer = body.toString();

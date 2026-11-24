@@ -144,8 +144,8 @@ class MybatisPlusTests {
                     .messageCount(0).totalTokens(0).webSearch(false).build());
             session.commit();
 
-            chatMapper.accumulate(uuid, 2, 128, "deepseek-chat");
-            chatMapper.accumulate(uuid, 2, 64, null);
+            chatMapper.accumulate(uuid, 2, 128, "deepseek-chat", false);
+            chatMapper.accumulate(uuid, 2, 64, null, true);
             session.commit();
 
             ChatDO chat = chatMapper.selectByUuid(uuid);
@@ -153,6 +153,8 @@ class MybatisPlusTests {
             assertEquals(192, chat.getTotalTokens());
             // model 传 null 时保留原来的值,不能被抹成空
             assertEquals("deepseek-chat", chat.getModel());
+            // web_search 记的是「最近一轮」有没有联网搜索
+            assertEquals(Boolean.TRUE, chat.getWebSearch());
         }
     }
 

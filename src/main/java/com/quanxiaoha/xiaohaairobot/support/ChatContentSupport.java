@@ -1,11 +1,14 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
+import com.quanxiaoha.xiaohaairobot.exception.ModelCallException;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 统一的「思考过程 / 正文」分流工具 —— 不同协议下 Spring AI 放思考链的位置不同。
@@ -15,6 +18,15 @@ import java.util.Map;
  * <p>⚠️ 非流式下思考 Generation 在前、正文 Generation 在最后,正文取 {@code getResults()} 的最后一个,不能用 {@code getResult()}(第一个)。
  */
 public final class ChatContentSupport {
+
+    /**
+     * 从厂商的 JSON 报错里抠出 {@code "message":"..."} 那一段。
+     *
+     * <p>只认最外层的 {@code message} 字段:厂商的报错外层结构通常是
+     * {@code {"type":"error","error":{...,"message":"..."},"request_id":"..."}},
+     * 外层的 {@code type} 是「error」,不是人话,别抓错。
+     */
+    private static final Pattern VENDOR_MESSAGE = Pattern.compile("\"message\"\\s*:\\s*\"([^\"]*)\"");
 
     private ChatContentSupport() {
     }
@@ -125,5 +137,36 @@ public final class ChatContentSupport {
             return "⚠️ 模型没有返回任何内容,请重试或换一个模型。";
         }
         return "⚠️ 模型没有返回正文(finishReason=" + finishReason + "),请重试或换一个模型。";
+    }
+
+    /**
+     * 把厂商的报错翻译成一句能直接看的话。
+     *
+     * <p>厂商异常的消息长这样:
+     * <pre>{@code 400: {"type":"error","error":{"type":"invalid_request_error","message":"invalid params, unknown model 'x' (2013)"},"request_id":"..."}}</pre>
+     * —— 真正有用的只有 {@code message} 那一段,其余是给机器看的。这里把那段抠出来,
+     * 前缀去掉,免得前端收到一坨 JSON。
+     *
+     * @param ex 异常
+     * @return 一句话说明
+     */
+    public static String errorTip(Throwable ex) {
+        if (ex == null) {
+            return "调用模型失败。";
+        }
+        // 我们自己包装过的:消息已经是整理好的中文,直接用
+        if (ex instanceof ModelCallException mce) {
+            return mce.getMessage();
+        }
+        String raw = ex.getMessage();
+        if (raw == null || raw.isBlank()) {
+            return "调用模型失败:" + ex.getClass().getSimpleName();
+        }
+        Matcher m = VENDOR_MESSAGE.matcher(raw);
+        if (m.find()) {
+            return "调用模型失败:" + m.group(1);
+        }
+        // 没有 JSON 外壳:去掉 "400: " 这种状态码前缀就够了
+        return "调用模型失败:" + raw.replaceFirst("^\\d{3}:\\s*", "").trim();
     }
 }

@@ -92,6 +92,8 @@ public class ChatSessionController {
         out.put("uuid", c.getUuid());
         out.put("summary", c.getSummary());
         out.put("model", c.getModel());
+        // 最近一轮有没有走联网搜索(前端据此给会话加个「联网」标记)
+        out.put("webSearch", c.getWebSearch());
         out.put("messageCount", c.getMessageCount());
         out.put("totalTokens", c.getTotalTokens());
         out.put("createTime", c.getCreateTime());
@@ -105,6 +107,8 @@ public class ChatSessionController {
         out.put("role", m.getRole());
         out.put("content", m.getContent());
         out.put("model", m.getModel());
+        // 这一条是不是联网搜出来的(提问那条永远是 false,搜索发生在模型那一侧)
+        out.put("webSearch", m.getWebSearch());
         // status 说明这一轮到底怎么了:completed / interrupted(模型没吐出正文) / error(调用出错)
         out.put("status", m.getStatus());
         out.put("tokenCount", m.getTokenCount());

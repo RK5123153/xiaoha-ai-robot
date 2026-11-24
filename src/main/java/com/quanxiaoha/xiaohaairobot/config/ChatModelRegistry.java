@@ -11,12 +11,15 @@ import org.springframework.ai.ollama.api.OllamaApi;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 根据 application-models.yml 中 app.models.* 配置,启动时构造一组 ChatModel 对象。
@@ -36,11 +39,33 @@ public class ChatModelRegistry {
      */
     private static final int DEFAULT_TIMEOUT_SECONDS = 240;
 
+    /**
+     * 每个 provider 最多动态构建多少个模型(passthrough 的那些)。
+     *
+     * <p>⚠️ 不是模型本身有多占地方 —— 是<b>每个模型都带一套自己的 HTTP 客户端</b>:
+     * 厂商 SDK 在 new ChatModel 时会建同步 + 异步两个客户端,每个带连接池和线程池。
+     * 模型名又是调用方给的,什么都能传,不设上限的话资源会被撑爆。
+     *
+     * <p>32 个够用了:「临时试一个新模型 ID」这个场景,谁也不会同时试 32 个不同的。
+     */
+    public static final int MAX_DYNAMIC_MODELS = 32;
+
     /** 整个配置树,要保留给"未在 yml 预注册但需要 passthrough"的动态构建用 */
     private final ModelCatalogProperties props;
 
-    /** key = "providerName:modelId" → ChatModel */
+    /** key = "providerName:modelId" → ChatModel(yml 里预注册的 + 动态构建的,合在一起查) */
     private final Map<String, ChatModel> chatModels = new ConcurrentHashMap<>();
+
+    /**
+     * key = "providerName" → 该 provider 动态构建(passthrough)的模型数。
+     *
+     * <p>⚠️ <b>为什么要数</b>:每建一个 ChatModel,厂商 SDK 都会建<b>自己的一整套 HTTP 客户端</b>
+     * (Anthropic:同步 + 异步各一个;OpenAI:同样两个),每个客户端带着连接池和线程池。
+     * 而模型名是<b>调用方给的</b>({@code ?model=} / 请求体里的 modelName),什么都能传 ——
+     * 一串乱传的模型名就能让服务不停建新客户端,连接和线程跟着涨。
+     * 所以「临时试新模型」这条路必须设个上限。
+     */
+    private final Map<String, AtomicInteger> dynamicCounts = new ConcurrentHashMap<>();
 
     public ChatModelRegistry(ModelCatalogProperties props) {
         this.props = props;
@@ -77,6 +102,8 @@ public class ChatModelRegistry {
     /**
      * 取不到时,尝试拿 provider 的默认配置动态 build(临时测新模型 ID 用)。
      * 不会替换 yml 的默认 ChatModel;只往 map 里追加一条新条目。
+     *
+     * @throws ResponseStatusException 该 provider 下动态构建的模型已达上限(见 {@link #MAX_DYNAMIC_MODELS})
      */
     public ChatModel getOrBuild(String providerName, String modelId) {
         ChatModel cm = chatModels.get(keyOf(providerName, modelId));
@@ -85,8 +112,21 @@ public class ChatModelRegistry {
         ProviderConfig cfg = props.getModels().get(providerName);
         if (cfg == null) return null;
 
-        log.info("[model-registry] 动态构建 passthrough ChatModel: provider='{}' model='{}'",
-                providerName, modelId);
+        // ⚠️ 先占一个名额再构建:并发时两个线程可能同时看到「还有空位」,
+        //    各自建一个 —— 用 incrementAndGet 抢,超了就把名额还回去。
+        AtomicInteger counter = dynamicCounts.computeIfAbsent(providerName, k -> new AtomicInteger());
+        int used = counter.incrementAndGet();
+        if (used > MAX_DYNAMIC_MODELS) {
+            counter.decrementAndGet();
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, String.format(
+                    "provider '%s' 下临时构建的模型已达上限(%d 个):每个模型都会带一套自己的 HTTP 客户端"
+                            + "(连接池 + 线程池),不设上限的话乱传模型名就能把它们撑爆。"
+                            + "请改用已登记的模型名(yml 里的别名,或 GET /v13/models 里的 code)。",
+                    providerName, MAX_DYNAMIC_MODELS));
+        }
+
+        log.info("[model-registry] 动态构建 passthrough ChatModel: provider='{}' model='{}' ({}/{})",
+                providerName, modelId, used, MAX_DYNAMIC_MODELS);
         // ⚠️ 用 computeIfAbsent 而不是 put:并发下两个线程会各建一个 ChatModel,
         //    后写的覆盖先写的,先拿到返回值的那一方手里的对象不在 map 里。
         return chatModels.computeIfAbsent(keyOf(providerName, modelId),

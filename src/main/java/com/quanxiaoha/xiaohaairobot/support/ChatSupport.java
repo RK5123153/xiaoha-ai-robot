@@ -179,6 +179,20 @@ public class ChatSupport {
     }
 
     /**
+     * 归档一轮「没成」的话 —— 模型没吐出正文(interrupted)/ 调用出错(error)。
+     *
+     * <p>失败也要留痕:不然会话列表里会凭空少一轮,用户看着像「没发过这条」。
+     *
+     * @param chatId      会话 ID
+     * @param userMessage 本轮的用户提问
+     * @param meta        模型名 / token / 有没有联网搜索
+     * @param status      见 {@code ChatSessionService.STATUS_*}
+     */
+    public void archiveFailure(String chatId, String userMessage, TurnMeta meta, String status) {
+        archive(chatId, userMessage, "", meta, status);
+    }
+
+    /**
      * 归档到 PostgreSQL —— <b>失败只记日志</b>。
      *
      * <p>数据库挂了只该丢归档,不该让用户的对话报 500 —— 所以这里吞掉异常。
@@ -200,6 +214,19 @@ public class ChatSupport {
      * token 用量有些 provider 也不回(拿不到就记 0)。
      */
     private TurnMeta metaOf(ChatResponse cr) {
+        return metaOf(cr, defaultModelName);
+    }
+
+    /**
+     * 从模型响应里取「模型名 + token 用量」—— 兜底模型名由调用方给。
+     *
+     * <p>动态选模型的路径({@code /chat/completion})知道本次用的是哪个模型,
+     * 兜底就该用它,而不是全局的默认模型名。
+     *
+     * @param cr             模型响应
+     * @param fallbackModel  provider 没回传模型名时的兜底值
+     */
+    public TurnMeta metaOf(ChatResponse cr, String fallbackModel) {
         String model = null;
         Integer tokens = null;
         if (cr != null && cr.getMetadata() != null) {
@@ -214,8 +241,8 @@ public class ChatSupport {
             }
         }
         if (model == null || model.isBlank()) {
-            model = defaultModelName;
+            model = fallbackModel;
         }
-        return new TurnMeta(model, tokens);
+        return new TurnMeta(model, tokens, false);
     }
 }

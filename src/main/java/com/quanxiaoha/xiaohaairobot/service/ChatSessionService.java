@@ -65,16 +65,32 @@ public class ChatSessionService {
     }
 
     /**
-     * 一轮对话的元信息 —— 模型名和 token 用量。
+     * 一轮对话的元信息 —— 模型名、token 用量、这一轮有没有走联网搜索。
      *
      * @param model       产出这条回答的模型 ID(拿不到可以为 null)
      * @param totalTokens 本轮消耗的 token 总数(拿不到可以为 null)
+     * @param webSearch   这一轮是否走了联网搜索
      */
-    public record TurnMeta(String model, Integer totalTokens) {
+    public record TurnMeta(String model, Integer totalTokens, boolean webSearch) {
+
+        /**
+         * 常见的「不联网搜索」那一轮 —— 少写一个参数。
+         */
+        public TurnMeta(String model, Integer totalTokens) {
+            this(model, totalTokens, false);
+        }
 
         /** 空的元信息 —— 拿不到模型名 / token 时用 */
         public static TurnMeta empty() {
-            return new TurnMeta(null, null);
+            return new TurnMeta(null, null, false);
+        }
+
+        /**
+         * 补上「这一轮是否联网搜索」—— 联网搜索是<b>请求参数</b>,模型响应里没有,
+         * 只能由发起请求的那一层告诉归档层。
+         */
+        public TurnMeta withWebSearch(boolean webSearch) {
+            return new TurnMeta(model, totalTokens, webSearch);
         }
     }
 
@@ -97,10 +113,12 @@ public class ChatSessionService {
         }
         String model = (meta == null) ? null : meta.model();
         int tokens = (meta == null || meta.totalTokens() == null) ? 0 : meta.totalTokens();
+        // 本轮有没有走联网搜索(请求参数,模型响应里没有)
+        boolean webSearch = (meta != null) && meta.webSearch();
 
         ensureChatRow(chatUuid, userMessage, model);
 
-        // 提问那条:模型名留 null(它不是模型产出的),token 记 0
+        // 提问那条:模型名留 null(它不是模型产出的),token 记 0;没走搜索(搜索发生在模型那一侧)
         messageMapper.insert(ChatMessageDO.builder()
                 .chatUuid(chatUuid)
                 .content(nullToEmpty(userMessage))
@@ -117,13 +135,13 @@ public class ChatSessionService {
                 .content(nullToEmpty(assistantAnswer))
                 .role(ROLE_ASSISTANT)
                 .model(model)
-                .webSearch(false)
+                .webSearch(webSearch)
                 .status(status)
                 .tokenCount(tokens)
                 .build());
 
         // 计数用 SQL 累加,别在 Java 里「查出来 +1 再写回」(并发会丢更新)
-        chatMapper.accumulate(chatUuid, 2, tokens, model);
+        chatMapper.accumulate(chatUuid, 2, tokens, model, webSearch);
     }
 
     /**

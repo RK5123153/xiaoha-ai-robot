@@ -3,6 +3,7 @@ package com.quanxiaoha.xiaohaairobot.controller;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -143,9 +144,25 @@ public class ApiExceptionHandler {
      * 兜底:没被上面两类接住的异常。
      *
      * <p>⚠️ Spring 自己的异常要保留原状态码(缺参数 400、路径不存在 404……),全变成 500 会让前端分不清是参数错还是服务端坏;其余异常响应里不给异常信息(可能是类名、路径、SQL),只给一句笼统说明,完整堆栈进日志。
+     *
+     * @param ex       异常
+     * @param request  当前请求
+     * @param response 当前响应(用来判断「是不是已经开始写过了」)
      */
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<Map<String, Object>> handleUnexpected(Exception ex, HttpServletRequest request) {
+    public ResponseEntity<Map<String, Object>> handleUnexpected(Exception ex,
+                                                                   HttpServletRequest request,
+                                                                   HttpServletResponse response) {
+        // ⚠️ 流式响应(SSE)已经开始往客户端写数据了 —— 再写一份 JSON 错误体会失败:
+        //    响应头里的 Content-Type 已经是 text/event-stream,没有能写 JSON 的转换器,
+        //    抛出的 HttpMessageNotWritableException 还会把真正的原始异常盖掉。
+        //    这种情况(客户端中途断开最常见)什么都不做就行:客户端已经走了,前端也收到了 error 事件。
+        if (response != null && response.isCommitted()) {
+            log.warn("[api] {} {} -> 响应已经开始写出,不再追加错误体: {}",
+                    request.getMethod(), request.getRequestURI(), ex.getMessage());
+            return null;
+        }
+
         // Spring 自己的异常:保留它带的状态码和说明
         if (ex instanceof ErrorResponse errorResponse) {
             HttpStatus status = HttpStatus.resolve(errorResponse.getStatusCode().value());
