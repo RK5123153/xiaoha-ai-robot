@@ -5,17 +5,16 @@ import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
-import com.quanxiaoha.xiaohaairobot.config.ToolProperties;
 import com.quanxiaoha.xiaohaairobot.exception.ModelCallException;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.AiChatReqVO;
 import com.quanxiaoha.xiaohaairobot.service.ChatSessionService.TurnMeta;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
+import com.quanxiaoha.xiaohaairobot.support.ChatPromptFactory;
 import com.quanxiaoha.xiaohaairobot.support.ChatSupport;
 import com.quanxiaoha.xiaohaairobot.support.LogSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptOptionsSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
 import com.quanxiaoha.xiaohaairobot.support.WebSearchSupport;
-import com.quanxiaoha.xiaohaairobot.tools.ToolCallBudget;
 import com.quanxiaoha.xiaohaairobot.tools.ToolRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
@@ -60,8 +59,8 @@ public class ChatCompletionService {
     /** 工具注册表 —— 把「工具名」解析成真正要交给模型的工具 */
     private final ToolRegistry toolRegistry;
 
-    /** 工具相关配置(单次请求最多调几次工具) */
-    private final ToolProperties toolProps;
+    /** 请求组装工厂 —— 「这一轮发给模型的请求长什么样」只有它说了算 */
+    private final ChatPromptFactory promptFactory;
 
     /** SSE 超时配置(app.sse.timeout-ms) */
     private final SseProperties sseProps;
@@ -78,12 +77,12 @@ public class ChatCompletionService {
     private final Map<String, ChatClient> clients = new ConcurrentHashMap<>();
 
     public ChatCompletionService(ChatModelRouter router, ChatSupport chatSupport,
-                                 ToolRegistry toolRegistry, ToolProperties toolProps,
+                                 ToolRegistry toolRegistry, ChatPromptFactory promptFactory,
                                  SseProperties sseProps, ModelCatalogProperties catalog) {
         this.router = router;
         this.chatSupport = chatSupport;
         this.toolRegistry = toolRegistry;
-        this.toolProps = toolProps;
+        this.promptFactory = promptFactory;
         this.sseProps = sseProps;
         this.catalog = catalog;
     }
@@ -117,22 +116,12 @@ public class ChatCompletionService {
                 webSearch, resolved.provider(), resolved.model());
 
         // ── 3. 组装本次请求:历史 + 本轮提问 + 工具 ──
+        //    委托给 ChatPromptFactory:「请求长什么样」只有它说了算,
+        //    这样 /chat/completion 和 /v2/ai/** 发给模型的请求是同一套。
         List<Message> history = chatSupport.history(chatId);
-        ChatClient.ChatClientRequestSpec spec = clientOf(resolved, chatModel).prompt()
-                // ChatClient 要的是「构造器」而不是「构造好的选项」—— 从上面那份再 mutate 一份
-                .options(options.mutate())
-                .messages(history)
-                .system(ChatClientConfig.DEFAULT_SYSTEM)
-                .user(message)
-                // 工具调用预算:每次请求一个新的计数(见 ToolCallBudget 的说明)
-                .toolContext(ToolCallBudget.newContext(toolProps.getMaxCallsPerRequest(),
-                        toolProps.getMaxToolCallMillis()));
-
-        // ⚠️ tools 一个都不开时不要调 .tools(...):不传就是「模型看不到任何工具」。
         List<Object> tools = toolRegistry.resolve(req.getTools());
-        if (!tools.isEmpty()) {
-            spec.tools(tools.toArray());
-        }
+        ChatClient.ChatClientRequestSpec spec = promptFactory.build(
+                clientOf(resolved, chatModel), options, history, null, message, tools);
 
         // ── 4. 流式输出 ──
         // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
@@ -147,25 +136,9 @@ public class ChatCompletionService {
                 //    「服务器内部错误」—— 前端等于啥也没收到。这里就地翻译成一句带上下文的话。
                 .onErrorMap(ex -> new ModelCallException(errorTip(ex, resolved), ex));
 
-        SseChatSupport.pump(
-                flux,
-                emitter,
-                // 流正常结束 → 只把正文写回记忆 + 归档(并记下这一轮有没有联网搜索)
-                answer -> chatSupport.remember(chatId, message, answer,
-                        withWebSearch(metaRef.get(), webSearch)),
-                // 一条正文都没有 → 记日志(前端已经收到 error 事件了),这一轮按「中断」归档
-                reason -> {
-                    log.warn("[chat-completion] 没有正文输出,chatId={} finishReason={} → {}",
-                            chatId, reason, ChatContentSupport.emptyAnswerTip(reason));
-                    chatSupport.archiveFailure(chatId, message, withWebSearch(metaRef.get(), webSearch),
-                            ChatSessionService.STATUS_INTERRUPTED);
-                },
-                // 流报错(上游挂了 / 连接断了)→ 这一轮按「出错」归档
-                error -> {
-                    log.warn("[chat-completion] 调用出错,chatId={}: {}", chatId, error.getMessage());
-                    chatSupport.archiveFailure(chatId, message, withWebSearch(metaRef.get(), webSearch),
-                            ChatSessionService.STATUS_ERROR);
-                });
+        // 收尾动作(写记忆 / 归档)复用 ChatSupport 的那一份实现 —— 不再各写一套
+        SseChatSupport.pump(flux, emitter, chatSupport.turnHandler(
+                chatId, message, () -> withWebSearch(metaRef.get(), webSearch), "[chat-completion] "));
 
         return emitter;
     }

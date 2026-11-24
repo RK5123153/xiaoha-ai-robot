@@ -1,19 +1,15 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
-import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
-import com.quanxiaoha.xiaohaairobot.config.ToolProperties;
 import com.quanxiaoha.xiaohaairobot.service.ChatSessionService;
 import com.quanxiaoha.xiaohaairobot.service.ChatSessionService.TurnMeta;
-import com.quanxiaoha.xiaohaairobot.tools.ToolCallBudget;
+import com.quanxiaoha.xiaohaairobot.service.ChatTurnRecorder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.memory.ChatMemory;
-import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -23,6 +19,7 @@ import reactor.core.publisher.Flux;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * 聊天管线 —— 组装请求、跑模型、回写记忆,SSE 输出。
@@ -30,7 +27,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>抽出来是为了让 {@code /mcp/ai/**} 复用同一套逻辑;记忆只回写正文,思考链不落盘。
  *
  * <p>一轮对话结束后会写两处:<b>上下文记忆</b>(Cassandra,滑动窗口)给模型当上下文,
- * <b>完整归档</b>(PostgreSQL 的 t_chat / t_chat_message)留着以后查历史。
+ * <b>完整归档</b>(PostgreSQL 的 t_chat / t_chat_message)留着以后查历史 ——
+ * 这两处由 {@link ChatTurnRecorder} 按端口( {@link TurnStore} )分发,本类不关心具体写到哪。
+ *
+ * <p>本类只负责「跑一轮对话」,不负责「请求长什么样」(那是 {@link ChatPromptFactory} 的事)
+ * 也不负责「三种结局怎么落库」(那是 {@link #turnHandler} 的事)——
+ * 三件事各归一处,新增一条对话路径时不用再抄一遍。
  */
 @Component
 public class ChatSupport {
@@ -45,60 +47,62 @@ public class ChatSupport {
     /** SSE 超时配置(app.sse.timeout-ms) */
     private final SseProperties sseProps;
 
-    /** 工具相关配置(单次请求最多调几次工具) */
-    private final ToolProperties toolProps;
+    /** 请求组装工厂 —— 「这一轮发给模型的请求长什么样」只有它说了算 */
+    private final ChatPromptFactory promptFactory;
 
-    /** 会话归档(写 PostgreSQL) */
-    private final ChatSessionService sessions;
+    /** 一轮对话的落库编排(记忆 / 归档) */
+    private final ChatTurnRecorder turnRecorder;
 
     /** 默认模型名 —— 归档时 provider 没回传模型名就拿它兜底 */
     private final String defaultModelName;
 
     public ChatSupport(ChatClient chatClient, ChatMemory chatMemory, SseProperties sseProps,
-                       ToolProperties toolProps, ChatSessionService sessions,
+                       ChatPromptFactory promptFactory, ChatTurnRecorder turnRecorder,
                        ModelCatalogProperties catalog) {
         this.chatClient = chatClient;
         this.chatMemory = chatMemory;
         this.sseProps = sseProps;
-        this.toolProps = toolProps;
-        this.sessions = sessions;
+        this.promptFactory = promptFactory;
+        this.turnRecorder = turnRecorder;
         this.defaultModelName = (catalog == null) ? null : catalog.resolveDefaultModel();
     }
 
-    /** 读历史对话;chatId 不存在时返回空列表 */
+    /**
+     * 读历史对话;chatId 不存在时返回空列表。
+     *
+     * <p>⚠️ 按 chatId 取:这是「每个对话各自独立记忆」的落点 —— 不同 chatId 读的是 Cassandra 里
+     * 不同的会话分区,互不串味(内置的 {@code MessageChatMemoryAdvisor} 做不到这点:它的
+     * conversationId 是写死的,所以本项目不用它,记忆显式管理)。
+     *
+     * <p>注入条数打一条 INFO:从日志就能确认「这一轮带上了多少历史」——
+     * 记忆没生效、被窗口裁掉、或者串了别的会话,一眼就能看出来。
+     */
     public List<Message> history(String chatId) {
         List<Message> history = chatMemory.get(chatId);
-        return (history == null) ? List.of() : history;
+        if (history == null) {
+            history = List.of();
+        }
+        // 记忆里是 [u1, a1, u2, a2, …] 一轮两条,所以条数 ÷ 2 ≈ 轮数
+        log.info("[memory] chatId={} 注入历史 {} 条(约 {} 轮)", chatId, history.size(), history.size() / 2);
+        return history;
     }
 
     /**
-     * 写回记忆:只写「本轮提问 + 本轮正文」,思考链永不落盘。
+     * 写回记忆 + 归档:这一轮成功了。
      *
-     * <p>同时把这一轮归档到 PostgreSQL(完整留档)。
-     *
-     * <p>⚠️ <b>记忆(Cassandra)和归档(PostgreSQL)是两回事,别让前者连累后者</b>:
-     * Cassandra 抖一下(节点重启 / 网络闪断)就把整轮对话从「完整留档」里抹掉,太亏了 ——
-     * 归档是给人看的全量历史,记忆只是给模型当上下文的近场窗口,没了顶多丢上下文。
-     *
-     * <p>而且这个方法跑在 SSE 的回调里:异常往上抛会被 reactor 当成「流失败」——
-     * 前端明明已经收到完整回答了,却又收到一个 error 事件,凭空多一个「出错了」。
+     * <p>具体写到哪儿由 {@link ChatTurnRecorder} 按端口分发(记忆 / 归档),
+     * 本类不关心「谁收不收这一轮」的规则。
      */
     public void remember(String chatId, String userMessage, String assistantAnswer, TurnMeta meta) {
-        try {
-            chatMemory.add(chatId, List.of(
-                    new UserMessage(userMessage),
-                    new AssistantMessage(assistantAnswer)));
-        } catch (RuntimeException e) {
-            // 记一条 WARN 就往下走:归档照写,这一轮在历史里不会丢
-            log.warn("[chat-memory] 写回记忆失败,chatId={}: {}", chatId, e.getMessage());
-        }
-        archive(chatId, userMessage, assistantAnswer, meta, ChatSessionService.STATUS_COMPLETED);
+        this.turnRecorder.record(new TurnRecord(chatId, userMessage, assistantAnswer, meta,
+                ChatSessionService.STATUS_COMPLETED));
     }
 
     /**
      * 组装本次请求的 spec —— 消息的<b>角色</b>在这一步定下来。
      *
-     * <p>ChatClient 拼 Prompt 的顺序固定:[system 消息] + [messages(...) 里的历史] + [user 本轮提问]。
+     * <p>委托给 {@link ChatPromptFactory}:「请求长什么样」只有它说了算,
+     * 这样 {@code /chat/completion} 和 {@code /v2/ai/**} 发给模型的请求才是同一套。
      *
      * @param history 历史对话(记忆里存的只有干净的正文)
      * @param system  本次请求的系统角色(空 → 用全局默认身份)
@@ -107,19 +111,7 @@ public class ChatSupport {
      */
     public ChatClient.ChatClientRequestSpec spec(List<Message> history, String system, String message,
                                                  List<Object> tools) {
-        ChatClient.ChatClientRequestSpec spec = chatClient.prompt()
-                .messages(history)
-                .system(ChatClientConfig.composeSystem(system))
-                .user(message)
-                // 工具调用预算:每次请求一个新的计数(见 ToolCallBudget 的说明)
-                .toolContext(ToolCallBudget.newContext(toolProps.getMaxCallsPerRequest(),
-                        toolProps.getMaxToolCallMillis()));
-
-        // ⚠️ tools 一个都不开时不要调 .tools(...):不传就是「模型看不到任何工具」。
-        if (tools != null && !tools.isEmpty()) {
-            spec.tools(tools.toArray());
-        }
-        return spec;
+        return this.promptFactory.build(this.chatClient, null, history, system, message, tools);
     }
 
     /**
@@ -139,7 +131,7 @@ public class ChatSupport {
             answer = ChatContentSupport.requireAnswer(cr);
         } catch (RuntimeException e) {
             // 模型没吐出正文(多半是思考链吃光了 max_tokens)—— 这一轮记成「中断」,别当成成功归档
-            archive(chatId, message, "", meta, ChatSessionService.STATUS_INTERRUPTED);
+            archiveFailure(chatId, message, meta, ChatSessionService.STATUS_INTERRUPTED);
             throw e;
         }
         remember(chatId, message, answer, meta);
@@ -170,24 +162,49 @@ public class ChatSupport {
                     }
                 });
 
-        SseChatSupport.pump(
-                flux,
-                emitter,
-                // 流正常结束 → 只把正文写回记忆 + 归档
-                answer -> remember(chatId, message, answer, metaRef.get()),
-                // 一条正文都没有 → 记日志(前端已经收到 error 事件了),这一轮按「中断」归档
-                reason -> {
-                    log.warn("[stream] 没有正文输出,chatId={} finishReason={} → {}",
-                            chatId, reason, ChatContentSupport.emptyAnswerTip(reason));
-                    archive(chatId, message, "", metaRef.get(), ChatSessionService.STATUS_INTERRUPTED);
-                },
-                // 流报错(上游挂了 / 连接断了)→ 这一轮按「出错」归档
-                error -> {
-                    log.warn("[stream] 调用出错,chatId={}: {}", chatId, error.getMessage());
-                    archive(chatId, message, "", metaRef.get(), ChatSessionService.STATUS_ERROR);
-                });
+        SseChatSupport.pump(flux, emitter,
+                turnHandler(chatId, message, metaRef::get, "[stream]"));
 
         return emitter;
+    }
+
+    /**
+     * 一轮对话的收尾动作(完成 / 没正文 / 出错)—— 各条对话路径共用同一份实现。
+     *
+     * <p>⚠️ 元信息用 {@link Supplier} 而不是直接传值:token 数和模型名只有流跑完才知道,
+     * 所以这里传的是「到时候去拿」的引用,不是当下的快照。
+     *
+     * @param chatId      会话 ID
+     * @param userMessage 本轮的用户提问
+     * @param meta        这一轮的元信息(流结束时才有值)
+     * @param logTag      日志前缀(区分是哪条路径的)
+     * @return 交给 {@link SseChatSupport#pump} 的收尾动作
+     */
+    public TurnHandler turnHandler(String chatId, String userMessage,
+                                   Supplier<TurnMeta> meta, String logTag) {
+        return new TurnHandler() {
+
+            @Override
+            public void onAnswer(String answer) {
+                // 流正常结束 → 正文写回记忆 + 归档
+                remember(chatId, userMessage, answer, meta.get());
+            }
+
+            @Override
+            public void onEmpty(String reason) {
+                // 一条正文都没有 → 记日志(前端已经收到 error 事件了),这一轮按「中断」归档
+                log.warn("{}没有正文输出,chatId={} finishReason={} → {}",
+                        logTag, chatId, reason, ChatContentSupport.emptyAnswerTip(reason));
+                archiveFailure(chatId, userMessage, meta.get(), ChatSessionService.STATUS_INTERRUPTED);
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                // 流报错(上游挂了 / 连接断了)→ 这一轮按「出错」归档
+                log.warn("{}调用出错,chatId={}: {}", logTag, chatId, error.getMessage());
+                archiveFailure(chatId, userMessage, meta.get(), ChatSessionService.STATUS_ERROR);
+            }
+        };
     }
 
     /**
@@ -201,22 +218,9 @@ public class ChatSupport {
      * @param status      见 {@code ChatSessionService.STATUS_*}
      */
     public void archiveFailure(String chatId, String userMessage, TurnMeta meta, String status) {
-        archive(chatId, userMessage, "", meta, status);
-    }
-
-    /**
-     * 归档到 PostgreSQL —— <b>失败只记日志</b>。
-     *
-     * <p>数据库挂了只该丢归档,不该让用户的对话报 500 —— 所以这里吞掉异常。
-     */
-    private void archive(String chatId, String userMessage, String assistantAnswer,
-                         TurnMeta meta, String status) {
-        try {
-            sessions.record(chatId, userMessage, assistantAnswer,
-                    (meta == null) ? TurnMeta.empty() : meta, status);
-        } catch (RuntimeException e) {
-            log.warn("[chat-session] 归档失败 chatId={} status={}: {}", chatId, status, e.getMessage());
-        }
+        // 失败轮次没有正文;记忆那侧自己会跳过(只收成功轮次),归档这侧照收(要留痕)
+        this.turnRecorder.record(new TurnRecord(chatId, userMessage, "",
+                (meta == null) ? TurnMeta.empty() : meta, status));
     }
 
     /**

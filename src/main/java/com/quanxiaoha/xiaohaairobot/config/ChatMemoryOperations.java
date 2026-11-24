@@ -6,7 +6,9 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 聊天记忆的「操作层」 —— 在 {@link ChatMemoryRepository} 之上补「回滚最后一轮」这个动作。
@@ -36,6 +38,27 @@ public class ChatMemoryOperations {
      */
     public List<Message> findByConversationId(String conversationId) {
         return repository.findByConversationId(conversationId);
+    }
+
+    /**
+     * 读某个会话的记忆窗口,并转成「人能看懂」的形状(role + content)。
+     *
+     * <p>这是<b>模型这一轮实际看到的上下文</b>(滑动窗口里最近的那些消息)——
+     * 和 {@code GET /v2/ai/chats/{uuid}} 返回的 PostgreSQL 完整归档不是一回事:
+     * 归档是全量历史,记忆窗口只留最近 N 条。
+     *
+     * @param conversationId 会话 ID
+     * @return 窗口里的消息(会话不存在时返回空列表)
+     */
+    public List<Map<String, Object>> viewByConversationId(String conversationId) {
+        return repository.findByConversationId(conversationId).stream()
+                .map(message -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("role", message.getMessageType().name().toLowerCase());
+                    item.put("content", message.getText() == null ? "" : message.getText());
+                    return item;
+                })
+                .toList();
     }
 
     /**

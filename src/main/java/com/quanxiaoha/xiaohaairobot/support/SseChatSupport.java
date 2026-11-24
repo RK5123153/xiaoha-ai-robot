@@ -67,6 +67,21 @@ public final class SseChatSupport {
     }
 
     /**
+     * 订阅模型流并把分片推给浏览器 —— 收尾动作交给一个具名的 {@link TurnHandler}。
+     *
+     * <p>这是<b>推荐</b>的用法:三种结局(完成 / 没正文 / 出错)各有固定含义,
+     * 收尾动作(写记忆 / 归档)只有一处实现(见 {@code ChatSupport#turnHandler}),
+     * 各条对话路径不用各写一份。
+     *
+     * @param flux     模型流
+     * @param emitter  要往哪个 emitter 上推
+     * @param handler  这一轮的收尾动作
+     */
+    public static void pump(Flux<ChatResponse> flux, SseEmitter emitter, TurnHandler handler) {
+        pump(flux, emitter, handler::onAnswer, handler::onEmpty, handler::onError);
+    }
+
+    /**
      * 订阅模型流并把分片推给浏览器 —— 多带一个「出错了」的回调。
      *
      * <p>流异常时(上游 500 / 连接断了)既没有正文也没有结束原因,前两个回调都不会被调用;

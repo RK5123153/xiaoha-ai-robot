@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -48,6 +49,23 @@ public class AdminController {
         int before = memoryOps.findByConversationId(chatId).size();
         memoryOps.deleteByConversationId(chatId);
         return Map.of("chatId", chatId, "deletedMessages", before);
+    }
+
+    /**
+     * 看某个 chatId 的<b>记忆窗口</b> —— 模型这一轮实际看到的上下文。
+     *
+     * <p>和 {@code GET /v2/ai/chats/{uuid}} 的区别:那个返回 PostgreSQL 里的<b>完整归档</b>
+     * (全量历史,给人看);这个返回<b>滑动窗口里最近的那些消息</b>(模型真正吃进去的部分)。
+     * 「记忆有没有生效」「为什么模型像不记得上一句」,看这个接口最直接。
+     */
+    @GetMapping("/chats/{chatId}/memory")
+    public Map<String, Object> viewMemory(@PathVariable String chatId) {
+        List<Map<String, Object>> messages = memoryOps.viewByConversationId(chatId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("chatId", chatId);
+        result.put("messageCount", messages.size());
+        result.put("messages", messages);
+        return result;
     }
 
     /**
