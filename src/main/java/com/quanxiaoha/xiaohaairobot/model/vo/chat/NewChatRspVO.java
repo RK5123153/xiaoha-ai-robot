@@ -18,9 +18,9 @@ public class NewChatRspVO {
     private String summary;
 
     /**
-     * 会话 uuid —— 后续这个对话里的每条消息都挂在这个 uuid 下面。
+     * 会话 uuid —— 后续每条消息都挂在它下面。
      *
-     * <p>它同时也是前端传给聊天接口({@code ?chatId=})的会话标识:Cassandra 的上下文窗口、
+     * <p>它也是前端传给聊天接口的会话标识({@code ?chatId=}):Cassandra 的上下文窗口和
      * PostgreSQL 的 {@code t_chat.uuid} 用的都是这一个值。
      */
     private String uuid;

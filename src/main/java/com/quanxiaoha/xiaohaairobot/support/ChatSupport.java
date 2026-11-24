@@ -62,7 +62,7 @@ public class ChatSupport {
         this.sseProps = sseProps;
         this.toolProps = toolProps;
         this.sessions = sessions;
-        this.defaultModelName = resolveDefaultModelName(catalog);
+        this.defaultModelName = (catalog == null) ? null : catalog.resolveDefaultModel();
     }
 
     /** 读历史对话;chatId 不存在时返回空列表 */
@@ -217,15 +217,5 @@ public class ChatSupport {
             model = defaultModelName;
         }
         return new TurnMeta(model, tokens);
-    }
-
-    /**
-     * 取默认 provider 的默认模型名 —— 归档时给「provider 没回传模型名」兜底。
-     *
-     * <p>本项目这一条对话路径用的是默认 ChatClient(它绑定的是 default-provider 的 default-model),
-     * 所以这个名字就是实际在用的模型。
-     */
-    private static String resolveDefaultModelName(ModelCatalogProperties catalog) {
-        return (catalog == null) ? null : catalog.resolveDefaultModel();
     }
 }

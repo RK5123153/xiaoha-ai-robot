@@ -44,17 +44,10 @@ public class ChatSessionService {
     public static final String STATUS_ERROR = "error";
 
     /**
-     * 摘要最长多少字 —— 太长的提问当摘要没意义。
+     * 摘要最长多少字 —— 别调大:{@code t_chat.summary} 是 {@code varchar(60)},超了插入会报错。
      *
-     * <p>⚠️ <b>别调大</b>:{@code t_chat.summary} 是 {@code varchar(60)},超了插入直接报
-     * 「value too long for type character varying(60)」。而归档失败是<b>静默</b>的
-     * (见 {@code ChatSupport#archive}:只记一条 WARN),所以一旦这里和列宽对不上,
-     * 首条提问比较长的会话就<b>整轮都不会被归档</b>。
-     * 想让摘要更长,先改列宽({@code ALTER TABLE t_chat ALTER COLUMN summary TYPE varchar(200)}),
-     * 再把这个常量调大 —— 两边必须一起动。
-     *
-     * <p>新建对话({@code POST /chat/new})和「首轮对话时补建会话头」<b>共用这一个长度</b>:
-     * 两处摘要长度不一样的话,会话列表里会出现「有的摘要短、有的长」的不一致。
+     * <p>而归档失败是<b>静默</b>的(见 {@code ChatSupport#archive}:只记一条 WARN),
+     * 结果是首条提问一长,整轮对话都不进归档。
      */
     public static final int SUMMARY_MAX_LENGTH = 60;
 
@@ -136,18 +129,11 @@ public class ChatSessionService {
     /**
      * 新建一个会话 —— 只建「会话头」,还没有任何消息。
      *
-     * <p>前端点「开启新对话」时走这条路径:先拿到 uuid + 摘要,会话立刻出现在列表里,
-     * 之后这个 uuid 下的每轮对话都会由 {@link #record} 归档。
-     *
-     * <p>⚠️ 这里<b>只写会话头</b>,不写用户那条提问:提问是聊天接口归档时写的,
-     * 两处都写历史里就会出现两条一样的提问。
-     *
      * @param uuid    会话 uuid(调用方生成)
      * @param summary 会话摘要(首条提问的前若干字)
      */
     public void createSession(String uuid, String summary) {
-        // ⚠️ model 列是 NOT NULL(数据库默认值 'deepseek-chat' 是老默认值,和现在的默认模型对不上),
-        //    所以这里显式写配置的默认模型名,别让数据库默认值兜底。
+        // ⚠️ model 列 NOT NULL,库里的默认值 'deepseek-chat' 是老默认值 —— 显式写配置的默认模型名
         insertChatRow(uuid, summary, defaultModelName);
     }
 
@@ -187,11 +173,7 @@ public class ChatSessionService {
                 .build());
     }
 
-    /**
-     * 摘要 = 首条提问的前若干字;提问是空的就留空(列可空)。
-     *
-     * <p>截断规则见 {@link StringUtil#truncate} —— 新建对话那条路径也调它,两边长度一致。
-     */
+    /** 摘要 = 首条提问的前若干字;提问是空的就留空(列可空) */
     private static String summaryOf(String userMessage) {
         String summary = StringUtil.truncate(userMessage, SUMMARY_MAX_LENGTH);
         return summary.isEmpty() ? null : summary;
@@ -216,11 +198,7 @@ public class ChatSessionService {
     }
 
     /**
-     * 这个会话是否存在(建过会话头就算存在)。
-     *
-     * <p>用来区分「<b>没有这个会话</b>」和「<b>会话在,但还没发过问</b>」:新建对话
-     * ({@code POST /chat/new})建出来的会话就是后者 —— 查它的历史应该是个空列表,
-     * 而不是「会话不存在」。
+     * 这个会话是否存在(建过会话头就算存在)—— 用来区分「没有这个会话」和「会话在、但还没发过问」。
      *
      * @param chatUuid 会话 uuid
      */

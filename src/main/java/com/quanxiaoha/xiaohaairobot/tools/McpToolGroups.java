@@ -231,18 +231,6 @@ public class McpToolGroups {
         return toolCallbacks.get(toolName);
     }
 
-    /** 这个名字是不是「某个分组」或「某个 MCP 工具」 */
-    public boolean isKnown(String name) {
-        return groups.containsKey(name) || toolCallbacks.containsKey(name);
-    }
-
-    /** 分组名 + 单个工具名(报错时列给调用方看) */
-    public List<String> knownNames() {
-        List<String> names = new ArrayList<>(groups.keySet());
-        names.addAll(toolCallbacks.keySet());
-        return names;
-    }
-
     /** 所有单个 MCP 工具的名字(不含分组名) */
     public List<String> knownToolNames() {
         return List.copyOf(toolCallbacks.keySet());

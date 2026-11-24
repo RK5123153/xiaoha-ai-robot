@@ -17,10 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
  * 新建对话接口 —— 前端点「开启新对话」后发出第一条提问时调它。
  *
  * <p>返回的 {@code uuid} 就是这个对话的唯一标识:前端把它当 {@code ?chatId=} 传给聊天接口,
- * 之后这个对话里的每条消息都会挂在它下面(Cassandra 的上下文窗口 + PostgreSQL 的完整归档)。
- *
- * <p>⚠️ 成功响应体是统一信封({@link Response}),<b>失败</b>响应体仍是 Spring 默认形状
- * (timestamp/status/error/message/path)—— 见 {@code ApiExceptionHandler} 的说明,别改形状。
+ * 之后每条消息都挂在它下面(Cassandra 的上下文窗口 + PostgreSQL 的完整归档)。
  */
 @RestController
 @RequestMapping("/chat")

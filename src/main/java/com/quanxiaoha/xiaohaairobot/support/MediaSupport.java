@@ -16,7 +16,6 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Base64;
-import java.util.Locale;
 
 /**
  * 图片来源解析 —— 把「一个字符串」或「一个上传文件」变成 Spring AI 的 {@link Media},顺带推断 MIME 类型、校验类型与大小。

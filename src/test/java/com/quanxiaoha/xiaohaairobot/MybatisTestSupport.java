@@ -95,11 +95,8 @@ public final class MybatisTestSupport {
     }
 
     /**
-     * 一份最小可用的模型配置 —— 和 application-models.yml 里的默认值对齐
-     * (default-provider=minimax,default-model=MiniMax-M3)。
-     *
-     * <p>给 {@code ChatSessionService} 用:新建会话时要拿默认模型名填 {@code t_chat.model}
-     * (那一列是 NOT NULL,不能留空)。
+     * 一份最小可用的模型配置(和 application-models.yml 的默认值对齐)——
+     * 给 {@code ChatSessionService} 用:新建会话时要拿默认模型名填 {@code t_chat.model}。
      */
     public static ModelCatalogProperties catalog() {
         ModelCatalogProperties catalog = new ModelCatalogProperties();

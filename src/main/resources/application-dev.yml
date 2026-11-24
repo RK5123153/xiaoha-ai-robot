@@ -23,8 +23,7 @@ spring:
       max-lifetime: 1800000 # 连接最大存活时间(毫秒)
       minimum-idle: 5 # 最小空闲连接数
       maximum-pool-size: 20 # 最大连接池大小
-      connection-test-query: SELECT 1 # 连接测试查询
-      validation-timeout: 5000 # 验证连接的有效性
+      validation-timeout: 5000 # 连接校验超时(毫秒)
 
   # ── Cassandra(聊天记忆存储)──
   # 默认值指向本机的 Cassandra 虚拟机;换机器用环境变量覆盖:export CASSANDRA_CONTACT_POINTS=192.168.100.101:9042

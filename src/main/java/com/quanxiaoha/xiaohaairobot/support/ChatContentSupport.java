@@ -74,27 +74,6 @@ public final class ChatContentSupport {
     }
 
     /**
-     * 同步响应里被分离出去的思考内容(仅用于服务端日志留痕,不返回给前端)。
-     *
-     * <p>Anthropic 非流式下,思考 Generation 的特征是 properties 里带 {@code signature}。
-     */
-    public static String extractThinking(ChatResponse cr) {
-        if (cr == null || cr.getResults() == null) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (Generation g : cr.getResults()) {
-            AssistantMessage o = g.getOutput();
-            if (o == null || o.getMetadata() == null) continue;
-            if (!o.getMetadata().containsKey("signature")) continue;
-            if (o.getText() != null) {
-                sb.append(o.getText());
-            }
-        }
-        return sb.toString();
-    }
-
-    /**
      * 取模型的结束原因(stop_reason),例如 {@code end_turn} / {@code max_tokens}。
      *
      * <p>Anthropic 下它挂在最后一个 Generation 上;⚠️ 取 {@code getResults()} 的最后一个,不能用 {@code getResult()},否则非流式路径取不到值,「被 max_tokens 截断」的诊断会丢。拿不到时返回 null(别当成 "max_tokens")。

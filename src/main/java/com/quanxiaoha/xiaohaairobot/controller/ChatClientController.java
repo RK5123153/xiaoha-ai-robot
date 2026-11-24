@@ -1,13 +1,9 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
-import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.ChatMemoryOperations;
 import com.quanxiaoha.xiaohaairobot.config.FeedbackRepository;
-import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.ChatSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
-import com.quanxiaoha.xiaohaairobot.config.ToolProperties;
-import com.quanxiaoha.xiaohaairobot.tools.ToolCallBudget;
 import com.quanxiaoha.xiaohaairobot.tools.ToolRegistry;
 import com.quanxiaoha.xiaohaairobot.tools.ToolRegistry.ToolInfo;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -16,8 +12,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AbstractMessage;
 import org.springframework.ai.chat.messages.Message;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,7 +21,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayList;
@@ -69,11 +62,6 @@ public class ChatClientController {
     /** 工具注册表 —— 把 {@code ?tools=xxx} 解析成真正要交给模型的工具 */
     @Resource
     private ToolRegistry toolRegistry;
-
-    /** 工具相关配置(默认开启哪些工具、单次请求最多调几次) */
-    @Resource
-    private ToolProperties toolProps;
-
 
     /**
      * 普通对话:一次性返回结果

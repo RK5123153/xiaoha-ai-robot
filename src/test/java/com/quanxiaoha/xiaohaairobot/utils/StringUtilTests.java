@@ -9,8 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@link StringUtil} 的单元测试 —— 不起 Spring 上下文。
  *
- * <p>摘要截取的规则被「新建对话」和「归档时补建会话头」共用,这里把它钉死:
- * 空输入返回空串、超长截断加省略号、首尾空白要去掉。
+ * <p>摘要截取的规则被「新建对话」和「归档时补建会话头」共用,这里把它钉死。
  */
 class StringUtilTests {
 

@@ -1,6 +1,5 @@
 package com.quanxiaoha.xiaohaairobot.config;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quanxiaoha.xiaohaairobot.support.JsonSupport;
 import org.springframework.beans.factory.annotation.Value;
@@ -14,9 +13,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * 用户反馈(点赞/点踩)的存储 —— 追加写的 JSONL 文件(一行一个 JSON 对象)。
@@ -72,31 +69,6 @@ public class FeedbackRepository {
                         StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             } catch (IOException e) {
                 throw new RuntimeException("Failed to append feedback: " + file, e);
-            }
-        }
-    }
-
-    /**
-     * 读出全部反馈(测试/查看用);某一行解析失败就跳过那一行,坏数据不该让整个接口挂掉。
-     */
-    public List<Map<String, Object>> findAll() {
-        if (!Files.exists(file)) return List.of();
-        synchronized (lock) {
-            try {
-                TypeReference<Map<String, Object>> typeRef = new TypeReference<>() {};
-                return Files.readAllLines(file, StandardCharsets.UTF_8).stream()
-                        .filter(line -> !line.isBlank())
-                        .map(line -> {
-                            try {
-                                return mapper.readValue(line, typeRef);
-                            } catch (IOException e) {
-                                return null;
-                            }
-                        })
-                        .filter(Objects::nonNull)
-                        .toList();
-            } catch (IOException e) {
-                return List.of();
             }
         }
     }

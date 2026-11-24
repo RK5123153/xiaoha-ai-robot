@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>验的是「新建对话」这件事的完整效果:发一个 uuid、算出摘要、把会话头写进 {@code t_chat}。
  *
- * <p>⚠️ 测试数据用 {@code it-} 前缀的 uuid,每个用例结束都删掉,不污染库里的存量数据。
+ * <p>⚠️ 测试数据用 {@code it-} 前缀的 uuid,每个用例结束都删掉,不污染存量数据。
  */
 class ChatServiceTests {
 

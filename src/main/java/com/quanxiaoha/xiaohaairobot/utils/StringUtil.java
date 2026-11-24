@@ -3,12 +3,12 @@ package com.quanxiaoha.xiaohaairobot.utils;
 /**
  * 字符串工具类 —— 摘要截取这类小工具都放这儿。
  *
- * <p>⚠️ 摘要截取<b>只有这一处实现</b>:新建对话({@code POST /chat/new})和「首轮对话时补建会话头」
- * 都调它,否则会话列表里会出现「有的摘要 20 字、有的 200 字」的不一致。
+ * <p>⚠️ 摘要截取<b>只有这一处实现</b>:新建对话和「首轮对话时补建会话头」都调它,
+ * 两处摘要长度不一样的话,会话列表里的摘要会忽长忽短。
  */
 public final class StringUtil {
 
-    /** 截断了就补这个省略号(和会话列表里已有的摘要保持一致) */
+    /** 截断了就补这个省略号 */
     public static final String ELLIPSIS = "…";
 
     private StringUtil() {
@@ -36,7 +36,6 @@ public final class StringUtil {
             return trimmed;
         }
         if (maxLength == 1) {
-            // 只留得下一个字的位置 → 全给省略号
             return ELLIPSIS;
         }
         return trimmed.substring(0, maxLength - 1) + ELLIPSIS;

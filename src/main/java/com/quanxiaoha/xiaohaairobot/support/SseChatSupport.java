@@ -17,9 +17,6 @@ import java.util.function.Consumer;
  */
 public final class SseChatSupport {
 
-    private static final org.slf4j.Logger logger =
-            org.slf4j.LoggerFactory.getLogger(SseChatSupport.class);
-
     private SseChatSupport() {
     }
 

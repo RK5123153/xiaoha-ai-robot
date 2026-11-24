@@ -41,8 +41,7 @@ public class ModelCatalogProperties {
     /**
      * 默认 provider 的默认模型名 —— 拿不到时返回 null。
      *
-     * <p>用在两处:归档时给「provider 没回传模型名」兜底(见 {@code ChatSupport}),
-     * 以及新建会话时先给空会话记一个模型名(见 {@code ChatSessionService#createSession})。
+     * <p>用在两处:归档时给「provider 没回传模型名」兜底,以及新建会话时给空会话记一个模型名。
      */
     public String resolveDefaultModel() {
         if (defaultProvider == null || defaultProvider.isBlank()) {
