@@ -75,11 +75,23 @@ public class ChatSupport {
      * 写回记忆:只写「本轮提问 + 本轮正文」,思考链永不落盘。
      *
      * <p>同时把这一轮归档到 PostgreSQL(完整留档)。
+     *
+     * <p>⚠️ <b>记忆(Cassandra)和归档(PostgreSQL)是两回事,别让前者连累后者</b>:
+     * Cassandra 抖一下(节点重启 / 网络闪断)就把整轮对话从「完整留档」里抹掉,太亏了 ——
+     * 归档是给人看的全量历史,记忆只是给模型当上下文的近场窗口,没了顶多丢上下文。
+     *
+     * <p>而且这个方法跑在 SSE 的回调里:异常往上抛会被 reactor 当成「流失败」——
+     * 前端明明已经收到完整回答了,却又收到一个 error 事件,凭空多一个「出错了」。
      */
     public void remember(String chatId, String userMessage, String assistantAnswer, TurnMeta meta) {
-        chatMemory.add(chatId, List.of(
-                new UserMessage(userMessage),
-                new AssistantMessage(assistantAnswer)));
+        try {
+            chatMemory.add(chatId, List.of(
+                    new UserMessage(userMessage),
+                    new AssistantMessage(assistantAnswer)));
+        } catch (RuntimeException e) {
+            // 记一条 WARN 就往下走:归档照写,这一轮在历史里不会丢
+            log.warn("[chat-memory] 写回记忆失败,chatId={}: {}", chatId, e.getMessage());
+        }
         archive(chatId, userMessage, assistantAnswer, meta, ChatSessionService.STATUS_COMPLETED);
     }
 

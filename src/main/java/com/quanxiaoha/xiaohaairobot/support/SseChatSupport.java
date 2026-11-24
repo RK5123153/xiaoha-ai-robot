@@ -1,5 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -20,6 +22,8 @@ import java.util.function.Consumer;
  * (在 SSE 的解析器里读不到),要么只看到一段被截断的流 —— 两种都看不出「到底哪错了」。
  */
 public final class SseChatSupport {
+
+    private static final Logger log = LoggerFactory.getLogger(SseChatSupport.class);
 
     private SseChatSupport() {
     }
@@ -73,6 +77,10 @@ public final class SseChatSupport {
      * 走 ChatClient 的({@code StreamAnswerAdvisor} 在 advisor 链里打了)。
      * 谁构造流谁负责打,这里再打一遍就是同一份回答打两次。
      *
+     * <p><b>回调在流收尾之后才被调用</b>:{@code emitter.complete()} 先执行,
+     * 三个回调(写记忆 / 写归档)都在它之后跑。回调里是要落库的(阻塞操作),
+     * 放在 complete 之前的话前端就得等数据库写完才知道「这轮结束了」。
+     *
      * @param flux      模型流
      * @param emitter   要往哪个 emitter 上推
      * @param onAnswer  流正常结束且有正文时的回调
@@ -110,23 +118,30 @@ public final class SseChatSupport {
                             } catch (IOException e) {
                                 // 客户端断开时这里会抛,完成 emitter 让资源释放
                                 emitter.completeWithError(e);
+                            } catch (IllegalStateException e) {
+                                // ⚠️ emitter 已经收尾(上一次断连时 completeWithError 过)→ 忽略这一片。
+                                //    别让它冒到 reactor 那儿:那会把这一轮记成「出错」,
+                                //    可模型其实好好答完了 —— 归档里的状态就不准了。
+                                log.debug("[sse] emitter 已收尾,忽略后续分片: {}", e.getMessage());
                             }
                         },
                         // 流异常 → 补发一个 error 事件,再正常收尾
                         error -> {
-                            if (onError != null) {
-                                onError.accept(error);
-                            }
                             // ⚠️ 别用 completeWithError:那会把异常抛回容器,
                             //    前端在 SSE 里读到的就只剩一段被截断的流(或者一个 500 JSON 体),
                             //    压根不知道发生了什么。补一个 error 事件,前端才拿得到原因。
                             try {
                                 emitter.send(SseEmitter.event().name("error")
                                         .data(StreamPayload.envelope(ChatContentSupport.errorTip(error))));
-                            } catch (IOException e) {
-                                // 客户端已经断开,忽略
+                            } catch (IOException | IllegalStateException e) {
+                                // 客户端已经断开(IOException),或者 emitter 已经收尾(IllegalStateException)—— 忽略
                             }
+                            // ⚠️ 先把流收尾,再做归档:归档要写 Cassandra + PostgreSQL,是阻塞的,
+                            //    前端不该等着数据库写完才知道「这轮结束了」。
                             emitter.complete();
+                            if (onError != null) {
+                                onError.accept(error);
+                            }
                         },
                         () -> {
                             String answer = body.toString();
@@ -138,19 +153,24 @@ public final class SseChatSupport {
                                 try {
                                     emitter.send(SseEmitter.event().name("error")
                                             .data(StreamPayload.envelope(tip)));
-                                } catch (IOException e) {
+                                } catch (IOException | IllegalStateException e) {
                                     // 客户端已经断开,忽略
                                 }
+                                // 先收尾再归档(见下面的注释)
+                                emitter.complete();
                                 if (onEmpty != null) {
                                     onEmpty.accept(reason);
                                 }
-                                emitter.complete();
                                 return;
                             }
+                            // ⚠️ 顺序很关键:先 complete 再归档。
+                            //    归档(写 Cassandra 记忆 + PostgreSQL 归档)是阻塞的数据库操作,
+                            //    放在 complete 之前的话,浏览器要等两次写库完成才知道流结束了 ——
+                            //    数据库慢 = 这一轮就白等;数据库卡住 = SSE 连接一直吊着(直到 5 分钟超时)。
+                            emitter.complete();
                             if (onAnswer != null) {
                                 onAnswer.accept(answer);
                             }
-                            emitter.complete();
                         }
                 );
     }
