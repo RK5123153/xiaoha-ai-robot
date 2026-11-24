@@ -49,7 +49,8 @@ class MultimodalModelResolverTests {
     private static MultimodalModelResolver resolver(ModelCatalogProperties catalog, MultimodalProperties multimodal) {
         // ChatModelRegistry 只 new ChatModel 对象,不联网,传个假 key 就行
         ChatModelRegistry registry = new ChatModelRegistry(catalog);
-        ChatModelRouter router = new ChatModelRouter(catalog, registry);
+        // 数据库模型清单(t_ai_model)这里给个「永远查不到」的桩 —— 本测试只关心多模态路由,不该连数据库
+        ChatModelRouter router = new ChatModelRouter(catalog, registry, code -> java.util.Optional.empty());
         return new MultimodalModelResolver(router, catalog, multimodal);
     }
 

@@ -1,0 +1,150 @@
+package com.quanxiaoha.xiaohaairobot.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.quanxiaoha.xiaohaairobot.MybatisTestSupport;
+import com.quanxiaoha.xiaohaairobot.domain.dos.ChatDO;
+import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
+import com.quanxiaoha.xiaohaairobot.service.ChatSessionService.TurnMeta;
+import org.apache.ibatis.session.SqlSession;
+import org.apache.ibatis.session.SqlSessionFactory;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * {@link ChatSessionService} 的集成测试 —— 连的是真 PostgreSQL。
+ *
+ * <p>验的是「归档一轮对话」这件事的完整效果:会话头建好、两条消息落进去、计数累加、状态写对。
+ *
+ * <p>⚠️ 测试数据用 {@code it-} 前缀的 uuid,每个用例结束都删掉,不污染库里的存量数据。
+ */
+class ChatSessionServiceTests {
+
+    private static SqlSessionFactory factory;
+
+    private String testUuid;
+
+    @BeforeAll
+    static void setUp() throws Exception {
+        factory = MybatisTestSupport.sessionFactory();
+    }
+
+    @AfterEach
+    void cleanUp() {
+        if (testUuid == null) {
+            return;
+        }
+        try (SqlSession session = factory.openSession()) {
+            session.getMapper(ChatMapper.class)
+                    .delete(new LambdaQueryWrapper<ChatDO>().eq(ChatDO::getUuid, testUuid));
+            session.commit();
+        } finally {
+            testUuid = null;
+        }
+    }
+
+    /** 用真 Mapper 搭一个 service(不依赖 Spring 代理,事务由测试自己 commit) */
+    private ChatSessionService service(SqlSession session) {
+        return new ChatSessionService(
+                session.getMapper(ChatMapper.class),
+                session.getMapper(ChatMessageMapper.class));
+    }
+
+    @Test
+    @DisplayName("归档一轮对话 → 会话头 + 提问 + 回答都落库,计数正确")
+    void recordTurn() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            service.record(testUuid, "你好呀", "你好呀,我是小哈",
+                    new TurnMeta("deepseek-chat", 128), ChatSessionService.STATUS_COMPLETED);
+            session.commit();
+
+            ChatDO chat = session.getMapper(ChatMapper.class).selectByUuid(testUuid);
+            assertNotNull(chat, "会话头应该被建出来");
+            assertEquals("你好呀", chat.getSummary(), "摘要取首条提问");
+            assertEquals("deepseek-chat", chat.getModel());
+            assertEquals(2, chat.getMessageCount());
+            assertEquals(128, chat.getTotalTokens());
+            assertEquals(Boolean.FALSE, chat.getDeleted());
+
+            List<ChatMessageDO> messages = session.getMapper(ChatMessageMapper.class)
+                    .listByChatUuid(testUuid);
+            assertEquals(2, messages.size());
+            assertEquals(ChatSessionService.ROLE_USER, messages.get(0).getRole());
+            assertEquals("你好呀", messages.get(0).getContent());
+            assertEquals(ChatSessionService.ROLE_ASSISTANT, messages.get(1).getRole());
+            assertEquals("你好呀,我是小哈", messages.get(1).getContent());
+            assertEquals(ChatSessionService.STATUS_COMPLETED, messages.get(1).getStatus());
+            assertEquals(128, messages.get(1).getTokenCount());
+        }
+    }
+
+    @Test
+    @DisplayName("归档失败的一轮 → 状态记成 interrupted,正文留空")
+    void recordInterruptedTurn() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            // 模型没吐出正文(思考链吃光了 max_tokens):回答正文是空串
+            service.record(testUuid, "讲个长故事", "",
+                    new TurnMeta("deepseek-reasoner", null), ChatSessionService.STATUS_INTERRUPTED);
+            session.commit();
+
+            List<ChatMessageDO> messages = session.getMapper(ChatMessageMapper.class)
+                    .listByChatUuid(testUuid);
+            assertEquals(2, messages.size());
+            assertEquals(ChatSessionService.STATUS_INTERRUPTED, messages.get(1).getStatus());
+            assertEquals("", messages.get(1).getContent());
+        }
+    }
+
+    @Test
+    @DisplayName("同一 chatId 连续多轮 → 计数累加,摘要不被覆盖")
+    void recordMultipleTurns() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            service.record(testUuid, "第一句", "第一个回答",
+                    new TurnMeta("deepseek-chat", 100), ChatSessionService.STATUS_COMPLETED);
+            service.record(testUuid, "第二句", "第二个回答",
+                    new TurnMeta("deepseek-chat", 50), ChatSessionService.STATUS_COMPLETED);
+            session.commit();
+
+            ChatDO chat = session.getMapper(ChatMapper.class).selectByUuid(testUuid);
+            assertEquals(4, chat.getMessageCount());
+            assertEquals(150, chat.getTotalTokens());
+            assertEquals("第一句", chat.getSummary(), "摘要取的是第一句,后续轮次不该覆盖它");
+            assertEquals(4, session.getMapper(ChatMessageMapper.class).countByChatUuid(testUuid));
+        }
+    }
+
+    @Test
+    @DisplayName("软删会话 → 从最近列表里消失")
+    void softDelete() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+            service.record(testUuid, "要删掉", "好", TurnMeta.empty(), ChatSessionService.STATUS_COMPLETED);
+            session.commit();
+
+            assertTrue(service.listRecent(50).stream().anyMatch(c -> testUuid.equals(c.getUuid())));
+
+            assertTrue(service.softDelete(testUuid));
+            assertTrue(service.listRecent(50).stream().noneMatch(c -> testUuid.equals(c.getUuid())));
+        }
+    }
+}

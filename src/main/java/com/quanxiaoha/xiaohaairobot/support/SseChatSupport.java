@@ -54,6 +54,26 @@ public final class SseChatSupport {
                             SseEmitter emitter,
                             Consumer<String> onAnswer,
                             Consumer<String> onEmpty) {
+        pump(flux, emitter, onAnswer, onEmpty, null);
+    }
+
+    /**
+     * 订阅模型流并把分片推给浏览器 —— 多带一个「出错了」的回调。
+     *
+     * <p>流异常时(上游 500 / 连接断了)既没有正文也没有结束原因,前两个回调都不会被调用;
+     * 需要知道「这一轮失败了」的调用方用这个重载(比如把失败的对话记进数据库)。
+     *
+     * @param flux      模型流
+     * @param emitter   要往哪个 emitter 上推
+     * @param onAnswer  流正常结束且有正文时的回调
+     * @param onEmpty   流正常结束但没有正文时的回调
+     * @param onError   流异常时的回调(可为 null)
+     */
+    public static void pump(Flux<ChatResponse> flux,
+                            SseEmitter emitter,
+                            Consumer<String> onAnswer,
+                            Consumer<String> onEmpty,
+                            Consumer<Throwable> onError) {
         // 只累积正文,用来判断「模型是不是压根没吐正文」
         StringBuilder body = new StringBuilder();
         // 记下模型的结束原因(max_tokens 截断时能定位问题)
@@ -83,7 +103,12 @@ public final class SseChatSupport {
                             }
                         },
                         // 流异常 → 告诉浏览器出错了(此时不写回记忆,避免落盘半截内容)
-                        emitter::completeWithError,
+                        error -> {
+                            if (onError != null) {
+                                onError.accept(error);
+                            }
+                            emitter.completeWithError(error);
+                        },
                         () -> {
                             String answer = body.toString();
                             // 一条正文分片都没有 = 思考链吃光了 max_tokens(stop_reason=max_tokens),

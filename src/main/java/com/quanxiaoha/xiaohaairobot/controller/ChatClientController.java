@@ -92,11 +92,8 @@ public class ChatClientController {
 
         // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens),
         // 这种情况下直接报错说清楚(前端只能看到空气泡)。
-        String answer = chatSupport.call(history, system, message, toolRegistry.resolve(tools));
-
-        // 只回写正文,不把思考链写进记忆
-        chatSupport.remember(chatId, message, answer);
-        return answer;
+        // 记忆回写(Cassandra)+ 归档(PostgreSQL)由 call() 内部统一做,这里不用再 remember 一次。
+        return chatSupport.call(chatId, history, system, message, toolRegistry.resolve(tools));
     }
 
     /**

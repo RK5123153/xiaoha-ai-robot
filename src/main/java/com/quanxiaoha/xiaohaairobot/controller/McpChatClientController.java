@@ -66,9 +66,8 @@ public class McpChatClientController {
             @RequestParam(value = "system", defaultValue = "") String system,
             @RequestParam(value = "tools", defaultValue = "") String tools) {
         List<Message> history = chatSupport.history(chatId);
-        String answer = chatSupport.call(history, system, message, resolveTools(tools));
-        chatSupport.remember(chatId, message, answer);
-        return answer;
+        // 记忆回写(Cassandra)+ 归档(PostgreSQL)由 call() 内部统一做
+        return chatSupport.call(chatId, history, system, message, resolveTools(tools));
     }
 
     /**

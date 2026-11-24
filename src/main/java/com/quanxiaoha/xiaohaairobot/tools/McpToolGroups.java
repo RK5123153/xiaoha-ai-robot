@@ -101,42 +101,58 @@ public class McpToolGroups {
 
         for (McpSyncClient client : clients) {
             String connName = connectionNameOf(client);
-            // ⚠️ 黑名单在这里生效:被挡掉的工具根本不会发给模型。
-            List<String> deny = props.getMcpToolDeny().getOrDefault(connName, List.of());
-            SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
-                    .mcpClients(List.of(client))
-                    .toolNamePrefixGenerator(gen)
-                    .toolFilter((c, tool) -> !isDenied(tool.name(), deny))
-                    .build();
+            // ⚠️ 整个「连接 + 建工具组」都包在 try 里:某一个 MCP Server 连不上,
+            //    只跳过它自己这一组工具,不能把整个应用拖死 ——
+            //    QQ 头像这种辅助服务挂了,AI 对话本身照常用。
+            //    前提:spring.ai.mcp.client.initialized=false(否则 Spring AI 在自动装配里
+            //    就 initialize() 了,一个连不上 → 整个 List<McpSyncClient> bean 创建失败 → 应用起不来)。
+            try {
+                // 连接放在这里自己做(默认配置下 Spring AI 已经连过了,这里不会重复连)
+                if (!client.isInitialized()) {
+                    client.initialize();
+                }
 
-            // ⚠️ 给每个工具套一层「图片地址体检」:上游改了规则图片地址就会失效
-            //    (QQ 头像的 headimg_d 地址已废弃,一律 400),模型拿到失效地址会渲染出破图。
-            List<String> names = new ArrayList<>();
-            List<ToolCallback> wrapped = new ArrayList<>();
-            for (ToolCallback callback : provider.getToolCallbacks()) {
-                ToolCallback safe = withToolResultGuard(callback, imageUrlGuard);
-                String toolName = safe.getToolDefinition().name();
-                names.add(toolName);
-                wrapped.add(safe);
-                toolCallbacks.put(toolName, safe);
-            }
+                // ⚠️ 黑名单在这里生效:被挡掉的工具根本不会发给模型。
+                List<String> deny = props.getMcpToolDeny().getOrDefault(connName, List.of());
+                SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
+                        .mcpClients(List.of(client))
+                        .toolNamePrefixGenerator(gen)
+                        .toolFilter((c, tool) -> !isDenied(tool.name(), deny))
+                        .build();
 
-            String label = props.getMcpLabels().getOrDefault(connName, connName);
-            String serverName = serverNameOf(client);
-            ToolCallbackProvider safeProvider = () -> wrapped.toArray(new ToolCallback[0]);
-            Group group = new Group(connName, label, serverName, List.copyOf(names), safeProvider);
-            groups.put(connName, group);
-            names.forEach(n -> toolOwner.put(n, group));
+                // ⚠️ 给每个工具套一层「图片地址体检」:上游改了规则图片地址就会失效
+                //    (QQ 头像的 headimg_d 地址已废弃,一律 400),模型拿到失效地址会渲染出破图。
+                List<String> names = new ArrayList<>();
+                List<ToolCallback> wrapped = new ArrayList<>();
+                for (ToolCallback callback : provider.getToolCallbacks()) {
+                    ToolCallback safe = withToolResultGuard(callback, imageUrlGuard);
+                    String toolName = safe.getToolDefinition().name();
+                    names.add(toolName);
+                    wrapped.add(safe);
+                    toolCallbacks.put(toolName, safe);
+                }
 
-            log.info("[mcp] MCP Server '{}'({}) 已连接,{} 个工具: {}", connName, serverName, names.size(), names);
-            // 官方 GitHub MCP Server 没有 PAT 会走 OAuth 设备码认证,无头环境跑不了。
-            if ("github".equals(connName) && (mcpProps == null || isBlank(mcpProps.getGithubPat()))) {
-                log.warn("[mcp] 官方 GitHub MCP Server 没配 GITHUB_PERSONAL_ACCESS_TOKEN —— "
-                        + "它会走 OAuth 设备码流程(无头环境跑不了),GitHub 相关的工具调用会失败。"
-                        + "申请 PAT:https://github.com/settings/personal-access-tokens");
-            }
-            if (!deny.isEmpty()) {
-                log.info("[mcp] '{}' 已屏蔽 {} 类工具(前缀:{})", connName, deny.size(), String.join(", ", deny));
+                String label = props.getMcpLabels().getOrDefault(connName, connName);
+                String serverName = serverNameOf(client);
+                ToolCallbackProvider safeProvider = () -> wrapped.toArray(new ToolCallback[0]);
+                Group group = new Group(connName, label, serverName, List.copyOf(names), safeProvider);
+                groups.put(connName, group);
+                names.forEach(n -> toolOwner.put(n, group));
+
+                log.info("[mcp] MCP Server '{}'({}) 已连接,{} 个工具: {}", connName, serverName, names.size(), names);
+                // 官方 GitHub MCP Server 没有 PAT 会走 OAuth 设备码认证,无头环境跑不了。
+                if ("github".equals(connName) && (mcpProps == null || isBlank(mcpProps.getGithubPat()))) {
+                    log.warn("[mcp] 官方 GitHub MCP Server 没配 GITHUB_PERSONAL_ACCESS_TOKEN —— "
+                            + "它会走 OAuth 设备码流程(无头环境跑不了),GitHub 相关的工具调用会失败。"
+                            + "申请 PAT:https://github.com/settings/personal-access-tokens");
+                }
+                if (!deny.isEmpty()) {
+                    log.info("[mcp] '{}' 已屏蔽 {} 类工具(前缀:{})", connName, deny.size(), String.join(", ", deny));
+                }
+            } catch (Exception e) {
+                // 这个 Server 不可用 → 只跳过它这一组,其余分组照常
+                log.warn("[mcp] MCP Server '{}' 不可用,已跳过这一组工具: {}", connName, e.getMessage());
+                log.debug("[mcp] MCP Server '{}' 失败详情", connName, e);
             }
         }
     }

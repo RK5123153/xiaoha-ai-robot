@@ -1,18 +1,25 @@
 package com.quanxiaoha.xiaohaairobot.config;
 
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties.ProviderConfig;
+import com.quanxiaoha.xiaohaairobot.domain.dos.AiModelDO;
+import com.quanxiaoha.xiaohaairobot.service.ModelCatalog;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * 把 {@code ?model=xxx} 解析成「用哪个 provider 的哪个模型」,供 {@code /ai/**} 和 {@code /v3/ai/**} 共用同一套规则。
  *
- * <p>规则:空 → 默认 provider 的 default-model;是 provider 名 → 该 provider 的 default-model;
- * 是 alias → 该 provider 的真实模型 ID;都不是 → 走默认 provider 并原样当模型 ID 透传。
+ * <p>规则(按顺序):空 → 默认 provider 的 default-model;是 provider 名 → 该 provider 的 default-model;
+ * 是 alias → 该 provider 的真实模型 ID;是数据库模型清单(t_ai_model)里的 code → 该清单指定的 provider + 模型;
+ * 都不是 → 走默认 provider 并原样当模型 ID 透传。
+ *
+ * <p>⚠️ 顺序不能随意调:yml 里的 provider 名和 alias 优先级高于数据库清单 ——
+ *    前端模型选择器给的是清单里的 code,但老代码用的一直是别名,别让数据库改个名就把老调用打翻。
  */
 @Component
 public class ChatModelRouter {
@@ -23,9 +30,14 @@ public class ChatModelRouter {
     /** ChatModel 工厂 */
     private final ChatModelRegistry registry;
 
-    public ChatModelRouter(ModelCatalogProperties catalog, ChatModelRegistry registry) {
+    /** 数据库模型清单(t_ai_model)—— 前端模型选择器的数据源 */
+    private final ModelCatalog modelCatalog;
+
+    public ChatModelRouter(ModelCatalogProperties catalog, ChatModelRegistry registry,
+                           ModelCatalog modelCatalog) {
         this.catalog = catalog;
         this.registry = registry;
+        this.modelCatalog = modelCatalog;
     }
 
     /** 解析结果:用到的 provider 和最终落到 API 的实际模型 ID */
@@ -62,7 +74,18 @@ public class ChatModelRouter {
             }
         }
 
-        // (4) 兜底:走 default-provider,原输入原样作为 model ID 透传
+        // (4) 命中数据库模型清单(t_ai_model)里的 code —— 前端模型选择器给的就是它
+        Optional<AiModelDO> byCode = modelCatalog.findEnabledByCode(input);
+        if (byCode.isPresent()) {
+            AiModelDO m = byCode.get();
+            // ⚠️ 清单里的 provider 必须在 application-models.yml 里有配置(连接参数在那儿),
+            //    否则这个模型根本调不起来 —— 当没命中,继续往下走兜底逻辑。
+            if (m.getProvider() != null && catalog.getModels().containsKey(m.getProvider())) {
+                return new Resolved(m.getProvider(), m.getCode());
+            }
+        }
+
+        // (5) 兜底:走 default-provider,原输入原样作为 model ID 透传
         Resolved fb = resolveDefault();
         return new Resolved(fb.provider(), input);
     }

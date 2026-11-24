@@ -18,6 +18,15 @@ spring:
       include-message: never
       include-exception: false
 
+  # ── PostgreSQL(MyBatis Plus 持久层)──
+  # 没有默认值:生产必须显式给连接串(填错 IP 会直接起不来,不会悄悄把会话写进别处的库)。
+  # 必须是已有 t_chat / t_chat_message / t_ai_model 三张表的库。
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: ${POSTGRES_URL}
+    username: ${POSTGRES_USERNAME}
+    password: ${POSTGRES_PASSWORD}
+
   # ── Cassandra(聊天记忆存储)──
   # 没有默认值:生产必须显式给节点地址(填错 IP 会直接起不来,不会悄悄把聊天记录写到别处)。
   cassandra:

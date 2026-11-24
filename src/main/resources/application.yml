@@ -38,6 +38,12 @@ spring:
         name: xiaoha-ai-robot
         version: 1.0.0
         type: SYNC
+        # ⚠️ 必须关掉 Spring AI 自动装配里的 initialize():它是「一个 Server 连不上
+        #    → 整个 List<McpSyncClient> bean 创建失败 → 整个应用起不来」。
+        #    改成由 McpToolGroups 逐个连接:连不上的那一个只跳过它自己那一组工具,
+        #    其余功能照常(QQ 头像这种辅助服务挂了,不该把 AI 后端一起带走)。
+        #    代价:启动时没连上的 MCP,得重启后端才会被重新纳入。
+        initialized: false
         # 单次 MCP 请求的超时(秒)。地图类接口偶尔慢,别给太紧;GitHub 匿名调用会被限流,偶尔能跑到 60 秒以上。
         request-timeout: 100s
         # 把 MCP 的工具包装成 Spring AI 的 ToolCallback(模型才能调用)
@@ -318,6 +324,16 @@ app:
     allow-credentials: true
     # 预检请求缓存时长(秒),减少 OPTIONS 噪音
     max-age-seconds: 3600
+
+# ── MyBatis Plus(持久层,操作 PostgreSQL)──
+# Mapper 接口在 domain/mapper 包下,由 config/MybatisPlusConfig 的 @MapperScan 扫描。
+mybatis-plus:
+  global-config:
+    # 关掉启动横幅(每次启动刷一屏版本号,没别的信息量)
+    banner: false
+  configuration:
+    # Java 字段驼峰 → 数据库列下划线(chatUuid ↔ chat_uuid);MP 默认就是 true,写出来是为了让后来人知道这层映射靠它
+    map-underscore-to-camel-case: true
 
 # ── OpenAPI 接口文档(Springdoc + Scalar UI)──
 # UI http://localhost:8080/scalar(人看的),spec http://localhost:8080/v3/api-docs(OpenAPI 3.1 JSON);enabled 的开关按环境配:开发开、生产关。

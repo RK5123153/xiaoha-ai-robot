@@ -2,6 +2,26 @@
 # 特点:接口文档全开、错误详情全露、CORS 全放开、密钥带默认值(免配置)。启动:mvn spring-boot:run
 
 spring:
+  # ── PostgreSQL(MyBatis Plus 持久层)──
+  # 会话完整留档(t_chat / t_chat_message)+ 模型清单(t_ai_model)。
+  # ⚠️ 密码写的是默认值,方便克隆下来就能跑;换环境用环境变量覆盖:
+  #    export POSTGRES_URL=jdbc:postgresql://host:5432/robot
+  datasource:
+    driver-class-name: org.postgresql.Driver # 数据库驱动类名
+    url: ${POSTGRES_URL:jdbc:postgresql://192.168.100.101:5432/robot} # 连接 URL
+    username: ${POSTGRES_USERNAME:postgres} # 用户名
+    password: ${POSTGRES_PASSWORD:postgres} # 密码
+    hikari: # HikariCP 连接池配置
+      pool-name: Xiaoha-AIRobot-HikariCP # 自定义连接池名称
+      auto-commit: true # 是否自动提交事务
+      connection-timeout: 30000 # 连接超时时间(毫秒)
+      idle-timeout: 600000 # 空闲连接存活最大时间(毫秒)
+      max-lifetime: 1800000 # 连接最大存活时间(毫秒)
+      minimum-idle: 5 # 最小空闲连接数
+      maximum-pool-size: 20 # 最大连接池大小
+      connection-test-query: SELECT 1 # 连接测试查询
+      validation-timeout: 5000 # 验证连接的有效性
+
   # ── Cassandra(聊天记忆存储)──
   # 默认值指向本机的 Cassandra 虚拟机;换机器用环境变量覆盖:export CASSANDRA_CONTACT_POINTS=192.168.100.101:9042
   cassandra:
