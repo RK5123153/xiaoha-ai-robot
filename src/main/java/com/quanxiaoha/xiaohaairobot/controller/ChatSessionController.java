@@ -65,8 +65,10 @@ public class ChatSessionController {
     @ApiOperationLog(description = "查询会话完整历史")
     public Response<List<Map<String, Object>>> chatHistory(@PathVariable String uuid) {
         List<ChatMessageDO> messages = sessionService.listMessages(uuid);
-        if (messages.isEmpty()) {
-            // 会话不存在(或者已被软删)—— 走业务异常,错误体里带业务码 20001
+        if (messages.isEmpty() && !sessionService.exists(uuid)) {
+            // 会话压根不存在 —— 走业务异常,错误体里带业务码 20001。
+            // ⚠️ 注意别把「会话在、但还没发过问」(新建对话建出来的那种)也当成不存在:
+            //    那种要返回空列表,否则前端会以为刚建的对话丢了。
             throw new BizException(ResponseCodeEnum.CHAT_NOT_FOUND, HttpStatus.NOT_FOUND);
         }
         return Response.success(messages.stream()

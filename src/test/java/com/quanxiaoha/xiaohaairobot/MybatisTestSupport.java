@@ -2,6 +2,7 @@ package com.quanxiaoha.xiaohaairobot;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiModelMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
@@ -91,5 +92,21 @@ public final class MybatisTestSupport {
         }
         value = System.getenv(key.replace('.', '_').toUpperCase());
         return (value == null || value.isBlank()) ? fallback : value;
+    }
+
+    /**
+     * 一份最小可用的模型配置 —— 和 application-models.yml 里的默认值对齐
+     * (default-provider=minimax,default-model=MiniMax-M3)。
+     *
+     * <p>给 {@code ChatSessionService} 用:新建会话时要拿默认模型名填 {@code t_chat.model}
+     * (那一列是 NOT NULL,不能留空)。
+     */
+    public static ModelCatalogProperties catalog() {
+        ModelCatalogProperties catalog = new ModelCatalogProperties();
+        catalog.setDefaultProvider("minimax");
+        ModelCatalogProperties.ProviderConfig cfg = new ModelCatalogProperties.ProviderConfig();
+        cfg.setDefaultModel("MiniMax-M3");
+        catalog.getModels().put("minimax", cfg);
+        return catalog;
     }
 }

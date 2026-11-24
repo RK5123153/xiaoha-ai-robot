@@ -1,9 +1,11 @@
 package com.quanxiaoha.xiaohaairobot.service;
 
+import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatDO;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
+import com.quanxiaoha.xiaohaairobot.utils.StringUtil;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,15 +43,32 @@ public class ChatSessionService {
     /** 状态:调用出错(上游报错 / 连接断了) */
     public static final String STATUS_ERROR = "error";
 
-    /** 摘要最长多少字 —— 太长的提问当摘要没意义 */
-    private static final int SUMMARY_MAX_LENGTH = 200;
+    /**
+     * 摘要最长多少字 —— 太长的提问当摘要没意义。
+     *
+     * <p>⚠️ <b>别调大</b>:{@code t_chat.summary} 是 {@code varchar(60)},超了插入直接报
+     * 「value too long for type character varying(60)」。而归档失败是<b>静默</b>的
+     * (见 {@code ChatSupport#archive}:只记一条 WARN),所以一旦这里和列宽对不上,
+     * 首条提问比较长的会话就<b>整轮都不会被归档</b>。
+     * 想让摘要更长,先改列宽({@code ALTER TABLE t_chat ALTER COLUMN summary TYPE varchar(200)}),
+     * 再把这个常量调大 —— 两边必须一起动。
+     *
+     * <p>新建对话({@code POST /chat/new})和「首轮对话时补建会话头」<b>共用这一个长度</b>:
+     * 两处摘要长度不一样的话,会话列表里会出现「有的摘要短、有的长」的不一致。
+     */
+    public static final int SUMMARY_MAX_LENGTH = 60;
 
     private final ChatMapper chatMapper;
     private final ChatMessageMapper messageMapper;
 
-    public ChatSessionService(ChatMapper chatMapper, ChatMessageMapper messageMapper) {
+    /** 新建会话时记的默认模型名 —— 会话还没发过问,先按配置的默认模型记着 */
+    private final String defaultModelName;
+
+    public ChatSessionService(ChatMapper chatMapper, ChatMessageMapper messageMapper,
+                              ModelCatalogProperties catalog) {
         this.chatMapper = chatMapper;
         this.messageMapper = messageMapper;
+        this.defaultModelName = (catalog == null) ? null : catalog.resolveDefaultModel();
     }
 
     /**
@@ -115,22 +134,31 @@ public class ChatSessionService {
     }
 
     /**
+     * 新建一个会话 —— 只建「会话头」,还没有任何消息。
+     *
+     * <p>前端点「开启新对话」时走这条路径:先拿到 uuid + 摘要,会话立刻出现在列表里,
+     * 之后这个 uuid 下的每轮对话都会由 {@link #record} 归档。
+     *
+     * <p>⚠️ 这里<b>只写会话头</b>,不写用户那条提问:提问是聊天接口归档时写的,
+     * 两处都写历史里就会出现两条一样的提问。
+     *
+     * @param uuid    会话 uuid(调用方生成)
+     * @param summary 会话摘要(首条提问的前若干字)
+     */
+    public void createSession(String uuid, String summary) {
+        // ⚠️ model 列是 NOT NULL(数据库默认值 'deepseek-chat' 是老默认值,和现在的默认模型对不上),
+        //    所以这里显式写配置的默认模型名,别让数据库默认值兜底。
+        insertChatRow(uuid, summary, defaultModelName);
+    }
+
+    /**
      * 确保 {@code t_chat} 里有这条会话 —— 顺便处理「软删过的会话又来对话」和并发首轮。
      */
     private void ensureChatRow(String chatUuid, String userMessage, String model) {
         ChatDO existing = chatMapper.selectByUuid(chatUuid);
         if (existing == null) {
             try {
-                chatMapper.insert(ChatDO.builder()
-                        .uuid(chatUuid)
-                        // 摘要取首条提问的前若干字(和数据库里已有的样本一致)
-                        .summary(abbreviate(userMessage, SUMMARY_MAX_LENGTH))
-                        .model(model)
-                        .webSearch(false)
-                        .messageCount(0)
-                        .totalTokens(0)
-                        .deleted(false)
-                        .build());
+                insertChatRow(chatUuid, summaryOf(userMessage), model);
                 return;
             } catch (DuplicateKeyException e) {
                 // 并发:同一个 chatId 的第一轮同时到了,另一个线程已经插进去过 → 重新读一次
@@ -144,6 +172,29 @@ public class ChatSessionService {
             // 这个 chatId 之前被软删过,现在又用它对话 → 复活(消息还在,计数不用重置)
             chatMapper.reviveByUuid(chatUuid);
         }
+    }
+
+    /** 插一行 t_chat —— 新建会话和「首轮对话时补建会话头」共用这一处 */
+    private void insertChatRow(String uuid, String summary, String model) {
+        chatMapper.insert(ChatDO.builder()
+                .uuid(uuid)
+                .summary(summary)
+                .model(model)
+                .webSearch(false)
+                .messageCount(0)
+                .totalTokens(0)
+                .deleted(false)
+                .build());
+    }
+
+    /**
+     * 摘要 = 首条提问的前若干字;提问是空的就留空(列可空)。
+     *
+     * <p>截断规则见 {@link StringUtil#truncate} —— 新建对话那条路径也调它,两边长度一致。
+     */
+    private static String summaryOf(String userMessage) {
+        String summary = StringUtil.truncate(userMessage, SUMMARY_MAX_LENGTH);
+        return summary.isEmpty() ? null : summary;
     }
 
     /**
@@ -165,6 +216,22 @@ public class ChatSessionService {
     }
 
     /**
+     * 这个会话是否存在(建过会话头就算存在)。
+     *
+     * <p>用来区分「<b>没有这个会话</b>」和「<b>会话在,但还没发过问</b>」:新建对话
+     * ({@code POST /chat/new})建出来的会话就是后者 —— 查它的历史应该是个空列表,
+     * 而不是「会话不存在」。
+     *
+     * @param chatUuid 会话 uuid
+     */
+    public boolean exists(String chatUuid) {
+        if (chatUuid == null || chatUuid.isBlank()) {
+            return false;
+        }
+        return chatMapper.selectByUuid(chatUuid) != null;
+    }
+
+    /**
      * 软删一个会话(消息保留,靠外键级联删的是 t_chat 整行被删的情况)。
      *
      * @param chatUuid 会话 uuid
@@ -176,17 +243,5 @@ public class ChatSessionService {
 
     private static String nullToEmpty(String s) {
         return (s == null) ? "" : s;
-    }
-
-    /** 截断成摘要:超长就截掉尾巴,加省略号。 */
-    private static String abbreviate(String text, int max) {
-        if (text == null || text.isBlank()) {
-            return null;
-        }
-        String trimmed = text.strip();
-        if (trimmed.length() <= max) {
-            return trimmed;
-        }
-        return trimmed.substring(0, max) + "…";
     }
 }

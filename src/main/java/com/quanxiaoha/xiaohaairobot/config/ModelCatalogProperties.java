@@ -38,6 +38,20 @@ public class ModelCatalogProperties {
         this.models = models;
     }
 
+    /**
+     * 默认 provider 的默认模型名 —— 拿不到时返回 null。
+     *
+     * <p>用在两处:归档时给「provider 没回传模型名」兜底(见 {@code ChatSupport}),
+     * 以及新建会话时先给空会话记一个模型名(见 {@code ChatSessionService#createSession})。
+     */
+    public String resolveDefaultModel() {
+        if (defaultProvider == null || defaultProvider.isBlank()) {
+            return null;
+        }
+        ProviderConfig cfg = models.get(defaultProvider);
+        return (cfg == null) ? null : cfg.getDefaultModel();
+    }
+
     /** 单个 provider 的配置(对应 yml 里 models.<name>.* 节点) */
     public static class ProviderConfig {
         /** Spring AI starter 类型:目前支持 "anthropic" / "openai" / "ollama"。 */

@@ -226,14 +226,6 @@ public class ChatSupport {
      * 所以这个名字就是实际在用的模型。
      */
     private static String resolveDefaultModelName(ModelCatalogProperties catalog) {
-        if (catalog == null) {
-            return null;
-        }
-        String provider = catalog.getDefaultProvider();
-        if (provider == null || provider.isBlank()) {
-            return null;
-        }
-        ModelCatalogProperties.ProviderConfig cfg = catalog.getModels().get(provider);
-        return (cfg == null) ? null : cfg.getDefaultModel();
+        return (catalog == null) ? null : catalog.resolveDefaultModel();
     }
 }

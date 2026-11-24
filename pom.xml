@@ -143,6 +143,18 @@
         </dependency>
 
         <!--
+            参数校验(Bean Validation)—— @NotBlank / @Size 这些注解要它才会生效。
+            ⚠️ Boot 4 里这个模块改名了:老教程写的 spring-boot-starter-validation 在 Boot 4 没有对应版本,
+               现在叫 spring-boot-validation(版本由 Boot 的依赖管理统一给,别自己写版本号)。
+            ⚠️ 它目前是被 springdoc 传递带进来的 —— 靠传递依赖用校验能力太脆(哪天 springdoc 换了就没了),
+               这里显式声明一份。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-validation</artifactId>
+        </dependency>
+
+        <!--
             MyBatis Plus(Spring Boot 4 专用 starter)—— 持久层框架,操作 PostgreSQL。
             starter 自带 mybatis-spring 4.0.0 + spring-boot-starter-jdbc(HikariCP 连接池)。
             ⚠️ 别换成 mybatis-plus-boot-starter(那是 Boot 2/3 用的,带 mybatis-spring 3.x)。

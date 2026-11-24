@@ -57,7 +57,8 @@ class ChatSessionServiceTests {
     private ChatSessionService service(SqlSession session) {
         return new ChatSessionService(
                 session.getMapper(ChatMapper.class),
-                session.getMapper(ChatMessageMapper.class));
+                session.getMapper(ChatMessageMapper.class),
+                MybatisTestSupport.catalog());
     }
 
     @Test
@@ -129,6 +130,29 @@ class ChatSessionServiceTests {
             assertEquals(150, chat.getTotalTokens());
             assertEquals("第一句", chat.getSummary(), "摘要取的是第一句,后续轮次不该覆盖它");
             assertEquals(4, session.getMapper(ChatMessageMapper.class).countByChatUuid(testUuid));
+        }
+    }
+
+    @Test
+    @DisplayName("首条提问超长 → 摘要截到列宽以内,这一轮照样归档")
+    void recordTurnWithLongFirstMessage() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            // ⚠️ t_chat.summary 是 varchar(60):不截断的话插入会报「value too long」,
+            //    而归档失败是**静默**的(见 ChatSupport#archive,只记一条 WARN)——
+            //    结果就是「首条提问一长,整轮对话都不进归档」。这条用例防它回潮。
+            String longMessage = "讲个很长的故事吧".repeat(50);
+            service.record(testUuid, longMessage, "好",
+                    new TurnMeta("deepseek-chat", 10), ChatSessionService.STATUS_COMPLETED);
+            session.commit();
+
+            ChatDO chat = session.getMapper(ChatMapper.class).selectByUuid(testUuid);
+            assertNotNull(chat, "超长的首条提问也要归档成功");
+            assertEquals(ChatSessionService.SUMMARY_MAX_LENGTH, chat.getSummary().length(),
+                    "摘要要截到列宽以内");
+            assertEquals(2, chat.getMessageCount());
         }
     }
 
