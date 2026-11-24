@@ -26,6 +26,9 @@ public class CorsConfig implements WebMvcConfigurer {
                 .allowedOriginPatterns(props.getAllowedOriginPatterns().toArray(new String[0]))
                 .allowedMethods(props.getAllowedMethods().toArray(new String[0]))
                 .allowedHeaders("*")
+                // ⚠️ 跨源响应里,只有 exposedHeaders 列出的头浏览器 JS 才读得到;
+                //    不在这里声明的话,前端拿不到 X-Request-Id(请求追踪 ID 就白发了)。
+                .exposedHeaders(props.getExposedHeaders().toArray(new String[0]))
                 .allowCredentials(props.isAllowCredentials())
                 .maxAge(props.getMaxAgeSeconds());
     }

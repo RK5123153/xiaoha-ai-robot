@@ -1,0 +1,117 @@
+package com.quanxiaoha.xiaohaairobot.controller;
+
+import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
+import com.quanxiaoha.xiaohaairobot.exception.BizException;
+import jakarta.servlet.http.HttpServletRequest;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.MethodParameter;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.validation.BeanPropertyBindingResult;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * {@link ApiExceptionHandler} 的单元测试 —— 把「错误响应体的形状」钉死。
+ *
+ * <p>⚠️ 这个形状是<b>前端契约</b>:前端读的是 {@code message} 字段,错误体必须保持
+ * {@code timestamp/status/error/message/path} 这几个字段,不能因为加了个业务码就换形状。
+ */
+class ApiExceptionHandlerTests {
+
+    private final ApiExceptionHandler handler = new ApiExceptionHandler();
+
+    /** 造一个只会被问 method / requestURI 的请求 */
+    private HttpServletRequest request() {
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getRequestURI()).thenReturn("/v13/chats");
+        return request;
+    }
+
+    @Test
+    @DisplayName("业务异常 → 400 + 业务异常码,message 原样透传")
+    void bizException() {
+        BizException ex = new BizException(ResponseCodeEnum.CHAT_NOT_FOUND, HttpStatus.NOT_FOUND);
+
+        ResponseEntity<Map<String, Object>> response = handler.handleBizException(ex, request());
+
+        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
+        Map<String, Object> body = response.getBody();
+        assertEquals("20001", body.get("errorCode"));
+        assertEquals("会话不存在", body.get("message"));
+        assertEquals(404, body.get("status"));
+        assertEquals("/v13/chats", body.get("path"));
+    }
+
+    @Test
+    @DisplayName("业务异常没指定状态码 → 默认 400")
+    void bizExceptionDefaultStatus() {
+        BizException ex = new BizException(ResponseCodeEnum.PARAM_NOT_VALID);
+
+        ResponseEntity<Map<String, Object>> response = handler.handleBizException(ex, request());
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertEquals("10001", response.getBody().get("errorCode"));
+    }
+
+    @Test
+    @DisplayName("参数校验异常 → 400 + 字段级说明 + 参数错误码")
+    void methodArgumentNotValid() throws NoSuchMethodException {
+        // 造一个 @RequestBody 上的校验失败:字段 email 不合法
+        MethodParameter parameter = new MethodParameter(
+                ApiExceptionHandlerTests.class.getDeclaredMethod("sample", Sample.class), 0);
+        Sample target = new Sample();
+        target.setEmail("123124qq.com");
+        BeanPropertyBindingResult bindingResult = new BeanPropertyBindingResult(target, "target");
+        bindingResult.rejectValue("email", "invalid", "邮箱格式不正确");
+        MethodArgumentNotValidException ex = new MethodArgumentNotValidException(parameter, bindingResult);
+
+        ResponseEntity<Map<String, Object>> response = handler.handleMethodArgumentNotValid(ex, request());
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        Map<String, Object> body = response.getBody();
+        assertEquals("10001", body.get("errorCode"));
+        String message = String.valueOf(body.get("message"));
+        assertTrue(message.contains("email"), "应该点名出错的字段:" + message);
+        assertTrue(message.contains("邮箱格式不正确"), "应该带出错的说明:" + message);
+        assertTrue(message.contains("123124qq.com"), "应该带出当前值:" + message);
+    }
+
+    @Test
+    @DisplayName("ResponseStatusException → 保留它自己的状态码和说明")
+    void responseStatusException() {
+        ResponseStatusException ex = new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "模型没配 key");
+
+        ResponseEntity<Map<String, Object>> response = handler.handleResponseStatus(ex, request());
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        assertEquals("模型没配 key", response.getBody().get("message"));
+    }
+
+    /** 只是给上面造 MethodParameter 用的占位方法 */
+    @SuppressWarnings("unused")
+    private void sample(Sample sample) {
+    }
+
+    /** 带 email 属性的测试 bean(BindingResult 要能读到它的当前值) */
+    static class Sample {
+        private String email;
+
+        public String getEmail() {
+            return email;
+        }
+
+        public void setEmail(String email) {
+            this.email = email;
+        }
+    }
+}

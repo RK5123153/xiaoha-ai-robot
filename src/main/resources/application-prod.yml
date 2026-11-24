@@ -42,6 +42,10 @@ logging:
   level:
     root: INFO
     com.quanxiaoha.xiaohaairobot: INFO
+  # ⚠️ 日志文件落在哪儿由 log4j2.xml 决定(见 resources/log4j2.xml 的 LOG_PATH),
+  #    默认是进程工作目录下的 ./logs —— 容器部署时工作目录是临时的,重启就没了。
+  #    生产请显式指定:java -DLOG_DIR=/var/log/xiaoha -jar app.jar
+  #    (归档文件保留 30 天、单个文件 100MB 滚动,规则同样在 log4j2.xml 里)
 
 app:
   # TTS 在生产默认关闭(按量计费);要开就把 enabled 改成 true,并确保 MINIMAX_API_KEY 存在。

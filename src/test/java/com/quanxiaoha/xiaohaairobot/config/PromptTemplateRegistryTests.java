@@ -21,8 +21,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@link PromptTemplateRegistry} 的单元测试 —— 不起 Spring 上下文,不烧 token。
  * <p>模板在 classpath 上,可直接验证扫描 → 解析 → 渲染 → 别名补齐这条链路。
+ *
+ * <p>⚠️ 本类对「模板一个都没扫到」特别敏感:模板是从 {@code target/classes/prompts/} 扫的,
+ * 而那个目录会被 IntelliJ 和 Maven 同时写(两边共用同一个输出目录)。
+ * 偶尔(改完代码立刻构建时最容易撞上)会出现「目录在、文件没了」,
+ * 于是下面一堆用例一起报「模板不存在」—— 看着像代码坏了,其实是环境问题,重跑一次就好。
+ * {@link #templatesScanned()} 这个断言就是为了把它变成一句人话。
  */
 class PromptTemplateRegistryTests {
+
+    @Test
+    @DisplayName("模板目录扫到了东西(扫不到就是环境问题,不是代码问题 —— 重跑一次 mvn test 即可)")
+    void templatesScanned() {
+        PromptTemplateRegistry registry = registry(Map.of());
+
+        assertFalse(registry.names().isEmpty(),
+                "一个模板都没扫到 —— 说明 target/classes/prompts/ 里的 .st 文件没了。"
+                        + "这是 IntelliJ 和 Maven 同时写同一个输出目录造成的(不是代码问题),重跑一次 mvn test 即可。");
+    }
 
     private static PromptTemplateRegistry registry(Map<String, Map<String, String>> aliases) {
         PromptTemplateProperties properties = new PromptTemplateProperties();

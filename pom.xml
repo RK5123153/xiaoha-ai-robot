@@ -61,6 +61,33 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webmvc</artifactId>
+            <exclusions>
+                <!--
+                    排除默认的日志实现(Logback + log4j-to-slf4j),改用 Log4j2。
+                    ⚠️ 必须整块排除 spring-boot-starter-logging:只排除 logback-classic 的话,
+                       log4j-to-slf4j 还在,SLF4J 会有两个绑定(logback-classic + log4j-slf4j2-impl),
+                       启动时打 "Multiple logging implementations found" 警告,谁生效还不确定。
+                    ⚠️ 本项目只有 spring-boot-starter-webmvc 会传递引出它(已用 dependency:tree 核过),
+                       其它 starter 都不引 spring-boot-starter,以后新加 starter 要重新核一遍。
+                -->
+                <exclusion>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-logging</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <!--
+            Log4j2 日志实现(替代默认的 Logback)—— 配置文件在 resources/log4j2.xml,
+            由 application.yml 的 logging.config 指定。
+            ⚠️ 本项目的异步日志用的是「异步 Appender」(log4j2.xml 里的 <Async>):
+               log4j 2.25.x 的 AsyncAppender 内部走 BlockingQueue,不需要 LMAX Disruptor。
+               哪天改成「全异步日志」(log4j2.component.properties 里配 AsyncLoggerContextSelector),
+               那时才要显式加 com.lmax:disruptor —— 它在 log4j-core 里是 optional,starter 不传递。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-log4j2</artifactId>
         </dependency>
 
         <dependency>
@@ -160,6 +187,16 @@
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-scalar</artifactId>
             <version>${springdoc-openapi.version}</version>
+        </dependency>
+
+        <!--
+            AOP 切面 —— 给接口打出入参日志 + 耗时(ApiOperationLog 注解 + ApiOperationLogAspect)。
+            ⚠️ 只给「入参/出参都很小」的接口加注解:聊天接口的正文可能有几万字,
+            打出来能把日志刷爆(切面里做了截断,但正文本身仍会占内存)。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aspectj</artifactId>
         </dependency>
     </dependencies>
 

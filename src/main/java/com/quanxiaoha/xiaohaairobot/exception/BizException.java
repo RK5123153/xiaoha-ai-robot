@@ -27,12 +27,16 @@ public class BizException extends RuntimeException {
     private HttpStatus httpStatus = HttpStatus.BAD_REQUEST;
 
     public BizException(BaseExceptionInterface baseExceptionInterface) {
+        // ⚠️ 必须调 super(errorMessage):不调的话 getMessage() 返回 null,
+        //    日志里会打成「异常: BizException: null」,白丢一条有用的信息。
+        super(baseExceptionInterface.getErrorMessage());
         this.errorCode = baseExceptionInterface.getErrorCode();
         this.errorMessage = baseExceptionInterface.getErrorMessage();
     }
 
     /** 直接给码和文案(临时用;正式的错误都该走枚举) */
     public BizException(String errorCode, String errorMessage) {
+        super(errorMessage);
         this.errorCode = errorCode;
         this.errorMessage = errorMessage;
     }

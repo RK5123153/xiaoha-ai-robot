@@ -1,5 +1,6 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
+import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -8,18 +9,28 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.ErrorResponse;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * 全局异常处理 —— 统一错误出口,响应体保持 Spring 默认形状(timestamp/status/error/message/path)。
  *
  * <p>⚠️ 生产环境 {@code spring.web.error.include-message=never} 会丢掉 {@code ResponseStatusException} 的中文原因,这里接管后不受影响;未预期的异常只给一句笼统说明,堆栈只进日志。
+ *
+ * <p>⚠️ <b>整个项目只保留这一个 {@code @RestControllerAdvice}</b>:再写一个同样处理
+ * {@code Exception.class} 的全局异常捕获器,两个 advice 谁先谁后取决于 bean 顺序 ——
+ * 同一个异常有时返回这一种形状、有时返回那一种,前端会懵。错误响应体的形状也就这一种。
+ *
+ * <p>⚠️ 成功响应另有 {@code Response} 信封(新接口用),但<b>错误</b>响应体保持 Spring 的形状 ——
+ * 前端现有的错误处理读的是 {@code message} 字段,不能为了统一而改形状。
  */
 @RestControllerAdvice
 public class ApiExceptionHandler {
@@ -55,9 +66,51 @@ public class ApiExceptionHandler {
         HttpStatus status = (ex.getHttpStatus() != null) ? ex.getHttpStatus() : HttpStatus.BAD_REQUEST;
         log.warn("[api] {} {} -> {} ({}): {}", request.getMethod(), request.getRequestURI(),
                 status.value(), ex.getErrorCode(), ex.getErrorMessage());
-        Map<String, Object> body = body(status, ex.getErrorMessage(), request);
-        body.put("errorCode", ex.getErrorCode());
-        return ResponseEntity.status(status).body(body);
+        return ResponseEntity.status(status)
+                .body(withErrorCode(body(status, ex.getErrorMessage(), request), ex.getErrorCode()));
+    }
+
+    /**
+     * 参数校验失败({@code @Valid @RequestBody})—— 把每个不通过的字段拼成一句话给前端。
+     *
+     * <p>例:{@code email 邮箱格式不正确, 当前值: '123124qq.com'; }
+     */
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<Map<String, Object>> handleMethodArgumentNotValid(MethodArgumentNotValidException ex,
+                                                                           HttpServletRequest request) {
+        StringBuilder sb = new StringBuilder();
+        ex.getBindingResult().getFieldErrors().forEach(error ->
+                sb.append(error.getField())
+                        .append(" ")
+                        .append(error.getDefaultMessage())
+                        .append(", 当前值: '")
+                        .append(error.getRejectedValue())
+                        .append("'; "));
+        String message = sb.toString();
+        log.warn("[api] {} {} -> 400 ({}): {}", request.getMethod(), request.getRequestURI(),
+                ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode(), message);
+        return ResponseEntity.badRequest()
+                .body(withErrorCode(body(HttpStatus.BAD_REQUEST, message, request),
+                        ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode()));
+    }
+
+    /**
+     * 方法参数校验失败(Spring 6.1+ 内置的方法校验:把 {@code @Min/@Max} 标在 {@code @RequestParam} 上)。
+     *
+     * <p>⚠️ 它继承自 {@link ResponseStatusException},所以上一条兜底本来就能接住它;
+     * 这里单独处理是为了多带一个业务异常码(前端好区分「参数错」还是「其它错」)。
+     */
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    public ResponseEntity<Map<String, Object>> handleHandlerMethodValidation(HandlerMethodValidationException ex,
+                                                                               HttpServletRequest request) {
+        String message = ex.getAllErrors().stream()
+                .map(error -> (error.getDefaultMessage() == null) ? error.toString() : error.getDefaultMessage())
+                .collect(Collectors.joining("; "));
+        log.warn("[api] {} {} -> 400 ({}): {}", request.getMethod(), request.getRequestURI(),
+                ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode(), message);
+        return ResponseEntity.badRequest()
+                .body(withErrorCode(body(HttpStatus.BAD_REQUEST, message, request),
+                        ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode()));
     }
 
     /**
@@ -119,6 +172,12 @@ public class ApiExceptionHandler {
         body.put("error", status.getReasonPhrase());
         body.put("message", (message == null || message.isBlank()) ? status.getReasonPhrase() : message);
         body.put("path", request.getRequestURI());
+        return body;
+    }
+
+    /** 给错误体补一个业务异常码 */
+    private static Map<String, Object> withErrorCode(Map<String, Object> body, String errorCode) {
+        body.put("errorCode", errorCode);
         return body;
     }
 }

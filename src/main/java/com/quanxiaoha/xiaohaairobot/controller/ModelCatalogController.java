@@ -1,5 +1,6 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
+import com.quanxiaoha.xiaohaairobot.aspect.ApiOperationLog;
 import com.quanxiaoha.xiaohaairobot.domain.dos.AiModelDO;
 import com.quanxiaoha.xiaohaairobot.service.AiModelCatalogService;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
@@ -31,6 +32,7 @@ public class ModelCatalogController {
      * 列出所有<b>启用</b>的模型,按排序号排 —— 前端模型选择器用这个。
      */
     @GetMapping("/models")
+    @ApiOperationLog(description = "查询模型清单")
     public Response<List<ModelInfo>> models() {
         return Response.success(catalogService.listEnabled().stream()
                 .map(ModelInfo::from)

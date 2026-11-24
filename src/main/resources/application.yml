@@ -132,6 +132,10 @@ server:
       force: true
 
 logging:
+  # 用 Log4j2 自己的配置文件(见 resources/log4j2.xml)—— 排版、滚动策略、异步队列都在那儿配。
+  # ⚠️ 指定了它之后,Spring Boot 的 logging.pattern.* / logging.file.* / logging.structured.* 全部失效,
+  #    只有 logging.level.* 还能用(各环境的级别在 application-{profile}.yml 里覆盖)。
+  config: classpath:log4j2.xml
   level:
     # 各环境的日志级别在 application-{profile}.yml 里覆盖
     root: INFO
@@ -322,6 +326,10 @@ app:
       - DELETE
       - OPTIONS
     allow-credentials: true
+    # 跨源响应里允许浏览器 JS 读取的头 —— X-Request-Id 是请求追踪 ID,
+    # 前端报错时把它带出来,后端拿它一 grep 就能定位那一次请求的日志(见 RequestTraceIdFilter)。
+    exposed-headers:
+      - X-Request-Id
     # 预检请求缓存时长(秒),减少 OPTIONS 噪音
     max-age-seconds: 3600
 

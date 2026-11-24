@@ -1,5 +1,6 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
+import com.quanxiaoha.xiaohaairobot.aspect.ApiOperationLog;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatDO;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
@@ -44,6 +45,7 @@ public class ChatSessionController {
      * @param limit 最多返回多少条(默认 50,上限 500)
      */
     @GetMapping("/chats")
+    @ApiOperationLog(description = "查询会话列表")
     public Response<List<Map<String, Object>>> listChats(
             @RequestParam(value = "limit", defaultValue = "50") int limit) {
         // limit 兜个底:别让人传个 limit=1000000 把库拖垮
@@ -60,6 +62,7 @@ public class ChatSessionController {
      * @param uuid 会话 uuid(= 前端传的 chatId)
      */
     @GetMapping("/chats/{uuid}")
+    @ApiOperationLog(description = "查询会话完整历史")
     public Response<List<Map<String, Object>>> chatHistory(@PathVariable String uuid) {
         List<ChatMessageDO> messages = sessionService.listMessages(uuid);
         if (messages.isEmpty()) {
@@ -77,6 +80,7 @@ public class ChatSessionController {
      * @param uuid 会话 uuid
      */
     @DeleteMapping("/chats/{uuid}")
+    @ApiOperationLog(description = "软删会话")
     public Response<Map<String, Object>> deleteChat(@PathVariable String uuid) {
         boolean deleted = sessionService.softDelete(uuid);
         return Response.success(Map.of("uuid", uuid, "deleted", deleted));

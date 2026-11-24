@@ -27,6 +27,14 @@ public class CorsProperties {
     /** 是否允许携带 Cookie / 认证信息 */
     private boolean allowCredentials = true;
 
+    /**
+     * 允许浏览器 JS 读取的响应头(跨源时只有列在这里的头才读得到)。
+     *
+     * <p>默认带上 {@code X-Request-Id} —— 那是请求追踪 ID(见 {@code RequestTraceIdFilter}),
+     * 前端报错时把它显示出来,后端拿它一 grep 就能定位那一次请求的日志。
+     */
+    private List<String> exposedHeaders = List.of("X-Request-Id");
+
     /** 预检请求缓存时长(秒),减少 OPTIONS 噪音 */
     private long maxAgeSeconds = 3600;
 
@@ -52,6 +60,14 @@ public class CorsProperties {
 
     public void setAllowCredentials(boolean allowCredentials) {
         this.allowCredentials = allowCredentials;
+    }
+
+    public List<String> getExposedHeaders() {
+        return exposedHeaders;
+    }
+
+    public void setExposedHeaders(List<String> exposedHeaders) {
+        this.exposedHeaders = exposedHeaders;
     }
 
     public long getMaxAgeSeconds() {

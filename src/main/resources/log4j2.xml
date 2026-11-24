@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Log4j2 日志配置 —— 由 application.yml 的 logging.config 指定(classpath:log4j2.xml)。
+
+    ⚠️ 三个容易踩的点(都踩过):
+    1) 级别以 yml 为准:各环境的 application-{profile}.yml 里的 logging.level.* 会在本文件加载**之后**
+       由 Spring Boot 覆盖掉这里的 level。所以这里的 level 只是「兜底默认值」,别指望改这里能调级别。
+       副作用:monitorInterval 自动重载本文件后,yml 里的级别会失效(直到重启)—— 需要长期生效的级别,
+       以 yml 为准,别只改这个文件。
+    2) 指定了 logging.config 之后,Spring Boot 的 logging.pattern.* / logging.file.* / logging.structured.* 全部失效
+       (只有 logging.level.* 还能用)。格式要改就改这里的 LOG_PATTERN。
+    3) <Logger> 必须写 additivity="false":它自己挂了 AppenderRef,再默认往 root 冒一份的话,
+       同一条日志会被写两遍(控制台两行、文件两行),排查时特别容易被带偏。
+
+    另:log4j2.xml 的文件名不是硬性要求,只要 logging.config 指对了就行;叫 log4j2.xml 是为了和
+    Spring Boot 的默认约定保持一致。
+-->
+<!--
+    status:Log4j2 内部状态日志的级别(OFF/FATAL/ERROR/WARN/INFO/DEBUG/TRACE/ALL)——
+            配日志本身出错时(比如 XML 写错了),把这里调成 DEBUG 能看到原因。
+    monitorInterval:自动检测间隔(秒)。每 30 秒检查一次本文件有没有被改,改了自动重载,不用重启应用。
+-->
+<Configuration status="WARN" monitorInterval="30">
+
+    <Properties>
+        <!--
+            日志根目录。默认落在项目目录下的 logs/;生产用系统属性覆盖:
+            java -DLOG_DIR=/var/log/xiaoha -jar app.jar
+            ⚠️ 别写死绝对路径 —— 开发/测试/生产的目录不一样,写死了换环境就得改代码。
+
+            ⚠️ 这个属性名必须和「要查的系统属性名」错开(这里叫 LOG_PATH,查的是 sys:LOG_DIR):
+               同名的话 Log4j2 查 sys:LOG_DIR 查不到系统属性后会退回去查同名属性,
+               而同名属性的值又是 ${sys:LOG_DIR:-./logs} —— 自己引用自己,Log4j2 会刷一屏
+               "Infinite loop in property interpolation of LOG_DIR->sys:LOG_DIR" 警告。
+        -->
+        <Property name="LOG_PATH">${sys:LOG_DIR:-./logs}</Property>
+
+        <!--
+            日志格式。逐段解释:
+              %d{yyyy-MM-dd HH:mm:ss.SSS} 时间(精确到毫秒)
+              [%t]                     线程名(SSE 的回调线程和请求线程不是同一个,排查并发问题要用)
+              [%X{traceId}]            请求追踪 ID(由 RequestTraceIdFilter 塞进 MDC)——
+                                      非请求线程打出来的日志(比如启动过程)这里是空的
+              %-5level                 级别,左对齐补齐 5 位(INFO / WARN / ERROR 对齐好看)
+              %logger{40}              类名,超过 40 字符就 abbreviate(缩包名,太长看不清)
+              - %msg%n                  正文 + 换行
+
+            ⚠️ 故意不加 %C / %M / %L(源码类名/方法名/行号):拿到行号要遍历调用栈,每条日志都付这个代价。
+               要加的话记得给 <Async> 补 includeLocation="true",否则异步线程里取到的行号是错的。
+        -->
+        <Property name="LOG_PATTERN">%d{yyyy-MM-dd HH:mm:ss.SSS} [%t] [%X{traceId}] %-5level %logger{40} - %msg%n</Property>
+
+        <!-- 单个日志文件涨到多大就滚动 -->
+        <Property name="MAX_FILE_SIZE">100MB</Property>
+
+        <!-- 归档日志保留多久(天),超期的自动删 -->
+        <Property name="MAX_HISTORY">30d</Property>
+
+        <!-- 同一个滚动周期(比如同一天)最多留几个归档文件 -->
+        <Property name="MAX_ARCHIVE_PER_DAY">30</Property>
+    </Properties>
+
+    <Appenders>
+        <!--
+            控制台输出 —— 同步写(不排队),启动/停机的日志和异常堆栈立刻可见。
+            ⚠️ 这里别包 <Async>:异步之后启动日志的顺序会和文件里的对不上,刚启动时看 console 更直观。
+        -->
+        <Console name="Console" target="SYSTEM_OUT">
+            <PatternLayout pattern="${LOG_PATTERN}"/>
+        </Console>
+
+        <!--
+            全量日志:INFO 及以上(具体级别看 yml 的 logging.level)。
+            fileName   = 正在写的文件
+            filePattern= 滚动后的归档文件名(%d 日期、%i 同一天内的序号)
+        -->
+        <RollingFile name="FileAppender"
+                     fileName="${LOG_PATH}/application.log"
+                     filePattern="${LOG_PATH}/application-%d{yyyy-MM-dd}-%i.log.gz">
+            <PatternLayout pattern="${LOG_PATTERN}"/>
+            <Policies>
+                <!-- 按天滚动:配合 modulate="true" 让「几点几分」对齐到当天整点 -->
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <!-- 按大小滚动:单文件超过 100MB 就切一份(一天内也可能滚很多次) -->
+                <SizeBasedTriggeringPolicy size="${MAX_FILE_SIZE}"/>
+            </Policies>
+            <DefaultRolloverStrategy max="${MAX_ARCHIVE_PER_DAY}">
+                <!-- 归档文件压成 .gz(省磁盘);下面的 IfFileName 的 glob 必须跟着 .gz 后缀改,否则老文件永远删不掉 -->
+                <Delete basePath="${LOG_PATH}" maxDepth="1">
+                    <IfFileName glob="application-*.log.gz"/>
+                    <!-- 超过保留期的删掉 -->
+                    <IfLastModified age="${MAX_HISTORY}"/>
+                </Delete>
+            </DefaultRolloverStrategy>
+        </RollingFile>
+
+        <!--
+            错误日志:只留 ERROR 及以上,方便事后集中翻。
+            ⚠️ 这个 Appender 被包在 <Async> 里面,所以「过滤」发生在异步线程里 ——
+               非 ERROR 的事件不会真的去开文件写盘,不是白跑一趟 IO。
+        -->
+        <RollingFile name="ErrorAppender"
+                     fileName="${LOG_PATH}/error.log"
+                     filePattern="${LOG_PATH}/error-%d{yyyy-MM-dd}-%i.log.gz">
+            <PatternLayout pattern="${LOG_PATTERN}"/>
+            <Filters>
+                <!-- onMatch=onMismatch:DENY —— 低于 ERROR 的一律拒掉 -->
+                <ThresholdFilter level="ERROR" onMatch="ACCEPT" onMismatch="DENY"/>
+            </Filters>
+            <Policies>
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <SizeBasedTriggeringPolicy size="${MAX_FILE_SIZE}"/>
+            </Policies>
+            <DefaultRolloverStrategy max="${MAX_ARCHIVE_PER_DAY}">
+                <Delete basePath="${LOG_PATH}" maxDepth="1">
+                    <IfFileName glob="error-*.log.gz"/>
+                    <IfLastModified age="${MAX_HISTORY}"/>
+                </Delete>
+            </DefaultRolloverStrategy>
+        </RollingFile>
+
+        <!--
+            异步 Appender —— 把写盘挪到后台线程,请求线程只往队列里塞一条,不等磁盘。
+
+            bufferSize      队列长度(必须是 2 的幂)。8192 条够用了。
+            blocking=true   队列满了<b>阻塞</b>调用方线程(背压),不会丢日志。
+                           改成 false 就是队列满直接丢 —— 丢的都是日志,线上出问题的时候
+                           恰恰是最需要日志的时候,所以这里保持 true。
+            shutdownTimeout 停应用时最多等 5 秒让队列排空,免得最后几条日志随进程一起没了。
+            ⚠️ log4j 2.25.x 的异步 Appender 内部走 BlockingQueue,不需要 LMAX Disruptor。
+               (只有「全异步日志」AsyncLoggerContextSelector 才需要那个包。)
+        -->
+        <Async name="AsyncFileAppender"
+               bufferSize="8192"
+               blocking="true"
+               shutdownTimeout="5000">
+            <AppenderRef ref="FileAppender"/>
+            <AppenderRef ref="ErrorAppender"/>
+        </Async>
+    </Appenders>
+
+    <Loggers>
+        <!--
+            根日志器:框架(Spring / Spring AI / 驱动等)自己的日志走这里。
+            ⚠️ 这里引的是 AsyncFileAppender(不是 FileAppender)—— 引错层级异步就白配了。
+        -->
+        <Root level="info">
+            <AppenderRef ref="Console"/>
+            <AppenderRef ref="AsyncFileAppender"/>
+        </Root>
+
+        <!--
+            本项目的包:开发环境打 DEBUG、生产打 INFO —— 级别由 application-{profile}.yml 的
+            logging.level.com.quanxiaoha.xiaohaairobot 决定(见 application-dev.yml / -prod.yml)。
+
+            ⚠️ additivity="false" 必须写:自己挂了 AppenderRef,再冒到 root 就会写两遍。
+            ⚠️ level="info" 只是兜底(yml 没配时按这个走);它会被 yml 的 logging.level 覆盖掉。
+        -->
+        <Logger name="com.quanxiaoha.xiaohaairobot" level="info" additivity="false">
+            <AppenderRef ref="Console"/>
+            <AppenderRef ref="AsyncFileAppender"/>
+        </Logger>
+    </Loggers>
+</Configuration>
