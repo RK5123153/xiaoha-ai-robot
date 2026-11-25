@@ -1,10 +1,13 @@
 package com.quanxiaoha.xiaohaairobot.service;
 
 import cn.hutool.core.util.StrUtil;
+import com.quanxiaoha.xiaohaairobot.config.ChatMemoryOperations;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatDO;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatHistoryMessageReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatHistoryMessageRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatListReqVO;
@@ -38,8 +41,12 @@ public class ChatServiceImpl implements ChatService {
     /** 会话归档服务 —— 会话头的写入复用它,别在这儿另写一份插入逻辑 */
     private final ChatSessionService sessionService;
 
-    public ChatServiceImpl(ChatSessionService sessionService) {
+    /** 聊天记忆操作层(Cassandra)—— 删对话时要把记忆窗口一起清掉 */
+    private final ChatMemoryOperations memoryOps;
+
+    public ChatServiceImpl(ChatSessionService sessionService, ChatMemoryOperations memoryOps) {
         this.sessionService = sessionService;
+        this.memoryOps = memoryOps;
     }
 
     @Override
@@ -212,6 +219,44 @@ public class ChatServiceImpl implements ChatService {
         return RenameChatRspVO.builder()
                 .id(chatId)
                 .summary(summary)
+                .build();
+    }
+
+    /**
+     * 删除对话 —— 用户在左侧边栏把某个会话删掉。
+     *
+     * <p><b>删两处</b>:PostgreSQL 的会话头 + 消息(靠外键级联)、Cassandra 的记忆窗口。
+     * 只删前者的话,模型下一轮还看得见这个对话的内容,{@code GET /v2/ai/chats/{uuid}} 也照样能读出来 ——
+     * 那不叫删除。
+     *
+     * @param req 入参(会话 UUID)
+     */
+    @Override
+    public DeleteChatRspVO deleteChat(DeleteChatReqVO req) {
+        // uuid 去掉首尾空白 —— 客户端复制粘贴很容易带上
+        String uuid = StrUtil.trim(req.getUuid());
+
+        // ⚠️ 彻底删除:t_chat 的行没了,它下面的消息由外键级联一起删
+        //    (fk_chat_message_chat ON DELETE CASCADE,见 ChatMapper#hardDeleteByUuid)
+        //    影响行数为 0 = 没有这个会话 → 404(和查历史、软删的口径一致)
+        if (!sessionService.hardDelete(uuid)) {
+            throw new BizException(ResponseCodeEnum.CHAT_NOT_FOUND, HttpStatus.NOT_FOUND);
+        }
+
+        // ⚠️ Cassandra 里的记忆窗口也得清 —— 那才是「模型看到的近场记忆」。
+        //    清不掉只记 WARN:数据在 PostgreSQL 里已经删掉了,这时再报错也回不滚,
+        //    而且不该把用户的删除请求打成失败(残留的窗口最坏结果是「同一 chatId 再对话时上下文还在」)。
+        try {
+            memoryOps.deleteByConversationId(uuid);
+        } catch (Exception e) {
+            log.warn("[chat] 删除会话 {} 时清记忆窗口失败(数据已删,记忆残留): {}", uuid, e.getMessage());
+        }
+
+        log.info("[chat] 删除对话 uuid={}", uuid);
+
+        return DeleteChatRspVO.builder()
+                .uuid(uuid)
+                .deleted(true)
                 .build();
     }
 }

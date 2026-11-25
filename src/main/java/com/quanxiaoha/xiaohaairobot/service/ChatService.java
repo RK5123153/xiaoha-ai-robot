@@ -1,5 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.service;
 
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatHistoryMessageReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatHistoryMessageRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatListReqVO;
@@ -49,4 +51,15 @@ public interface ChatService {
      * @return 实际入库的摘要(超长会被截断,前端拿它刷新本地标题)
      */
     RenameChatRspVO renameChatSummary(RenameChatReqVO req);
+
+    /**
+     * 删除对话 —— 用户在左侧边栏把某个会话删掉。
+     *
+     * <p><b>彻底删除</b>:会话行没了,消息跟着外键级联一起删,Cassandra 里的记忆窗口也清掉。
+     * 和「软删」({@code DELETE /v13/chats/{uuid}})的区别见 {@link DeleteChatReqVO}。
+     *
+     * @param req 入参(会话 UUID)
+     * @return 被删的会话 UUID
+     */
+    DeleteChatRspVO deleteChat(DeleteChatReqVO req);
 }

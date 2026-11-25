@@ -291,6 +291,22 @@ public class ChatSessionService {
     }
 
     /**
+     * 彻底删除一个会话 —— <b>行和消息都没了</b>(消息靠外键级联一起删)。
+     *
+     * <p>⚠️ 和 {@link #softDelete(String)} 的区别,别用混:
+     * <ul>
+     *   <li>软删:标记 {@code deleted = true},行还在、消息还在,同一个 chatId 再来对话会被「复活」;</li>
+     *   <li>彻底删除:物理删除,找不回来。</li>
+     * </ul>
+     *
+     * @param chatUuid 会话 uuid
+     * @return true = 删掉了;false = 没有这个会话
+     */
+    public boolean hardDelete(String chatUuid) {
+        return chatMapper.hardDeleteByUuid(chatUuid) > 0;
+    }
+
+    /**
      * 软删一个会话(消息保留,靠外键级联删的是 t_chat 整行被删的情况)。
      *
      * @param chatUuid 会话 uuid

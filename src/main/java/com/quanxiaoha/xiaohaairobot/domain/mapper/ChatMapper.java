@@ -2,6 +2,7 @@ package com.quanxiaoha.xiaohaairobot.domain.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatDO;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -119,6 +120,26 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
              WHERE id = #{id} AND deleted = false
             """)
     int renameSummaryById(@Param("id") Long id, @Param("summary") String summary);
+
+    /**
+     * 彻底删除一个会话 —— <b>连同它下面的消息一起删</b>。
+     *
+     * <p>⚠️ <b>消息是被外键级联删掉的</b>({@code fk_chat_message_chat} 的 {@code ON DELETE CASCADE}),
+     * 所以这里<b>只有一条 DELETE</b>:不用「先删消息、再删会话」两趟,也不用开事务 ——
+     * 一条语句本身就是原子的(要么整行连消息一起没了,要么什么都没动)。
+     * (想自己先删消息的话,顺序必须是消息在前,否则外键会拦下来。)
+     *
+     * <p>⚠️ <b>和 {@link #softDeleteByUuid} 不是一回事</b>:这里是物理删除,行没了就是没了 ——
+     * 「复活」那套逻辑(见 {@code ChatSessionService#ensureChatRow})对它无效:
+     * 同一个 uuid 再来对话会建一行<b>新的</b>会话头。
+     *
+     * <p>⚠️ <b>不过滤软删</b>:软删过的会话行还在,照样能被彻底删除(用户就是想把它连数据一起清掉)。
+     *
+     * @param uuid 会话 uuid
+     * @return 影响行数(0 = 没有这个会话)
+     */
+    @Delete("DELETE FROM t_chat WHERE uuid = #{uuid}")
+    int hardDeleteByUuid(@Param("uuid") String uuid);
 
     /**
      * 累计消息条数 / token 消耗,并刷新模型、联网搜索标记和更新时间。

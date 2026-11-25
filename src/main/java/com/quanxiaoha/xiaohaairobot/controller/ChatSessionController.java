@@ -65,6 +65,10 @@ public class ChatSessionController {
     /**
      * 软删一个会话 —— 消息保留,会话从列表里消失。
      *
+     * <p>⚠️ <b>这是「软删」,不是彻底删除</b>:行还在、消息还在,同一个 chatId 再来对话会被「复活」。
+     * 要连数据一起清掉(物理删除 + 清 Cassandra 记忆窗口)→ 用 {@code POST /chat/delete}
+     * (见 {@code ChatDeleteController})。
+     *
      * @param uuid 会话 uuid
      */
     @DeleteMapping("/chats/{uuid}")

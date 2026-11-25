@@ -2,11 +2,14 @@ package com.quanxiaoha.xiaohaairobot.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.quanxiaoha.xiaohaairobot.MybatisTestSupport;
+import com.quanxiaoha.xiaohaairobot.config.ChatMemoryOperations;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatReqVO;
@@ -17,10 +20,19 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.memory.ChatMemoryRepository;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.http.HttpStatus;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -37,6 +49,9 @@ class ChatServiceTests {
 
     /** 本轮测试造出来的会话 uuid(用完清掉) */
     private String testUuid;
+
+    /** 记忆仓库的测试替身 —— 不连 Cassandra,只记录「谁被清过」 */
+    private final StubMemoryRepository memoryRepository = new StubMemoryRepository();
 
     @BeforeAll
     static void setUp() throws Exception {
@@ -59,7 +74,7 @@ class ChatServiceTests {
 
     /** 用真 Mapper 搭一套 service(不依赖 Spring 代理,事务由测试自己 commit) */
     private ChatService service(SqlSession session) {
-        return new ChatServiceImpl(sessionService(session));
+        return new ChatServiceImpl(sessionService(session), new ChatMemoryOperations(memoryRepository));
     }
 
     /** 归档服务(测「会话存不存在」这类问题时直接用它) */
@@ -239,6 +254,124 @@ class ChatServiceTests {
             BizException ex = assertThrows(BizException.class, () -> service.renameChatSummary(
                     RenameChatReqVO.builder().id(chatId).summary("改个名").build()));
             assertEquals(HttpStatus.NOT_FOUND, ex.getHttpStatus());
+        }
+    }
+
+    @Test
+    @DisplayName("删除对话 → 会话行没了、消息也跟着没了(外键级联)、记忆窗口也清了")
+    void deleteChat() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            // 先造一个「有消息」的会话:只删空会话验证不出级联
+            NewChatRspVO rsp = service.newChat(NewChatReqVO.builder().message("要删掉的对话").build());
+            testUuid = rsp.getUuid();
+            sessionService(session).record(testUuid, "要删掉的对话", "好",
+                    ChatSessionService.TurnMeta.empty(), ChatSessionService.STATUS_COMPLETED);
+            session.commit();
+            assertEquals(2, session.getMapper(ChatMessageMapper.class).countByChatUuid(testUuid),
+                    "前置条件:这个会话得有消息");
+            memoryRepository.saveAll(testUuid, List.of(new UserMessage("记忆里的内容")));
+
+            DeleteChatRspVO deleteRsp = service.deleteChat(DeleteChatReqVO.builder().uuid(testUuid).build());
+            session.commit();
+
+            assertEquals(testUuid, deleteRsp.getUuid());
+            assertTrue(deleteRsp.getDeleted());
+            assertNull(session.getMapper(ChatMapper.class).selectByUuid(testUuid), "会话行应该没了");
+            assertEquals(0, session.getMapper(ChatMessageMapper.class).countByChatUuid(testUuid),
+                    "消息应该跟着外键级联一起没了");
+            assertTrue(memoryRepository.findByConversationId(testUuid).isEmpty(), "记忆窗口也应该清掉");
+        }
+    }
+
+    @Test
+    @DisplayName("删除对话 → 会话不存在,404")
+    void deleteChatNotFound() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            BizException ex = assertThrows(BizException.class, () -> service.deleteChat(
+                    DeleteChatReqVO.builder().uuid("不存在的会话-" + UUID.randomUUID()).build()));
+            assertEquals(HttpStatus.NOT_FOUND, ex.getHttpStatus());
+            assertEquals(ResponseCodeEnum.CHAT_NOT_FOUND.getErrorCode(), ex.getErrorCode());
+        }
+    }
+
+    @Test
+    @DisplayName("删除对话 → 软删过的会话也能彻底删(用户就是想把它连数据一起清掉)")
+    void deleteChatAfterSoftDelete() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            NewChatRspVO rsp = service.newChat(NewChatReqVO.builder().message("先软删").build());
+            testUuid = rsp.getUuid();
+            session.commit();
+            assertTrue(sessionService(session).softDelete(testUuid));
+            session.commit();
+
+            service.deleteChat(DeleteChatReqVO.builder().uuid(testUuid).build());
+            session.commit();
+
+            assertNull(session.getMapper(ChatMapper.class).selectByUuid(testUuid),
+                    "软删的行还在,彻底删应该把行本身也删掉");
+        }
+    }
+
+    @Test
+    @DisplayName("删除对话 → 记忆清不掉也不影响删除结果(数据已经删掉了)")
+    void deleteChatSurvivesMemoryFailure() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            NewChatRspVO rsp = service.newChat(NewChatReqVO.builder().message("记忆要挂").build());
+            testUuid = rsp.getUuid();
+            session.commit();
+
+            memoryRepository.failOnDelete = true;
+
+            // 不抛异常 —— 清理记忆失败只记 WARN
+            DeleteChatRspVO deleteRsp = service.deleteChat(DeleteChatReqVO.builder().uuid(testUuid).build());
+            session.commit();
+
+            assertTrue(deleteRsp.getDeleted(), "删除照样算成功");
+            assertNull(session.getMapper(ChatMapper.class).selectByUuid(testUuid), "数据还是删掉了");
+        }
+    }
+
+    /**
+     * 记忆仓库的测试替身 —— 不连 Cassandra,只记录「哪个会话被清过」,
+     * 并且能模拟「清理时炸了」。
+     */
+    private static class StubMemoryRepository implements ChatMemoryRepository {
+
+        /** 各会话的记忆窗口 */
+        private final Map<String, List<Message>> windows = new HashMap<>();
+
+        /** 模拟 Cassandra 挂了 */
+        private boolean failOnDelete;
+
+        @Override
+        public List<String> findConversationIds() {
+            return List.copyOf(windows.keySet());
+        }
+
+        @Override
+        public List<Message> findByConversationId(String conversationId) {
+            return windows.getOrDefault(conversationId, List.of());
+        }
+
+        @Override
+        public void saveAll(String conversationId, List<Message> messages) {
+            windows.put(conversationId, List.copyOf(messages));
+        }
+
+        @Override
+        public void deleteByConversationId(String conversationId) {
+            if (failOnDelete) {
+                throw new IllegalStateException("Cassandra 挂了");
+            }
+            windows.remove(conversationId);
         }
     }
 }
