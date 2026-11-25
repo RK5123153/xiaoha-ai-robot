@@ -170,20 +170,20 @@ class MybatisPlusTests {
                     .messageCount(0).totalTokens(0).webSearch(false).build());
             session.commit();
 
-            assertTrue(chatMapper.listRecent(50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
+            assertTrue(chatMapper.listLatestChats(50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
                     "刚建的会话应该在最近列表里");
 
             assertEquals(1, chatMapper.softDeleteByUuid(uuid));
             session.commit();
 
-            assertFalse(chatMapper.listRecent(50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
+            assertFalse(chatMapper.listLatestChats(50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
                     "软删之后不该再出现在最近列表里");
             // 再删一次没有行可改
             assertEquals(0, chatMapper.softDeleteByUuid(uuid));
 
             assertEquals(1, chatMapper.reviveByUuid(uuid));
             session.commit();
-            assertTrue(chatMapper.listRecent(50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
+            assertTrue(chatMapper.listLatestChats(50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
                     "复活之后应该重新出现在最近列表里");
         }
     }

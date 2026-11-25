@@ -11,6 +11,8 @@ import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatListRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatRspVO;
 import com.quanxiaoha.xiaohaairobot.utils.CursorResponse;
 import com.quanxiaoha.xiaohaairobot.utils.CursorUtil;
 import com.quanxiaoha.xiaohaairobot.utils.StringUtil;
@@ -175,5 +177,41 @@ public class ChatServiceImpl implements ChatService {
         log.info("[chat] 查历史对话列表 size={} 返回 {} 个 hasMore={}", size, vos.size(), hasMore);
 
         return CursorResponse.of(vos, size, hasMore, nextCursor);
+    }
+
+    /**
+     * 重命名对话摘要 —— 用户在左侧边栏给会话改标题。
+     *
+     * <p><b>三步</b>:截断摘要(列宽以内) → 改库 → 回带实际入库的值。
+     *
+     * @param req 入参(会话 ID + 新摘要)
+     */
+    @Override
+    public RenameChatRspVO renameChatSummary(RenameChatReqVO req) {
+        Long chatId = req.getId();
+
+        // ⚠️ 摘要必须截到列宽以内:t_chat.summary 是 varchar(60),超了直接报
+        //    "value too long for type character varying(60)" —— 那是 500,不是 400。
+        //    截断规则只有 StringUtil#truncate 一处(别在这儿另写一套)。
+        String summary = StringUtil.truncate(req.getSummary(), ChatSessionService.SUMMARY_MAX_LENGTH);
+        // 全是空白的情况(truncate 会把它变成空串):标题不能是空的
+        if (summary.isEmpty()) {
+            throw new BizException(ResponseCodeEnum.PARAM_NOT_VALID);
+        }
+
+        // ⚠️ 影响行数为 0 = 会话不存在**或者已被软删** —— 两种情况对用户是一回事(改不了),
+        //    统一按「会话不存在」404 返回(和查历史、软删的接口口径一致)。
+        if (!sessionService.renameSummary(chatId, summary)) {
+            throw new BizException(ResponseCodeEnum.CHAT_NOT_FOUND, HttpStatus.NOT_FOUND);
+        }
+
+        log.info("[chat] 重命名摘要 id={} summary={}", chatId, summary);
+
+        // ⚠️ 回带「实际入库的值」,不是用户输入的原文:超长的标题被截断了,
+        //    前端拿原文刷新本地标题,刷新页面后标题会变短,看着像丢字。
+        return RenameChatRspVO.builder()
+                .id(chatId)
+                .summary(summary)
+                .build();
     }
 }

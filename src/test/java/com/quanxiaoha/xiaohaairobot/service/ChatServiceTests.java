@@ -5,17 +5,23 @@ import com.quanxiaoha.xiaohaairobot.MybatisTestSupport;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
+import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
+import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatRspVO;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -145,9 +151,94 @@ class ChatServiceTests {
             testUuid = rsp.getUuid();
             session.commit();
 
-            assertTrue(session.getMapper(ChatMapper.class).listRecent(50).stream()
+            assertTrue(session.getMapper(ChatMapper.class).listLatestChats(50).stream()
                             .anyMatch(c -> testUuid.equals(c.getUuid())),
                     "新会话应该出现在最近列表里");
+        }
+    }
+
+    @Test
+    @DisplayName("重命名摘要 → t_chat.summary 真的改了")
+    void renameChatSummary() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            NewChatRspVO rsp = service.newChat(NewChatReqVO.builder().message("原来的标题").build());
+            testUuid = rsp.getUuid();
+            session.commit();
+
+            Long chatId = session.getMapper(ChatMapper.class).selectByUuid(testUuid).getId();
+
+            RenameChatRspVO renameRsp = service.renameChatSummary(RenameChatReqVO.builder()
+                    .id(chatId)
+                    .summary("重命名摘要")
+                    .build());
+            session.commit();
+
+            assertEquals("重命名摘要", renameRsp.getSummary(), "响应要回带实际入库的摘要");
+            ChatDO chat = session.getMapper(ChatMapper.class).selectByUuid(testUuid);
+            assertEquals("重命名摘要", chat.getSummary(), "库里应该真的改了");
+            // ⚠️ 只改 summary 一列:别把消息数、token 这些累计值带坏
+            assertEquals(0, chat.getMessageCount());
+        }
+    }
+
+    @Test
+    @DisplayName("重命名摘要 → 超长的标题截断到列宽以内(t_chat.summary 是 varchar(60))")
+    void renameChatSummaryTruncates() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            NewChatRspVO rsp = service.newChat(NewChatReqVO.builder().message("要改名").build());
+            testUuid = rsp.getUuid();
+            session.commit();
+
+            Long chatId = session.getMapper(ChatMapper.class).selectByUuid(testUuid).getId();
+
+            RenameChatRspVO renameRsp = service.renameChatSummary(RenameChatReqVO.builder()
+                    .id(chatId)
+                    .summary("长".repeat(100))
+                    .build());
+            session.commit();
+
+            assertEquals(ChatSessionService.SUMMARY_MAX_LENGTH, renameRsp.getSummary().length(),
+                    "超长标题要截断,不然插入就会报 value too long");
+            assertEquals(renameRsp.getSummary(),
+                    session.getMapper(ChatMapper.class).selectByUuid(testUuid).getSummary(),
+                    "回带的摘要要和库里存的一致");
+        }
+    }
+
+    @Test
+    @DisplayName("重命名摘要 → 会话不存在,404(别假装改成功了)")
+    void renameChatSummaryNotFound() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            BizException ex = assertThrows(BizException.class, () -> service.renameChatSummary(
+                    RenameChatReqVO.builder().id(999999L).summary("改个名").build()));
+            assertEquals(HttpStatus.NOT_FOUND, ex.getHttpStatus());
+            assertEquals(ResponseCodeEnum.CHAT_NOT_FOUND.getErrorCode(), ex.getErrorCode());
+        }
+    }
+
+    @Test
+    @DisplayName("重命名摘要 → 已软删的会话也改不了(列表里都看不见它)")
+    void renameChatSummarySoftDeleted() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            NewChatRspVO rsp = service.newChat(NewChatReqVO.builder().message("待删").build());
+            testUuid = rsp.getUuid();
+            session.commit();
+
+            Long chatId = session.getMapper(ChatMapper.class).selectByUuid(testUuid).getId();
+            assertTrue(sessionService(session).softDelete(testUuid));
+            session.commit();
+
+            BizException ex = assertThrows(BizException.class, () -> service.renameChatSummary(
+                    RenameChatReqVO.builder().id(chatId).summary("改个名").build()));
+            assertEquals(HttpStatus.NOT_FOUND, ex.getHttpStatus());
         }
     }
 }

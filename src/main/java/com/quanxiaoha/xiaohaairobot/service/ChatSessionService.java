@@ -277,6 +277,20 @@ public class ChatSessionService {
     }
 
     /**
+     * 重命名会话摘要 —— 只改 {@code t_chat.summary} 一列。
+     *
+     * <p>⚠️ <b>软删的会话改不了</b>(SQL 里带了 {@code deleted = false}):
+     * 软删的会话在侧边栏已经看不见了,改了也没地方显示。
+     *
+     * @param id      会话主键
+     * @param summary 新的摘要(调用方负责截到列宽以内)
+     * @return true = 改到了;false = 会话不存在或已被软删
+     */
+    public boolean renameSummary(long id, String summary) {
+        return chatMapper.renameSummaryById(id, summary) > 0;
+    }
+
+    /**
      * 软删一个会话(消息保留,靠外键级联删的是 t_chat 整行被删的情况)。
      *
      * @param chatUuid 会话 uuid

@@ -99,6 +99,28 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
                                   @Param("limit") int limit);
 
     /**
+     * 重命名会话摘要 —— 只改 {@code summary} 一列。
+     *
+     * <p>⚠️ <b>别用 MyBatis Plus 的 {@code updateById} 代替它</b>:那个方法按实体里非 null 的字段拼 SET,
+     * 哪天有人顺手多填一个字段(比如 model),就会把没打算改的值一起覆盖掉;
+     * 而且它<b>不区分软删</b> —— 已软删的会话照样能改,而它在列表里根本看不见。
+     * 这里显式写死 SET 列表和 {@code deleted = false}。
+     *
+     * <p>⚠️ {@code update_time} 也刷新:侧边栏按更新时间倒序排,重命名算一次改动 ——
+     * 改完的会话会排到前面(和「刚聊完一轮」的效果一致)。
+     *
+     * @param id      会话主键
+     * @param summary 新的摘要
+     * @return 影响行数(0 = 会话不存在,或者已被软删)
+     */
+    @Update("""
+            UPDATE t_chat
+               SET summary = #{summary}, update_time = now()
+             WHERE id = #{id} AND deleted = false
+            """)
+    int renameSummaryById(@Param("id") Long id, @Param("summary") String summary);
+
+    /**
      * 累计消息条数 / token 消耗,并刷新模型、联网搜索标记和更新时间。
      *
      * <p>⚠️ 用 SQL 里的 {@code column = column + n} 做累加,而不是「查出来在 Java 里加一再写回」——

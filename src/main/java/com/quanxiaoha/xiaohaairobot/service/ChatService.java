@@ -6,6 +6,8 @@ import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatListRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatRspVO;
 import com.quanxiaoha.xiaohaairobot.utils.CursorResponse;
 
 /**
@@ -39,4 +41,12 @@ public interface ChatService {
      * @return 本页会话(最近更新的在前)+ 翻页信息(还有没有更早的、下一页游标)
      */
     CursorResponse<FindChatListRspVO> findChatList(FindChatListReqVO req);
+
+    /**
+     * 重命名对话摘要 —— 用户在左侧边栏给会话改标题。
+     *
+     * @param req 入参(会话 ID + 新摘要)
+     * @return 实际入库的摘要(超长会被截断,前端拿它刷新本地标题)
+     */
+    RenameChatRspVO renameChatSummary(RenameChatReqVO req);
 }

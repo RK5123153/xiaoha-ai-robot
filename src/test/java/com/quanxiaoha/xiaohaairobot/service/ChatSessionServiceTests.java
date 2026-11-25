@@ -164,10 +164,10 @@ class ChatSessionServiceTests {
             service.record(testUuid, "要删掉", "好", TurnMeta.empty(), ChatSessionService.STATUS_COMPLETED);
             session.commit();
 
-            assertTrue(service.listRecent(50).stream().anyMatch(c -> testUuid.equals(c.getUuid())));
+            assertTrue(service.listChats(50).stream().anyMatch(c -> testUuid.equals(c.getUuid())));
 
             assertTrue(service.softDelete(testUuid));
-            assertTrue(service.listRecent(50).stream().noneMatch(c -> testUuid.equals(c.getUuid())));
+            assertTrue(service.listChats(50).stream().noneMatch(c -> testUuid.equals(c.getUuid())));
         }
     }
 
