@@ -10,6 +10,9 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 
 /**
@@ -198,12 +201,26 @@ public class ChatSessionService {
     }
 
     /**
-     * 列出最近更新的会话(未删除)—— 会话列表用。
+     * 列出最近更新的会话(未删除)—— 会话列表的第一页。
      *
      * @param limit 最多返回多少条
      */
-    public List<ChatDO> listRecent(int limit) {
-        return chatMapper.listRecent(limit);
+    public List<ChatDO> listChats(int limit) {
+        return chatMapper.listLatestChats(limit);
+    }
+
+    /**
+     * 列出<b>比游标更早更新</b>的会话 —— 会话列表的下一页。
+     *
+     * @param cursorTime 游标的时间锚点
+     * @param cursorId   游标的次序锚点
+     * @param limit      最多返回多少条
+     */
+    public List<ChatDO> listChatsBefore(Instant cursorTime, long cursorId, int limit) {
+        // ⚠️ 用 OffsetDateTime 而不是 Instant 传给 JDBC:pgjdbc 对 Instant 的处理各版本不一,
+        //    OffsetDateTime 明确映射成 timestamptz,不做任何时区转换。
+        OffsetDateTime cursor = cursorTime.atOffset(ZoneOffset.UTC);
+        return chatMapper.listChatsBefore(cursor, cursorId, limit);
     }
 
     /**
@@ -216,7 +233,39 @@ public class ChatSessionService {
     }
 
     /**
-     * 这个会话是否存在(建过会话头就算存在)—— 用来区分「没有这个会话」和「会话在、但还没发过问」。
+     * 取某个会话<b>最新</b>的若干条消息 —— 历史消息第一页。
+     *
+     * <p>⚠️ 返回的列表是<b>新的在前</b>(按发布时间倒序),要按「先问后答」展示的话
+     * 得自己把<b>这一页</b>倒回来(见 {@code ChatServiceImpl})—— 整段历史倒过来没必要。
+     *
+     * @param chatUuid 会话 uuid
+     * @param limit    最多取多少条
+     */
+    public List<ChatMessageDO> listLatestMessages(String chatUuid, int limit) {
+        return messageMapper.listLatest(chatUuid, limit);
+    }
+
+    /**
+     * 取某个会话里<b>比游标更早</b>的若干条消息 —— 历史消息的下一页。
+     *
+     * @param chatUuid   会话 uuid
+     * @param cursorTime 游标的时间锚点
+     * @param cursorId   游标的次序锚点
+     * @param limit      最多取多少条
+     */
+    public List<ChatMessageDO> listMessagesBefore(String chatUuid, Instant cursorTime, long cursorId, int limit) {
+        // ⚠️ 用 OffsetDateTime 而不是 Instant 传给 JDBC:pgjdbc 对 Instant 的处理各版本不一,
+        //    OffsetDateTime 明确映射成 timestamptz,不做任何时区转换。
+        OffsetDateTime cursor = cursorTime.atOffset(ZoneOffset.UTC);
+        return messageMapper.listBefore(chatUuid, cursor, cursorId, limit);
+    }
+
+    /**
+     * 这个会话是否存在<b>且没有被软删</b> —— 用来区分「没有这个会话」和「会话在、但还没发过问」。
+     *
+     * <p>⚠️ <b>软删的会话算「不存在」</b>:会话列表({@code /v13/chats})本来就不显示软删的会话,
+     * 详情/历史接口也得跟它一致 —— 否则前端从列表点进去是好的,直接拿旧链接访问却能读到内容。
+     * 消息本身还留在库里(软删只标记会话头),但接口不往外露。
      *
      * @param chatUuid 会话 uuid
      */
@@ -224,7 +273,7 @@ public class ChatSessionService {
         if (chatUuid == null || chatUuid.isBlank()) {
             return false;
         }
-        return chatMapper.selectByUuid(chatUuid) != null;
+        return chatMapper.selectVisibleByUuid(chatUuid) != null;
     }
 
     /**

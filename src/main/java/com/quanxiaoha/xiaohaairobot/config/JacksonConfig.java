@@ -45,8 +45,8 @@ public class JacksonConfig {
                 .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                 // 空对象也序列化(否则前端拿到 {} 不知道是「没数据」还是「序列化坏了」)
                 .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS)
-                // 时区:本项目面向国内用户,统一按东八区
-                .defaultTimeZone(TimeZone.getTimeZone("Asia/Shanghai"))
+                // 时区:本项目面向国内用户,统一按东八区(常量在 DateConstants,别再各处硬写字符串)
+                .defaultTimeZone(TimeZone.getTimeZone(DateConstants.DISPLAY_ZONE))
                 // 注册自定义的日期序列化、反序列化规则
                 .addModule(javaTimeModule());
     }

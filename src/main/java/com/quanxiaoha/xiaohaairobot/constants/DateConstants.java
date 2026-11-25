@@ -1,5 +1,6 @@
 package com.quanxiaoha.xiaohaairobot.constants;
 
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 
 /**
@@ -8,6 +9,17 @@ import java.time.format.DateTimeFormatter;
  * <p>被 {@code JacksonConfig} 用来配置 HTTP 响应里日期的序列化/反序列化格式。
  */
 public interface DateConstants {
+
+    /**
+     * 展示时区(东八区)—— 全项目<b>只有这一个</b>时区常量。
+     *
+     * <p>两处用它:Jackson 序列化 LocalDateTime 时按它解释(见 {@code JacksonConfig}),
+     * 以及把数据库里的 {@code Instant}(timestamptz)转成给人看的本地时间。
+     *
+     * <p>⚠️ <b>转换必须显式带时区</b>:{@code LocalDateTime.ofInstant(instant, zone)} 少了 zone
+     * 就退化成机器默认时区 —— 服务器在 UTC 上跑的时候,同一个时间点会差 8 小时。
+     */
+    ZoneId DISPLAY_ZONE = ZoneId.of("Asia/Shanghai");
 
     /** 年-月-日 时:分:秒 */
     DateTimeFormatter DATE_FORMAT_Y_M_D_H_M_S = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");

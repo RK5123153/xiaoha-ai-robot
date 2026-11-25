@@ -5,6 +5,7 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
@@ -33,4 +34,66 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
      */
     @Select("SELECT count(*) FROM t_chat_message WHERE chat_uuid = #{chatUuid}")
     long countByChatUuid(@Param("chatUuid") String chatUuid);
+
+    /**
+     * 取某个会话<b>最新</b>的若干条消息(没有游标时的第一页)。
+     *
+     * <p><b>排序:先按发布时间(create_time)倒序,再按 id 倒序。</b>
+     * <ul>
+     *   <li><b>主排序键是 create_time</b> —— 「消息按什么时候发生的排」才是用户看得懂的顺序,
+     *       id 是数据库内部的自增主键,拿来排序对前端没有任何意义。</li>
+     *   <li><b>id 是必须的「并列时的次序」</b>:表里的 create_time 取的是
+     *       {@code CURRENT_TIMESTAMP},而 PostgreSQL 的 CURRENT_TIMESTAMP 是<b>事务开始时间</b>,
+     *       同一轮问答(user + assistant)是<b>一个事务</b>里写的两条消息 —— 两条的 create_time
+     *       <b>一模一样</b>(实测这个会话 52 条消息只有 26 个不同的 create_time)。
+     *       只按 create_time 排,这两条谁先谁后是<b>未定义</b>的,翻页时会变成「先回答后提问」。
+     *       加上 id 兜底,顺序才稳定。</li>
+     * </ul>
+     *
+     * @param chatUuid 会话 uuid
+     * @param limit    最多取多少条
+     * @return 消息列表(<b>新的在前</b>);调用方要「先问后答」得自己把这一页倒过来
+     */
+    @Select("""
+            SELECT id, chat_uuid, content, role, model, web_search, reasoning, status, token_count, create_time
+              FROM t_chat_message
+             WHERE chat_uuid = #{chatUuid}
+             ORDER BY create_time DESC, id DESC
+             LIMIT #{limit}
+            """)
+    List<ChatMessageDO> listLatest(@Param("chatUuid") String chatUuid, @Param("limit") int limit);
+
+    /**
+     * 取某个会话里<b>比游标更早</b>的若干条消息 —— 游标分页的「下一页」。
+     *
+     * <p>⚠️ <b>条件必须写成行值比较 {@code (create_time, id) < (?, ?)}</b>:
+     * PostgreSQL 能把它当成复合索引的<b>边界条件</b>(Index Cond),整个查询就是一次
+     * {@code Index Only Scan Backward},不用排序。
+     * <p>写成 OR 展开({@code create_time < ? OR (create_time = ? AND id < ?)})就不行了 ——
+     * 实测那种写法会退化成 {@code BitmapOr + Sort},越翻越慢。
+     *
+     * <p>⚠️ <b>配套索引</b>(新环境建表时带上):
+     * <pre>
+     * CREATE INDEX IF NOT EXISTS idx_chat_message_chat_create_id
+     *     ON t_chat_message (chat_uuid, create_time, id);
+     * </pre>
+     *
+     * @param chatUuid   会话 uuid
+     * @param cursorTime 游标的时间锚点(消息的发布时间)
+     * @param cursorId   游标的次序锚点(消息 ID)
+     * @param limit      最多取多少条
+     * @return 消息列表(<b>新的在前</b>);调用方要「先问后答」得自己把这一页倒过来
+     */
+    @Select("""
+            SELECT id, chat_uuid, content, role, model, web_search, reasoning, status, token_count, create_time
+              FROM t_chat_message
+             WHERE chat_uuid = #{chatUuid}
+               AND (create_time, id) < (CAST(#{cursorTime} AS timestamptz), #{cursorId})
+             ORDER BY create_time DESC, id DESC
+             LIMIT #{limit}
+            """)
+    List<ChatMessageDO> listBefore(@Param("chatUuid") String chatUuid,
+                                    @Param("cursorTime") OffsetDateTime cursorTime,
+                                    @Param("cursorId") long cursorId,
+                                    @Param("limit") int limit);
 }

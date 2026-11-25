@@ -41,6 +41,11 @@
                不管 com.google.guava:guava(别被名字骗了,那是两个不同的包)。
         -->
         <guava.version>33.0.0-jre</guava.version>
+        <!--
+            Hutool 版本 —— 国产工具库(集合/字符串/日期/IO 的封装)。
+            ⚠️ 不在 Spring Boot 的 BOM 里,必须自己写版本号。
+        -->
+        <hutool.version>5.8.39</hutool.version>
     </properties>
 
     <dependencyManagement>
@@ -146,6 +151,20 @@
             <groupId>org.apache.commons</groupId>
             <artifactId>commons-lang3</artifactId>
             <version>${commons-lang3.version}</version>
+        </dependency>
+
+        <!--
+            Hutool —— 工具库(集合/字符串/日期/IO/加密等的封装),Java 生态里最常被引用的工具包之一。
+            ⚠️ 用 hutool-all(全量):少写一堆 <exclusions>,本项目是后端服务,体积不敏感。
+            ⚠️ 版本自己写(见上面的 hutool.version):它不在 Spring Boot 的 BOM 里。
+            ⚠️ 和 commons-lang3 / Guava 有功能重叠(比如字符串工具)—— 选 Hutool 是因为它
+               的 API 更贴近中文开发习惯(StrUtil / CollUtil / DateUtil 一套),新代码统一用 Hutool,
+               老代码别为了「统一」去大改,那是净亏。
+        -->
+        <dependency>
+            <groupId>cn.hutool</groupId>
+            <artifactId>hutool-all</artifactId>
+            <version>${hutool.version}</version>
         </dependency>
 
         <!--

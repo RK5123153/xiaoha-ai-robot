@@ -28,6 +28,8 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     // ──────────── 业务异常状态码 ────────────
     /** 会话不存在(或已被软删) */
     CHAT_NOT_FOUND("20001", "会话不存在"),
+    /** 翻页游标非法(被改坏 / 来自别的会话)—— 前端要从第一页重新开始 */
+    CURSOR_INVALID("20002", "游标无效，请从第一页重新开始"),
 
     ;
 

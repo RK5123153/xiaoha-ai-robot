@@ -6,6 +6,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
@@ -32,14 +33,70 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
     ChatDO selectByUuid(@Param("uuid") String uuid);
 
     /**
-     * 列出最近更新的会话(未删除)—— 会话列表用。
+     * 按 uuid 查<b>未删除</b>的会话 —— 走唯一索引 {@code uk_chat_uuid}。
      *
-     * <p>走部分索引 {@code idx_chat_update_time}({@code WHERE deleted = false} 的部分索引正好对得上)。
+     * <p>和 {@link #selectByUuid} 的区别只在一个 {@code deleted = false}:
+     * 详情/历史接口用它,会话列表({@code listRecent})也不显示软删的会话 —— 两边口径一致。
+     *
+     * @param uuid 会话 uuid
+     * @return 查不到(或已软删)返回 null
+     */
+    @Select("SELECT * FROM t_chat WHERE uuid = #{uuid} AND deleted = false")
+    ChatDO selectVisibleByUuid(@Param("uuid") String uuid);
+
+    /**
+     * 列出最近更新的会话(未删除)—— 会话列表的第一页(没有游标时)。
+     *
+     * <p><b>排序:按更新时间(update_time)倒序,同一时刻按 id 倒序。</b>
+     * id 只是「并列时的稳定次序」:两个会话的 update_time 取的是
+     * {@code CURRENT_TIMESTAMP}(事务开始时间),理论上可能撞在同一微秒上,
+     * 不带 id 的话这时的先后是<b>未定义</b>的,翻页可能顺序不稳。
+     *
+     * <p>⚠️ <b>消息条数是实时数出来的</b>(子查询 {@code count(*)}),不用 {@code t_chat.message_count} 那一列 ——
+     * 那一列对老数据不准(实测有会话记 0、实际有 2 条消息)。子查询按 chat_uuid 走索引,
+     * 而且只有返回的那几行会算,代价可以忽略。
+     *
+     * <p>⚠️ <b>配套索引</b>(新环境建表时带上):
+     * <pre>
+     * CREATE INDEX IF NOT EXISTS idx_chat_update_id
+     *     ON t_chat (update_time DESC, id DESC) WHERE deleted = false;
+     * </pre>
      *
      * @param limit 最多返回多少条
      */
-    @Select("SELECT * FROM t_chat WHERE deleted = false ORDER BY update_time DESC LIMIT #{limit}")
-    List<ChatDO> listRecent(@Param("limit") int limit);
+    @Select("""
+            SELECT c.id, c.uuid, c.summary, c.model, c.web_search, c.create_time, c.update_time,
+                   (SELECT count(*) FROM t_chat_message m WHERE m.chat_uuid = c.uuid) AS message_count
+              FROM t_chat c
+             WHERE c.deleted = false
+             ORDER BY c.update_time DESC, c.id DESC
+             LIMIT #{limit}
+            """)
+    List<ChatDO> listLatestChats(@Param("limit") int limit);
+
+    /**
+     * 列出<b>比游标更早更新</b>的会话 —— 会话列表的下一页。
+     *
+     * <p>⚠️ <b>条件必须写成行值比较 {@code (update_time, id) < (?, ?)}</b>:
+     * PostgreSQL 能把它当成复合索引的<b>边界条件</b>(Index Cond),整个查询是一次
+     * {@code Index Scan Backward},不用排序。写成 OR 展开就会退化成 {@code BitmapOr + Sort}。
+     *
+     * @param cursorTime 游标的时间锚点(会话的更新时间)
+     * @param cursorId   游标的次序锚点(会话 ID)
+     * @param limit      最多返回多少条
+     */
+    @Select("""
+            SELECT c.id, c.uuid, c.summary, c.model, c.web_search, c.create_time, c.update_time,
+                   (SELECT count(*) FROM t_chat_message m WHERE m.chat_uuid = c.uuid) AS message_count
+              FROM t_chat c
+             WHERE c.deleted = false
+               AND (c.update_time, c.id) < (CAST(#{cursorTime} AS timestamptz), #{cursorId})
+             ORDER BY c.update_time DESC, c.id DESC
+             LIMIT #{limit}
+            """)
+    List<ChatDO> listChatsBefore(@Param("cursorTime") OffsetDateTime cursorTime,
+                                  @Param("cursorId") long cursorId,
+                                  @Param("limit") int limit);
 
     /**
      * 累计消息条数 / token 消耗,并刷新模型、联网搜索标记和更新时间。
