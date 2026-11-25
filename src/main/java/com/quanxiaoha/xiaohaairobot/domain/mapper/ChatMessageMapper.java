@@ -2,6 +2,7 @@ package com.quanxiaoha.xiaohaairobot.domain.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
@@ -96,4 +97,44 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
                                     @Param("cursorTime") OffsetDateTime cursorTime,
                                     @Param("cursorId") long cursorId,
                                     @Param("limit") int limit);
+
+    /**
+     * 删掉指定的几条消息(限同一个会话)—— 回滚最后一轮时用。
+     *
+     * <p>⚠️ 带上 {@code chat_uuid} 条件:ids 是从某个会话里查出来的,
+     * 但多写一个条件能挡住「id 串了」这种意外 —— 传进来的 id 就算属于别的会话,也不会误删。
+     *
+     * <p>⚠️ <b>ids 为空要拦在门外</b>:SQL 会拼成 {@code id IN ()},PostgreSQL 直接报语法错。
+     * 这个方法是对外的,不能指望每个调用方都先判断一下。
+     *
+     * @param chatUuid 会话 uuid
+     * @param ids      要删的消息 id(不能为空)
+     * @return 影响行数
+     */
+    @Delete("""
+            <script>
+            DELETE FROM t_chat_message
+             WHERE chat_uuid = #{chatUuid}
+               AND id IN
+               <foreach collection="ids" item="msgId" open="(" separator="," close=")">#{msgId}</foreach>
+            </script>
+            """)
+    int deleteByIdsInChat(@Param("chatUuid") String chatUuid, @Param("ids") List<Long> ids);
+
+    /**
+     * 删掉指定的几条消息(限同一个会话)—— 空列表直接返回 0,不进数据库。
+     *
+     * <p>护栏在 Java 这边,不在 SQL 里:{@code id IN ()} 是语法错,
+     * 而「没有要删的」本来就该是个 0,不是一次失败。
+     *
+     * @param chatUuid 会话 uuid
+     * @param ids      要删的消息 id
+     * @return 影响行数(0 = 没有要删的)
+     */
+    default int deleteByIds(String chatUuid, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return 0;
+        }
+        return deleteByIdsInChat(chatUuid, ids);
+    }
 }

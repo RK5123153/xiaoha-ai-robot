@@ -175,17 +175,26 @@ public class ToolRegistry {
     /**
      * 一个工具的清单条目 —— {@code GET /v2/ai/tools} 的返回结构。
      *
-     * @param name           短名,发请求时用它({@code ?tools=datetime,amap})
-     * @param label          中文标签,前端做按钮标签用
-     * @param description    说明(模型的 {@code @Tool(description)} 和这个不是一回事,这个是给人看的)
-     * @param impl           实现类(本地工具)/ "MCP(高德地图)"(MCP 工具)—— 排查时用
-     * @param defaultEnabled 默认是不是开着(前端据此预先勾选)
+     * @param name             短名,发请求时用它({@code ?tools=datetime,amap})
+     * @param label            中文标签,前端做按钮标签用
+     * @param description      说明(模型的 {@code @Tool(description)} 和这个不是一回事,这个是给人看的)
+     * @param impl             实现类(本地工具)/ "MCP(高德地图)"(MCP 工具)—— 排查时用
+     * @param defaultEnabled   默认是不是开着(前端据此预先勾选)
+     * @param available        现在能不能用 —— 不可用的前端要显示成灰色、不能勾
+     * @param unavailableReason 不可用的原因(可用时是 null)—— 前端拿它当提示文案
      */
     public record ToolInfo(String name,
                            String label,
                            String description,
                            String impl,
-                           boolean defaultEnabled) {
+                           boolean defaultEnabled,
+                           boolean available,
+                           String unavailableReason) {
+
+        /** 正常的工具(可用)—— 老的 5 个参数的构造方式 */
+        public ToolInfo(String name, String label, String description, String impl, boolean defaultEnabled) {
+            this(name, label, description, impl, defaultEnabled, true, null);
+        }
     }
 
     /**
@@ -213,6 +222,16 @@ public class ToolRegistry {
                 "MCP Server(" + group.serverName() + ")提供的工具:" + String.join(", ", group.toolNames()),
                 "MCP(" + name + ")",
                 defaults.contains(name))));
+        // ⚠️ 「连上了但不能用」的分组也要列出来(标记成不可用):
+        //    按钮凭空消失的话,用户只会以为功能坏了 —— 灰着 + 写清原因,他才知道该配什么。
+        mcpGroups.skipped().forEach((name, reason) -> out.add(new ToolInfo(
+                name,
+                props.getMcpLabels().getOrDefault(name, name),
+                reason,
+                "MCP(" + name + ")",
+                false,
+                false,
+                reason)));
         return out;
     }
 

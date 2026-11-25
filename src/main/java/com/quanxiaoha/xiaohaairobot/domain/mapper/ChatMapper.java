@@ -168,6 +168,31 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
                    @Param("webSearch") boolean webSearch);
 
     /**
+     * 回退消息条数 / token 消耗 —— 回滚最后一轮时把刚记上的那一轮抹掉。
+     *
+     * <p>⚠️ <b>不碰 {@code model} 和 {@code web_search}</b>:回滚只是撤掉一轮问答,
+     * 「这个会话用的是哪个模型」「上一轮有没有联网搜索」是会话的属性,不该跟着退回去。
+     *
+     * <p>和 {@link #accumulate} 分成两个方法,就是为了这个差别 —— 合成一个的话
+     * 每次调用都要传「model 保持不变 / web_search 保持不变」这种空值语义,容易传错。
+     *
+     * @param uuid         会话 uuid
+     * @param messageDelta 消息条数增量(回滚传负数)
+     * @param tokenDelta   token 增量(回滚传负数)
+     * @return 影响行数
+     */
+    @Update("""
+            UPDATE t_chat
+               SET message_count = message_count + #{messageDelta},
+                   total_tokens  = total_tokens + #{tokenDelta},
+                   update_time   = now()
+             WHERE uuid = #{uuid}
+            """)
+    int rewindCounts(@Param("uuid") String uuid,
+                     @Param("messageDelta") int messageDelta,
+                     @Param("tokenDelta") int tokenDelta);
+
+    /**
      * 软删一个会话(连带记下删除时间)。
      *
      * @param uuid 会话 uuid

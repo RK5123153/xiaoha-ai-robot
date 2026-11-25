@@ -10,6 +10,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.RollbackTurnRspVO;
 import com.quanxiaoha.xiaohaairobot.utils.CursorResponse;
 
 /**
@@ -62,4 +63,16 @@ public interface ChatService {
      * @return 被删的会话 UUID
      */
     DeleteChatRspVO deleteChat(DeleteChatReqVO req);
+
+    /**
+     * 回滚最后一轮 —— 前端「重新生成」按钮的前置动作。
+     *
+     * <p><b>两处都要回滚</b>:记忆窗口(Cassandra,给模型看的近场)+ 归档(PostgreSQL,给人看的全量)。
+     * 只回滚记忆窗口的话,用户刷新页面会看到同一个问题问了两遍
+     * (历史接口读的是归档)—— 原因见 {@link ChatSessionService#deleteLastTurn}。
+     *
+     * @param uuid 会话 UUID
+     * @return 两处各删掉了几条消息
+     */
+    RollbackTurnRspVO rollbackLastTurn(String uuid);
 }

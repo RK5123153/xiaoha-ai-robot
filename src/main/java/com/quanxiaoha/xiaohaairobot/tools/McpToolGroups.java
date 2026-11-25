@@ -60,6 +60,15 @@ public class McpToolGroups {
     private final Map<String, ToolCallback> toolCallbacks = new LinkedHashMap<>();
 
     /**
+     * key = 分组短名 → 不可用的原因。
+     *
+     * <p>「连上了但不能用」的分组(比如官方 GitHub MCP Server 没配 PAT)——
+     * 工具不发给模型,但要告诉前端「为什么这个分组是灰的」,
+     * 否则按钮凭空消失,用户只会以为功能坏了。
+     */
+    private final Map<String, String> skipped = new LinkedHashMap<>();
+
+    /**
      * Spring 用的构造器。
      *
      * <p>⚠️ 必须显式标 {@code @Autowired}:本类还有两个包内构造器(给单测用),
@@ -83,6 +92,17 @@ public class McpToolGroups {
     }
 
     /**
+     * 包内构造:给定分组 + 「连上了但不能用」的分组(给单测用)。
+     *
+     * @param preset  可用的分组
+     * @param skipped 不可用的分组(名字 → 原因)
+     */
+    McpToolGroups(Map<String, Group> preset, Map<String, String> skipped) {
+        this(preset);
+        this.skipped.putAll(skipped);
+    }
+
+    /**
      * 真正的构造逻辑(测试里可以直接传 clients 列表)。
      *
      * @param clients   已连接上的 MCP 客户端(每个对应一个 MCP Server)
@@ -101,6 +121,21 @@ public class McpToolGroups {
 
         for (McpSyncClient client : clients) {
             String connName = connectionNameOf(client);
+            // ⚠️ ⚠️ 依赖 PAT 的连接,没 PAT 就**不把这一组工具给模型** ——
+            //    官方 GitHub MCP Server 没有 PAT 时会走 OAuth 浏览器登录:
+            //    模型一调 GitHub 工具就弹浏览器,把用户正在看的窗口抢走;
+            //    而且那个 token 只存在内存里,服务重启后必再弹一次。
+            //    与其让模型这么干,不如一开始就不把这组工具挂上 ——
+            //    模型看不到 GitHub 工具,自然不会去调它,浏览器也就不会弹。
+            //    (之前只 WARN 一句然后照挂,结果就是模型一调就弹 —— 白警告。)
+            if (mcpProps != null && mcpProps.requiresPat(connName) && isBlank(mcpProps.getGithubPat())) {
+                String reason = "没配 GITHUB_PERSONAL_ACCESS_TOKEN —— 官方 GitHub MCP Server 会走 OAuth 浏览器登录,"
+                        + "模型一调工具就弹浏览器打断聊天。配一个 read-only 的 PAT 即可:"
+                        + "https://github.com/settings/personal-access-tokens/new";
+                skipped.put(connName, reason);
+                log.warn("[mcp] MCP Server '{}' {},已跳过这一组工具(前端会把它显示成灰色并说明原因)", connName, reason);
+                continue;
+            }
             // ⚠️ 整个「连接 + 建工具组」都包在 try 里:某一个 MCP Server 连不上,
             //    只跳过它自己这一组工具,不能把整个应用拖死 ——
             //    QQ 头像这种辅助服务挂了,AI 对话本身照常用。
@@ -140,12 +175,6 @@ public class McpToolGroups {
                 names.forEach(n -> toolOwner.put(n, group));
 
                 log.info("[mcp] MCP Server '{}'({}) 已连接,{} 个工具: {}", connName, serverName, names.size(), names);
-                // 官方 GitHub MCP Server 没有 PAT 会走 OAuth 设备码认证,无头环境跑不了。
-                if ("github".equals(connName) && (mcpProps == null || isBlank(mcpProps.getGithubPat()))) {
-                    log.warn("[mcp] 官方 GitHub MCP Server 没配 GITHUB_PERSONAL_ACCESS_TOKEN —— "
-                            + "它会走 OAuth 设备码流程(无头环境跑不了),GitHub 相关的工具调用会失败。"
-                            + "申请 PAT:https://github.com/settings/personal-access-tokens");
-                }
                 if (!deny.isEmpty()) {
                     log.info("[mcp] '{}' 已屏蔽 {} 类工具(前缀:{})", connName, deny.size(), String.join(", ", deny));
                 }
@@ -219,6 +248,16 @@ public class McpToolGroups {
     /** 所有分组短名 */
     public List<String> groupNames() {
         return List.copyOf(groups.keySet());
+    }
+
+    /**
+     * 「连上了但不能用」的分组 —— 分组名 → 不可用的原因。
+     *
+     * <p>给工具清单接口用:把这些分组也列出去(标记成不可用),
+     * 前端就能把它们显示成灰色并说明原因,而不是让按钮凭空消失。
+     */
+    public Map<String, String> skipped() {
+        return Collections.unmodifiableMap(skipped);
     }
 
     /** 按短名取分组;没有返回 null */

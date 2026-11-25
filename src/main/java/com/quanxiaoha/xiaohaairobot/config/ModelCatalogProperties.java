@@ -51,6 +51,24 @@ public class ModelCatalogProperties {
         return (cfg == null) ? null : cfg.getDefaultModel();
     }
 
+    /**
+     * 某个 provider <b>当前能不能用</b> —— 配了,而且有 api-key。
+     *
+     * <p>模型清单({@code t_ai_model})只管「展示」,连不连得上得看这里:
+     * 清单里完全可能列着一个当前环境没配 key 的模型(比如 deepseek 的 key 只有生产环境有),
+     * 那种模型<b>不能</b>出现在给用户挑的列表里。
+     *
+     * @param provider provider 名(对应 {@code app.models.<provider>})
+     * @return true = 现在调得通
+     */
+    public boolean isProviderReady(String provider) {
+        if (provider == null || provider.isBlank()) {
+            return false;
+        }
+        ProviderConfig cfg = models.get(provider);
+        return cfg != null && cfg.getApiKey() != null && !cfg.getApiKey().isBlank();
+    }
+
     /** 单个 provider 的配置(对应 yml 里 models.<name>.* 节点) */
     public static class ProviderConfig {
         /** Spring AI starter 类型:目前支持 "anthropic" / "openai" / "ollama"。 */

@@ -115,20 +115,10 @@ public class ChatClientController {
     // ────────────────────────── 消息操作栏配套接口 ──────────────────────────
     // ⚠️ 安全:这几个接口目前是裸的,任何人拿到 chatId 就能读别人的会话历史;
     //    生产环境必须加鉴权(至少校验 chatId 的归属)—— UUID 只能算"不好猜",不能算访问控制。
-
-    /**
-     * 回滚最后一轮记忆 —— 前端「重新生成」按钮的前置动作(2xx 后前端才重发同一个提问)。
-     *
-     * <p>只删最后一轮,前面的上下文留着;返回非 2xx 时前端放弃重新生成,避免模型带着上一版答案重答、记忆被写脏。
-     *
-     * @param chatId 对话 ID
-     */
-    @DeleteMapping("/chats/{chatId}/last-turn")
-    public Map<String, Object> rollbackLastTurn(@PathVariable String chatId) {
-        int deleted = memoryOps.deleteLastTurn(chatId);
-        log.info("[memory] 回滚最后一轮 chatId={} deletedMessages={}", chatId, deleted);
-        return Map.of("chatId", chatId, "deletedMessages", deleted);
-    }
+    //
+    // ⚠️ 「回滚最后一轮」已经搬到新栈了(DELETE /chat/{uuid}/last-turn,见 ChatTurnController):
+    //    那边的回滚会连归档(PostgreSQL)一起退,只退记忆窗口的话,
+    //    用户刷新页面会看到同一个问题问了两遍 —— 语义不能只做一半。
 
     /**
      * 查某个会话的历史消息 —— 前端「分享链接」和「刷新页面恢复对话」用。

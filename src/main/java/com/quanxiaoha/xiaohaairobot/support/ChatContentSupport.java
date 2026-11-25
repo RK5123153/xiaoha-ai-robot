@@ -28,6 +28,26 @@ public final class ChatContentSupport {
      */
     private static final Pattern VENDOR_MESSAGE = Pattern.compile("\"message\"\\s*:\\s*\"([^\"]*)\"");
 
+    /**
+     * 厂商<b>内容安全拦截</b>的报错 —— 原文长这样:
+     * <pre>{@code output new_sensitive (1027)}</pre>
+     *
+     * <p>后面的词是厂商内部的错误码,用户看不懂,也不知道该改什么。
+     * 这类错误有个共性:<b>跟「用哪个模型」没关系</b> —— 换个模型照样被拦,
+     * 所以不能再附「可用模型:xxx」,那是把人往错的方向引。
+     */
+    private static final Pattern CONTENT_BLOCKED =
+            Pattern.compile("sensitive|unsafe|content_filter|违规|敏感", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 被拦的是<b>提问</b>还是<b>回答</b> —— 原文里 {@code input} / {@code output} 那一段。
+     *
+     * <p>两者的建议不一样:提问被拦 = 换个问法;回答被拦 = 换个问法或关掉联网搜索
+     * (联网搜索带回来的内容最容易触发拦截)。
+     */
+    private static final Pattern BLOCKED_SIDE =
+            Pattern.compile("\\b(input|output)\\b", Pattern.CASE_INSENSITIVE);
+
     private ChatContentSupport() {
     }
 
@@ -138,6 +158,20 @@ public final class ChatContentSupport {
             return "⚠️ 模型输出被 max_tokens 截断(思考链吃光了输出预算),本次没有返回正文。"
                     + "请调大 app.models.<provider>.max-tokens,或调小 thinking-budget-tokens。";
         }
+        if ("tool_use".equalsIgnoreCase(finishReason)) {
+            // ⚠️ 开了工具时,模型的第一轮就是「发起工具调用」—— 这一轮没有正文是**正常**的,
+            //    工具结果回来后它还会再跑一轮。真到了这里,说明工具调用没能闭合。
+            return "⚠️ 模型这一轮只发出了工具调用、没有给出回答(工具调用没能闭合)。"
+                    + "请重试,或者检查要用的工具是不是不可用。";
+        }
+        if ("pause_turn".equalsIgnoreCase(finishReason)) {
+            // ⚠️ pause_turn = 厂商把这一轮**挂起**了(实测多发生在联网搜索之后:
+            //    搜索结果已经拿到、模型正在组织答案时被打断)。
+            //    ⚠️ 这里**不能说「换一个模型」** —— 换个模型照样会被挂起,而且用户会白折腾:
+            //    同一个问题重发一次,通常就能答出来(实测重试成功率不低)。
+            return "⚠️ 厂商把这一轮挂起了(finishReason=pause_turn,通常是联网搜索之后、"
+                    + "模型正在组织答案时被打断),没有返回正文。重新问一次通常就能答出来。";
+        }
         if (finishReason == null || finishReason.isBlank()) {
             return "⚠️ 模型没有返回任何内容,请重试或换一个模型。";
         }
@@ -167,11 +201,53 @@ public final class ChatContentSupport {
         if (raw == null || raw.isBlank()) {
             return "调用模型失败:" + ex.getClass().getSimpleName();
         }
+        // 先把厂商 JSON 外壳剥掉,只剩 message 那一段
         Matcher m = VENDOR_MESSAGE.matcher(raw);
-        if (m.find()) {
-            return "调用模型失败:" + m.group(1);
+        String vendorMsg = m.find() ? m.group(1)
+                : raw.replaceFirst("^\\d{3}:\\s*", "").trim();
+        // ⚠️ 内容安全拦截要单独处理:厂商给的是内部错误码(output new_sensitive (1027) 之类),
+        //    用户看不懂,也不知道该改什么 —— 翻成人话,并说清楚下一步怎么走
+        if (isContentBlocked(ex)) {
+            return contentBlockedTip(vendorMsg);
         }
-        // 没有 JSON 外壳:去掉 "400: " 这种状态码前缀就够了
-        return "调用模型失败:" + raw.replaceFirst("^\\d{3}:\\s*", "").trim();
+        return "调用模型失败:" + vendorMsg;
+    }
+
+    /**
+     * 这次报错是不是厂商的<b>内容安全拦截</b>。
+     *
+     * <p>⚠️ 判出来是有用的:内容拦截跟「用哪个模型」没关系 —— 同一个 provider 下的模型
+     * 全都会被拦。再附一句「可用模型:MiniMax-M3、…」只会把用户引到错误的路上
+     * (他会以为换个模型就能答出来,于是连着换好几次,次次都失败)。
+     *
+     * @param ex 异常(会顺着 cause 链往上找,最多 5 层)
+     * @return true = 是内容安全拦截
+     */
+    public static boolean isContentBlocked(Throwable ex) {
+        Throwable cur = ex;
+        for (int depth = 0; cur != null && depth < 5; depth++) {
+            String msg = cur.getMessage();
+            if (msg != null && CONTENT_BLOCKED.matcher(msg).find()) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    /**
+     * 内容安全拦截 → 一句能照着改的话。
+     *
+     * @param vendorMsg 厂商 message 那一段(已经剥掉 JSON 外壳)
+     */
+    private static String contentBlockedTip(String vendorMsg) {
+        Matcher side = BLOCKED_SIDE.matcher(vendorMsg);
+        boolean isInput = side.find() && "input".equalsIgnoreCase(side.group(1));
+        if (isInput) {
+            return "⚠️ 这个问题触发了模型服务商的内容安全策略,换个问法再试一次。";
+        }
+        return "⚠️ 这次回答被模型服务商的内容安全策略拦截了"
+                + "(模型生成的内容涉及服务商限制的话题)。"
+                + "换个问法试试,或者关掉「联网搜索」再问一次 —— 搜回来的内容最容易触发拦截。";
     }
 }

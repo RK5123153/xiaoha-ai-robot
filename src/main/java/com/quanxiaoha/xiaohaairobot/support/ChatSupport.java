@@ -88,6 +88,31 @@ public class ChatSupport {
     }
 
     /**
+     * 合并两片元信息 —— <b>token 数取「有值的那一个」,不抹掉已经记下的</b>。
+     *
+     * <p>⚠️ 为什么不能无脑覆盖:Anthropic 流式协议里 usage 只在<b>最后一帧</b>给全,
+     * 中间帧的 usage 是 0/null。工具调用还会跑多轮模型 —— 后一轮的头几帧没有 usage,
+     * 无脑覆盖就把前面记下的 token 数抹成 null,归档里的 {@code total_tokens} 永远是 0。
+     *
+     * @param current   已经记下的(可为 null)
+     * @param candidate 新的一帧(可为 null)
+     * @return 该保留的那一份
+     */
+    public static TurnMeta keepUsage(TurnMeta current, TurnMeta candidate) {
+        if (candidate == null) {
+            return current;
+        }
+        if (current == null) {
+            return candidate;
+        }
+        // 新的一帧没带 usage → 保住已有的(它记着真正的 token 数)
+        if (candidate.totalTokens() == null || candidate.totalTokens() <= 0) {
+            return current;
+        }
+        return candidate;
+    }
+
+    /**
      * 写回记忆 + 归档:这一轮成功了。
      *
      * <p>具体写到哪儿由 {@link ChatTurnRecorder} 按端口分发(记忆 / 归档),
@@ -155,12 +180,7 @@ public class ChatSupport {
         //    这里只保留「最后一个带 usage 的 chunk」的元信息,流结束时一次性用掉。
         AtomicReference<TurnMeta> metaRef = new AtomicReference<>();
         Flux<ChatResponse> flux = spec(history, system, message, tools).stream().chatResponse()
-                .doOnNext(cr -> {
-                    TurnMeta m = metaOf(cr);
-                    if (m != null) {
-                        metaRef.set(m);
-                    }
-                });
+                .doOnNext(cr -> metaRef.set(keepUsage(metaRef.get(), metaOf(cr))));
 
         SseChatSupport.pump(flux, emitter,
                 turnHandler(chatId, message, metaRef::get, "[stream]"));
@@ -195,14 +215,16 @@ public class ChatSupport {
                 // 一条正文都没有 → 记日志(前端已经收到 error 事件了),这一轮按「中断」归档
                 log.warn("{}没有正文输出,chatId={} finishReason={} → {}",
                         logTag, chatId, reason, ChatContentSupport.emptyAnswerTip(reason));
-                archiveFailure(chatId, userMessage, meta.get(), ChatSessionService.STATUS_INTERRUPTED);
+                archiveFailure(chatId, userMessage, meta.get(), ChatSessionService.STATUS_INTERRUPTED,
+                        ChatContentSupport.emptyAnswerTip(reason));
             }
 
             @Override
             public void onError(Throwable error) {
                 // 流报错(上游挂了 / 连接断了)→ 这一轮按「出错」归档
                 log.warn("{}调用出错,chatId={}: {}", logTag, chatId, error.getMessage());
-                archiveFailure(chatId, userMessage, meta.get(), ChatSessionService.STATUS_ERROR);
+                archiveFailure(chatId, userMessage, meta.get(), ChatSessionService.STATUS_ERROR,
+                        ChatContentSupport.errorTip(error));
             }
         };
     }
@@ -218,8 +240,31 @@ public class ChatSupport {
      * @param status      见 {@code ChatSessionService.STATUS_*}
      */
     public void archiveFailure(String chatId, String userMessage, TurnMeta meta, String status) {
+        archiveFailure(chatId, userMessage, meta, status, null);
+    }
+
+    /**
+     * 归档一轮「没成」的话 —— <b>把失败原因也存进去</b>。
+     *
+     * <p>⚠️ <b>为什么失败原因要存</b>:失败轮次的正文是空的(模型压根没答出来),
+     * 只存一个空字符串的话,用户刷新页面只会看到一个<b>空气泡</b> ——
+     * 既不知道刚才发生了什么,也不知道该不该点「重新生成」。
+     * 存进去之后,刷新页面看到的就跟当时屏幕上看到的一致。
+     *
+     * <p>⚠️ <b>这段文字不会进模型的上下文</b>:记忆那侧只收成功轮次
+     * ({@code CassandraMemoryStore}),失败轮次压根不写记忆 —— 模型不会看到
+     * 「上一轮我被内容安全拦了」这种莫名其妙的对话。
+     *
+     * @param chatId      会话 ID
+     * @param userMessage 本轮的用户提问
+     * @param meta        模型名 / token / 有没有联网搜索
+     * @param status      见 {@code ChatSessionService.STATUS_*}
+     * @param reason      失败原因(能给用户看的一句话);null = 不记
+     */
+    public void archiveFailure(String chatId, String userMessage, TurnMeta meta, String status, String reason) {
         // 失败轮次没有正文;记忆那侧自己会跳过(只收成功轮次),归档这侧照收(要留痕)
-        this.turnRecorder.record(new TurnRecord(chatId, userMessage, "",
+        this.turnRecorder.record(new TurnRecord(chatId, userMessage,
+                (reason == null) ? "" : reason,
                 (meta == null) ? TurnMeta.empty() : meta, status));
     }
 

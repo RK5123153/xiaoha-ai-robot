@@ -129,9 +129,12 @@ public class ChatCompletionService {
 
         // ⚠️ token 计数只在最后一个 chunk 才填全,中间 chunk 的 usage 全是 0 ——
         //    这里只保留「最后一个带 usage 的 chunk」的元信息,流结束时一次性用掉。
+        //    ⚠️ 不能无脑覆盖:后面某一帧没带 usage 就把前面记下的 token 数抹成 null 了
+        //    (工具调用会跑多轮模型,后面那轮的中间帧就是没有 usage 的)。
         AtomicReference<TurnMeta> metaRef = new AtomicReference<>();
         Flux<ChatResponse> flux = spec.stream().chatResponse()
-                .doOnNext(cr -> metaRef.set(chatSupport.metaOf(cr, resolved.model())))
+                .doOnNext(cr -> metaRef.set(
+                        ChatSupport.keepUsage(metaRef.get(), chatSupport.metaOf(cr, resolved.model()))))
                 // ⚠️ 厂商的报错原文是一坨 JSON,而且全局异常处理器对不认识的异常一律回
                 //    「服务器内部错误」—— 前端等于啥也没收到。这里就地翻译成一句带上下文的话。
                 .onErrorMap(ex -> new ModelCallException(errorTip(ex, resolved), ex));
@@ -172,11 +175,17 @@ public class ChatCompletionService {
      * <p>厂商原文是 JSON,里面只有 {@code message} 有用;再附上「这个 provider 下到底有哪些模型能用」——
      * 用户看到「unknown model 'xxx'」时最需要的就是这个:下一步该传什么。
      *
+     * <p>⚠️ <b>但内容安全拦截不能附</b>:那类错误跟选哪个模型没关系,同一个 provider 下的模型
+     * 全都会被拦。附上去只会让用户以为「换个模型就能答出来」,于是连着换好几次、次次都失败。
+     *
      * @param ex       厂商的原始异常
      * @param resolved 本次路由到的 (provider, 模型 ID)
      */
     private String errorTip(Throwable ex, Resolved resolved) {
         String tip = ChatContentSupport.errorTip(ex);
+        if (ChatContentSupport.isContentBlocked(ex)) {
+            return tip;
+        }
         List<String> available = router.availableModels(resolved.provider());
         if (!available.isEmpty()) {
             tip = tip + "。可用模型:" + String.join("、", available);

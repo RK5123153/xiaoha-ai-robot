@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.quanxiaoha.xiaohaairobot.MybatisTestSupport;
 import com.quanxiaoha.xiaohaairobot.config.ChatMemoryOperations;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatDO;
+import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
@@ -14,6 +15,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.RollbackTurnRspVO;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterEach;
@@ -21,6 +23,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.memory.ChatMemoryRepository;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.http.HttpStatus;
@@ -336,6 +339,101 @@ class ChatServiceTests {
 
             assertTrue(deleteRsp.getDeleted(), "删除照样算成功");
             assertNull(session.getMapper(ChatMapper.class).selectByUuid(testUuid), "数据还是删掉了");
+        }
+    }
+
+    @Test
+    @DisplayName("回滚最后一轮 → 归档和记忆窗口退的是同一轮(两边各 2 条)")
+    void rollbackLastTurnRemovesSameTurnFromBoth() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            NewChatRspVO created = service.newChat(NewChatReqVO.builder().message("第一问").build());
+            testUuid = created.getUuid();
+            session.commit();
+
+            sessionService(session).record(testUuid, "第一问", "第一答",
+                    new ChatSessionService.TurnMeta("MiniMax-M3", 100), ChatSessionService.STATUS_COMPLETED);
+            sessionService(session).record(testUuid, "第二问", "第二答",
+                    new ChatSessionService.TurnMeta("MiniMax-M3", 200), ChatSessionService.STATUS_COMPLETED);
+            session.commit();
+
+            // 记忆窗口:两轮都在(都是成功的)
+            memoryRepository.saveAll(testUuid, List.of(
+                    new UserMessage("第一问"), new AssistantMessage("第一答"),
+                    new UserMessage("第二问"), new AssistantMessage("第二答")));
+
+            RollbackTurnRspVO rsp = service.rollbackLastTurn(testUuid);
+            session.commit();
+
+            assertEquals(2, rsp.getMemoryMessages(), "记忆窗口要退掉第二轮");
+            assertEquals(2, rsp.getArchivedMessages(), "归档也要退掉第二轮");
+
+            List<Message> memoryLeft = memoryRepository.findByConversationId(testUuid);
+            assertEquals(2, memoryLeft.size(), "记忆窗口里应该只剩第一轮");
+            assertEquals("第一问", ((UserMessage) memoryLeft.get(0)).getText());
+
+            List<ChatMessageDO> archived = session.getMapper(ChatMessageMapper.class).listByChatUuid(testUuid);
+            assertEquals(2, archived.size(), "归档里也应该只剩第一轮");
+            assertEquals("第一问", archived.get(0).getContent());
+            assertEquals("第一答", archived.get(1).getContent());
+        }
+    }
+
+    @Test
+    @DisplayName("回滚最后一轮 → 最后一轮失败时,记忆窗口一步都不动(动了就退错轮)")
+    void rollbackLastTurnKeepsMemoryWhenLastTurnFailed() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            NewChatRspVO created = service.newChat(NewChatReqVO.builder().message("第一问").build());
+            testUuid = created.getUuid();
+            session.commit();
+
+            // 第一轮成功、第二轮失败(模型超时 / 上游 500 —— 归档会留痕,记忆窗口不收)
+            sessionService(session).record(testUuid, "第一问", "第一答",
+                    new ChatSessionService.TurnMeta("MiniMax-M3", 100), ChatSessionService.STATUS_COMPLETED);
+            sessionService(session).record(testUuid, "第二问", "",
+                    new ChatSessionService.TurnMeta("MiniMax-M3", 0), ChatSessionService.STATUS_ERROR);
+            session.commit();
+
+            // 记忆窗口:只有成功的第一轮
+            memoryRepository.saveAll(testUuid, List.of(
+                    new UserMessage("第一问"), new AssistantMessage("第一答")));
+
+            RollbackTurnRspVO rsp = service.rollbackLastTurn(testUuid);
+            session.commit();
+
+            assertEquals(0, rsp.getMemoryMessages(),
+                    "记忆窗口里压根没有第二轮 —— 这时候退「最后一轮」退掉的是第一轮,模型会凭空忘掉上一个问题");
+            assertEquals(2, rsp.getArchivedMessages(), "归档里失败的第二轮要退掉");
+
+            List<Message> memoryLeft = memoryRepository.findByConversationId(testUuid);
+            assertEquals(2, memoryLeft.size(), "第一轮必须原封不动");
+            assertEquals("第一问", ((UserMessage) memoryLeft.get(0)).getText());
+            assertEquals("第一答", ((AssistantMessage) memoryLeft.get(1)).getText());
+
+            List<ChatMessageDO> archived = session.getMapper(ChatMessageMapper.class).listByChatUuid(testUuid);
+            assertEquals(2, archived.size(), "归档里应该只剩第一轮");
+            assertEquals("第一问", archived.get(0).getContent());
+        }
+    }
+
+    @Test
+    @DisplayName("回滚最后一轮 → 会话压根没有消息时,两处都是 0,不抛异常")
+    void rollbackLastTurnOnEmptySession() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            NewChatRspVO created = service.newChat(NewChatReqVO.builder().message("空的").build());
+            testUuid = created.getUuid();
+            session.commit();
+
+            RollbackTurnRspVO rsp = service.rollbackLastTurn(testUuid);
+            session.commit();
+
+            assertEquals(0, rsp.getMemoryMessages());
+            assertEquals(0, rsp.getArchivedMessages());
         }
     }
 

@@ -16,6 +16,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.RenameChatRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.RollbackTurnRspVO;
 import com.quanxiaoha.xiaohaairobot.utils.CursorResponse;
 import com.quanxiaoha.xiaohaairobot.utils.CursorUtil;
 import com.quanxiaoha.xiaohaairobot.utils.StringUtil;
@@ -257,6 +258,56 @@ public class ChatServiceImpl implements ChatService {
         return DeleteChatRspVO.builder()
                 .uuid(uuid)
                 .deleted(true)
+                .build();
+    }
+
+    /**
+     * 回滚最后一轮 —— 前端「重新生成」按钮的前置动作。
+     *
+     * <p><b>回滚两处</b>:记忆窗口(Cassandra,模型看的近场)+ 归档(PostgreSQL,人看的全量)。
+     * 两边不一致的后果见 {@link ChatSessionService#deleteLastTurn}:
+     * 记忆干净了、归档没干净 → 用户刷新页面会看到同一个问题问了两遍。
+     *
+     * <p>⚠️ <b>顺序:先记忆窗口、后归档</b>。反过来(先归档)的话,
+     * 万一记忆窗口那步失败,用户眼前的历史里那轮<b>已经被抹掉</b>了 ——
+     * 看得见的数据丢了,比「多留一轮」严重得多。
+     *
+     * @param uuid 会话 UUID
+     */
+    @Override
+    public RollbackTurnRspVO rollbackLastTurn(String uuid) {
+        String chatId = StrUtil.trim(uuid);
+
+        // 1) 先问归档:最后一轮是什么样子?(只读,不动数据)
+        //
+        //    ⚠️ 这一步不能省 —— 两处存储收录的范围不一样:
+        //    记忆窗口只收成功的轮次(CassandraMemoryStore#store),
+        //    归档三种结局都收(PostgresArchiveStore)。
+        //    所以「归档的最后一轮」和「记忆窗口的最后一轮」未必是同一轮:
+        //    最后一轮失败时(超时 / 思考链吃光 max_tokens / 上游 500),
+        //    归档里有这一轮,记忆窗口里压根没有。
+        //    这时候照「退最后一轮」去退记忆,退掉的是上一轮 ——
+        //    模型凭空丢掉一段上下文,而用户只看到「重新生成没生效」。
+        ChatSessionService.LastTurnView last = sessionService.peekLastTurn(chatId);
+
+        // 2) 记忆窗口:模型下一轮看不看得见旧答案,就看它了
+        //    ⚠️ 只有归档说「这一轮是成功的」才退 —— 成功的轮次记忆窗口里一定有
+        int memory = 0;
+        if (last.exists() && last.completed()) {
+            memory = memoryOps.deleteLastTurn(chatId);
+        } else {
+            log.info("[chat] 回滚最后一轮 uuid={} 归档最后一轮不是成功轮次,记忆窗口不动", chatId);
+        }
+
+        // 3) 归档:用户刷新页面后看到的历史,是这一份
+        int archived = sessionService.deleteLastTurn(chatId);
+
+        log.info("[chat] 回滚最后一轮 uuid={} 记忆窗口删 {} 条,归档删 {} 条", chatId, memory, archived);
+
+        return RollbackTurnRspVO.builder()
+                .uuid(chatId)
+                .memoryMessages(memory)
+                .archivedMessages(archived)
                 .build();
     }
 }

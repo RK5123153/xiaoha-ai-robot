@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -93,6 +94,59 @@ class ChatSupportTests {
         ChatSupport support = support(memory, mock(ChatSessionService.class));
 
         assertTrue(support.history("chat-x").isEmpty());
+    }
+
+    @Test
+    @DisplayName("调用出错 → 失败原因要存进归档,不然刷新页面只剩一个空气泡")
+    void archivesFailureReason() {
+        ChatMemory memory = mock(ChatMemory.class);
+        ChatSessionService sessions = mock(ChatSessionService.class);
+
+        ChatSupport support = support(memory, sessions);
+
+        support.turnHandler("chat-1", "问题", () -> TurnMeta.empty(), "[test] ")
+                .onError(new RuntimeException("boom"));
+
+        // ⚠️ 存进去的是「能给用户看的那句话」,不是空串 —— 用户刷新页面要知道刚才发生了什么
+        verify(sessions).record(eq("chat-1"), eq("问题"), eq("调用模型失败:boom"),
+                any(), eq(ChatSessionService.STATUS_ERROR));
+        // ⚠️ 但这段话不能进模型的上下文:失败轮次压根不写记忆
+        verify(memory, never()).add(anyString(), ArgumentMatchers.<List<Message>>any());
+    }
+
+    @Test
+    @DisplayName("调用出错 → 归档里的失败原因也要翻译成人话")
+    void archivesFriendlyFailureReason() {
+        ChatMemory memory = mock(ChatMemory.class);
+        ChatSessionService sessions = mock(ChatSessionService.class);
+
+        ChatSupport support = support(memory, sessions);
+
+        RuntimeException vendorError = new RuntimeException("200: {\"type\":\"error\",\"error\":{\"type\":\"api_error\","
+                + "\"message\":\"output new_sensitive (1027)\"}}");
+        support.turnHandler("chat-1", "问题", () -> TurnMeta.empty(), "[test] ")
+                .onError(vendorError);
+
+        verify(sessions).record(eq("chat-1"), eq("问题"),
+                eq("⚠️ 这次回答被模型服务商的内容安全策略拦截了(模型生成的内容涉及服务商限制的话题)。"
+                        + "换个问法试试,或者关掉「联网搜索」再问一次 —— 搜回来的内容最容易触发拦截。"),
+                any(), eq(ChatSessionService.STATUS_ERROR));
+    }
+
+    @Test
+    @DisplayName("token 数 → 后面那帧没带 usage 时,不能把已经记下的抹掉")
+    void keepsTokenCountWhenLaterChunkHasNoUsage() {
+        TurnMeta withTokens = new TurnMeta("MiniMax-M3", 117);
+        TurnMeta withoutTokens = new TurnMeta("MiniMax-M3", null);
+
+        // 中间帧没 usage → 保住之前记下的 token 数
+        assertEquals(117, ChatSupport.keepUsage(withTokens, withoutTokens).totalTokens());
+        // 新的这一帧带了 usage → 用新的
+        assertEquals(200, ChatSupport.keepUsage(withTokens, new TurnMeta("MiniMax-M3", 200)).totalTokens());
+        // 还没有 → 直接收下第一份
+        assertEquals(117, ChatSupport.keepUsage(null, withTokens).totalTokens());
+        // null 安全
+        assertEquals(117, ChatSupport.keepUsage(withTokens, null).totalTokens());
     }
 
     /** 组一个只用到「记忆 + 归档」的 ChatSupport(其余依赖这轮用不到) */

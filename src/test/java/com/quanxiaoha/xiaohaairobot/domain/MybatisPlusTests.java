@@ -210,4 +210,17 @@ class MybatisPlusTests {
             assertEquals(first.getName(), byCode.getName());
         }
     }
+
+    @Test
+    @DisplayName("按 id 删消息 → 空列表直接返回 0(SQL 会拼成 id IN () 报语法错)")
+    void deleteByIdsWithEmptyList() {
+        try (SqlSession session = factory.openSession()) {
+            ChatMessageMapper mapper = session.getMapper(ChatMessageMapper.class);
+
+            assertEquals(0, mapper.deleteByIds("it-test-空", List.of()),
+                    "没有要删的 → 返回 0,不是一次 SQL 语法错");
+            assertEquals(0, mapper.deleteByIds("it-test-空", null),
+                    "null 也一样拦在门外");
+        }
+    }
 }

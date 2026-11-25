@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -307,6 +308,125 @@ public class ChatSessionService {
     }
 
     /**
+     * 归档里「最后一轮」的样子 —— 回滚之前先看一眼,<b>不改任何数据</b>。
+     *
+     * @param exists    归档里到底有没有消息
+     * @param completed 最后一轮是不是<b>成功</b>的那一轮
+     * @param question  最后一轮的提问原文(认不出来时是 null)
+     */
+    public record LastTurnView(boolean exists, boolean completed, String question) {
+    }
+
+    /**
+     * 只读地看一眼归档里的最后一轮 —— 不删任何东西。
+     *
+     * <p>⚠️ <b>这是「记忆窗口 + 归档」两处一起回滚时的对账依据</b>。
+     * 两处收录的范围<b>不一样</b>:
+     * <ul>
+     *   <li>记忆窗口({@code CassandraMemoryStore#store})<b>只收成功的轮次</b>;</li>
+     *   <li>归档({@code PostgresArchiveStore})<b>三种结局都收</b>(完成 / 没正文 / 出错)。</li>
+     * </ul>
+     * 所以「归档的最后一轮」和「记忆窗口的最后一轮」<b>未必是同一轮</b>:
+     * 最后一轮失败时(模型超时、思考链吃光 max_tokens、上游 500),
+     * 归档里有这一轮,记忆窗口里<b>压根没有</b>。
+     * 这时候再按「退最后一轮」去退记忆,退掉的是<b>上一轮</b> ——
+     * 模型凭空丢掉一段上下文,而用户只看到「重新生成没生效」。
+     *
+     * @param chatUuid 会话 uuid
+     * @return 最后一轮的样子
+     */
+    public LastTurnView peekLastTurn(String chatUuid) {
+        TurnPlan plan = planLastTurn(chatUuid);
+        return new LastTurnView(plan.exists(), plan.completed(), plan.question());
+    }
+
+    /**
+     * 回滚归档里的最后一轮 —— 前端「重新生成」的前置动作。
+     *
+     * <p>⚠️ <b>为什么归档也要回滚</b>：「重新生成」是把上一版答案<b>换掉</b>,
+     * 不是「再问一遍」。记忆窗口(Cassandra)回滚了、归档(这儿)不回滚的话:
+     * <ul>
+     *   <li>模型看不到旧答案(记忆窗口干净了)→ 重新生成确实是「换一个答案」,这部分对;</li>
+     *   <li>但历史接口({@code /v13/chats/{uuid}})读的是<b>归档</b> → 用户刷新页面会看到
+     *       「提问 + 旧答案 + 同样的提问 + 新答案」—— 同一个问题问了两遍。</li>
+     * </ul>
+     * 两边必须一起回滚,归档才和「用户眼前看到的那一版」一致。
+     *
+     * <p>删哪几条:最后一条是 assistant → 连同它前面那条 user 一起删;
+     * 最后一条不是 assistant(只有一条孤零零的提问)→ 只删它自己。
+     *
+     * @param chatUuid 会话 uuid
+     * @return 删掉的消息条数(0 = 本来就没有可删的)
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int deleteLastTurn(String chatUuid) {
+        TurnPlan plan = planLastTurn(chatUuid);
+        if (!plan.exists()) {
+            return 0;
+        }
+        messageMapper.deleteByIds(chatUuid, plan.ids());
+        // 计数要跟着退回去,不然会话头显示的消息数会一直涨
+        chatMapper.rewindCounts(chatUuid, -plan.ids().size(), -plan.tokens());
+        return plan.ids().size();
+    }
+
+    /**
+     * 最后一轮的「拆除方案」—— {@link #peekLastTurn} 和 {@link #deleteLastTurn} 共用同一套判断,
+     * 免得「看一眼」和「真删」算出两个不一样的结果。
+     *
+     * @param exists    归档里有没有消息
+     * @param completed 最后一轮是不是成功的那一轮
+     * @param question  最后一轮的提问原文
+     * @param ids       要删的消息 id
+     * @param tokens    要退回去的 token 数
+     */
+    private record TurnPlan(boolean exists, boolean completed, String question,
+                            List<Long> ids, int tokens) {
+    }
+
+    /**
+     * 算出「归档里最后一轮该怎么拆」—— 只读。
+     *
+     * <p>⚠️ 「completed」的判定看的是<b>最后那条 assistant 的 status</b>:
+     * 归档里失败的那一轮也会留痕(user + 一条正文为空、status=error/interrupted 的 assistant),
+     * 而记忆窗口不收这种轮次 —— 两边就是在这儿分岔的。
+     */
+    private TurnPlan planLastTurn(String chatUuid) {
+        if (chatUuid == null || chatUuid.isBlank()) {
+            return new TurnPlan(false, false, null, List.of(), 0);
+        }
+        // listLatest 是「新的在前」→ tail.get(0) 就是最后一条
+        List<ChatMessageDO> tail = messageMapper.listLatest(chatUuid, 2);
+        if (tail.isEmpty()) {
+            return new TurnPlan(false, false, null, List.of(), 0);
+        }
+        List<Long> ids = new ArrayList<>(2);
+        int tokens = 0;
+        ChatMessageDO last = tail.get(0);
+        ids.add(last.getId());
+        tokens += nullToZero(last.getTokenCount());
+        String question = null;
+        // 最后一条是回答 → 连同它前面那条提问一起删(那一轮整体作废)
+        if (ROLE_ASSISTANT.equals(last.getRole()) && tail.size() > 1) {
+            ChatMessageDO prev = tail.get(1);
+            if (ROLE_USER.equals(prev.getRole())) {
+                ids.add(prev.getId());
+                tokens += nullToZero(prev.getTokenCount());
+                question = prev.getContent();
+            }
+        }
+        if (question == null && ROLE_USER.equals(last.getRole())) {
+            // 孤零零一条提问(没有回答)—— 它自己就是这一轮的问句
+            question = last.getContent();
+        }
+        // ⚠️ 只有「最后一条是 assistant 且它是成功轮次」才算 completed:
+        // 失败轮次在记忆窗口里压根不存在,拿它去对账会退错一轮
+        boolean completed = ROLE_ASSISTANT.equals(last.getRole())
+                && STATUS_COMPLETED.equals(last.getStatus());
+        return new TurnPlan(true, completed, question, ids, tokens);
+    }
+
+    /**
      * 软删一个会话(消息保留,靠外键级联删的是 t_chat 整行被删的情况)。
      *
      * @param chatUuid 会话 uuid
@@ -318,5 +438,10 @@ public class ChatSessionService {
 
     private static String nullToEmpty(String s) {
         return (s == null) ? "" : s;
+    }
+
+    /** token 计数拿不到时按 0 算 —— 别让一条脏数据把回滚的计数带歪 */
+    private static int nullToZero(Integer n) {
+        return (n == null) ? 0 : n;
     }
 }

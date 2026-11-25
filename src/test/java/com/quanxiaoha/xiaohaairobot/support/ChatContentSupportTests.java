@@ -128,4 +128,65 @@ class ChatContentSupportTests {
 
         assertNull(ChatContentSupport.extractChunk(response));
     }
+
+    @Test
+    @DisplayName("厂商的内容安全拦截 → 翻成人话,别把内部错误码甩给用户")
+    void translatesContentBlockedError() {
+        // MiniMax 的真实报错:output = 被拦的是模型的输出
+        RuntimeException ex = new RuntimeException("200: {\"type\":\"error\",\"error\":{\"type\":\"api_error\","
+                + "\"message\":\"output new_sensitive (1027)\"},\"request_id\":\"abc\"}");
+
+        String tip = ChatContentSupport.errorTip(ex);
+
+        assertTrue(tip.contains("内容安全"), "要说清是内容安全拦截:" + tip);
+        assertFalse(tip.contains("new_sensitive"), "厂商内部错误码不该露给用户:" + tip);
+        assertFalse(tip.contains("1027"), "厂商内部错误码不该露给用户:" + tip);
+        assertFalse(tip.contains("request_id"), "给机器看的字段不该漏到前端:" + tip);
+    }
+
+    @Test
+    @DisplayName("内容安全拦截 → 认得出是拦提问还是拦回答")
+    void detectsContentBlockedSide() {
+        RuntimeException onOutput = new RuntimeException(
+                "200: {\"type\":\"error\",\"error\":{\"message\":\"output new_sensitive (1027)\"}}");
+        RuntimeException onInput = new RuntimeException(
+                "200: {\"type\":\"error\",\"error\":{\"message\":\"input new_sensitive (1027)\"}}");
+
+        assertTrue(ChatContentSupport.isContentBlocked(onOutput));
+        assertTrue(ChatContentSupport.isContentBlocked(onInput));
+        assertTrue(ChatContentSupport.errorTip(onInput).contains("这个问题"),
+                "拦提问要提示换个问法:" + ChatContentSupport.errorTip(onInput));
+        assertTrue(ChatContentSupport.errorTip(onOutput).contains("回答"),
+                "拦回答要提示换个问法:" + ChatContentSupport.errorTip(onOutput));
+    }
+
+    @Test
+    @DisplayName("普通报错(不是内容拦截) → 不该被误判成内容安全")
+    void doesNotMistakeOtherErrorsForContentBlocked() {
+        RuntimeException ex = new RuntimeException("400: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+                + "\"message\":\"invalid params, unknown model 'x' (2013)\"}}");
+
+        assertFalse(ChatContentSupport.isContentBlocked(ex));
+        assertTrue(ChatContentSupport.errorTip(ex).contains("unknown model"),
+                "普通报错还是照原样透出厂商原因:" + ChatContentSupport.errorTip(ex));
+    }
+
+    @Test
+    @DisplayName("finishReason=tool_use → 不是「没有正文」,别建议换个模型")
+    void toolUseIsNotAnEmptyAnswer() {
+        String tip = ChatContentSupport.emptyAnswerTip("tool_use");
+
+        assertTrue(tip.contains("工具"), "要说清是工具调用:" + tip);
+        assertFalse(tip.contains("换一个模型"), "工具调用没闭合跟换模型没关系:" + tip);
+    }
+
+    @Test
+    @DisplayName("finishReason=pause_turn → 厂商挂起了这一轮,该建议重试而不是换模型")
+    void pauseTurnSuggestsRetryNotModelChange() {
+        String tip = ChatContentSupport.emptyAnswerTip("pause_turn");
+
+        assertTrue(tip.contains("挂起"), "要说清是厂商挂起的:" + tip);
+        assertFalse(tip.contains("换一个模型"), "换个模型照样会被挂起,这是错误建议:" + tip);
+        assertTrue(tip.contains("重新问一次"), "要告诉用户重试有用:" + tip);
+    }
 }

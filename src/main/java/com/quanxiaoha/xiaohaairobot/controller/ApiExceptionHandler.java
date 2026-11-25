@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.ErrorResponse;
 import org.springframework.http.ResponseEntity;
@@ -52,7 +53,7 @@ public class ApiExceptionHandler {
             log.warn("[api] {} {} -> {}: {}", request.getMethod(), request.getRequestURI(),
                     status.value(), reason, ex);
         }
-        return ResponseEntity.status(status).body(body(status, reason, request));
+        return json(status, body(status, reason, request));
     }
 
     /**
@@ -67,8 +68,7 @@ public class ApiExceptionHandler {
         HttpStatus status = (ex.getHttpStatus() != null) ? ex.getHttpStatus() : HttpStatus.BAD_REQUEST;
         log.warn("[api] {} {} -> {} ({}): {}", request.getMethod(), request.getRequestURI(),
                 status.value(), ex.getErrorCode(), ex.getErrorMessage());
-        return ResponseEntity.status(status)
-                .body(withErrorCode(body(status, ex.getErrorMessage(), request), ex.getErrorCode()));
+        return json(status, withErrorCode(body(status, ex.getErrorMessage(), request), ex.getErrorCode()));
     }
 
     /**
@@ -90,8 +90,8 @@ public class ApiExceptionHandler {
         String message = sb.toString();
         log.warn("[api] {} {} -> 400 ({}): {}", request.getMethod(), request.getRequestURI(),
                 ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode(), message);
-        return ResponseEntity.badRequest()
-                .body(withErrorCode(body(HttpStatus.BAD_REQUEST, message, request),
+        return json(HttpStatus.BAD_REQUEST,
+                withErrorCode(body(HttpStatus.BAD_REQUEST, message, request),
                         ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode()));
     }
 
@@ -109,8 +109,8 @@ public class ApiExceptionHandler {
                 .collect(Collectors.joining("; "));
         log.warn("[api] {} {} -> 400 ({}): {}", request.getMethod(), request.getRequestURI(),
                 ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode(), message);
-        return ResponseEntity.badRequest()
-                .body(withErrorCode(body(HttpStatus.BAD_REQUEST, message, request),
+        return json(HttpStatus.BAD_REQUEST,
+                withErrorCode(body(HttpStatus.BAD_REQUEST, message, request),
                         ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode()));
     }
 
@@ -124,8 +124,7 @@ public class ApiExceptionHandler {
                                                                      HttpServletRequest request) {
         log.warn("[api] {} {} -> 400(请求体解析失败): {}", request.getMethod(), request.getRequestURI(),
                 ex.getMessage());
-        return ResponseEntity.badRequest()
-                .body(body(HttpStatus.BAD_REQUEST, "请求体不是合法的 JSON", request));
+        return json(HttpStatus.BAD_REQUEST, body(HttpStatus.BAD_REQUEST, "请求体不是合法的 JSON", request));
     }
 
     /**
@@ -137,7 +136,7 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleIllegalArgument(IllegalArgumentException ex,
                                                                        HttpServletRequest request) {
         log.warn("[api] {} {} -> 400: {}", request.getMethod(), request.getRequestURI(), ex.getMessage());
-        return ResponseEntity.badRequest().body(body(HttpStatus.BAD_REQUEST, ex.getMessage(), request));
+        return json(HttpStatus.BAD_REQUEST, body(HttpStatus.BAD_REQUEST, ex.getMessage(), request));
     }
 
     /**
@@ -171,14 +170,41 @@ public class ApiExceptionHandler {
                 log.warn("[api] {} {} -> {}: {}", request.getMethod(), request.getRequestURI(),
                         status.value(), errorResponse.getBody().getDetail(), ex);
             }
-            return ResponseEntity.status(status)
-                    .body(body(status, errorResponse.getBody().getDetail(), request));
+            return json(status, body(status, errorResponse.getBody().getDetail(), request));
         }
 
         log.error("[api] {} {} -> 500: {}", request.getMethod(), request.getRequestURI(),
                 ex.getMessage(), ex);
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(body(HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误,请稍后再试", request));
+        return json(HttpStatus.INTERNAL_SERVER_ERROR,
+                body(HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误,请稍后再试", request));
+    }
+
+    /**
+     * 组装错误响应 —— <b>显式指定 {@code Content-Type: application/json}</b>。
+     *
+     * <p>⚠️ <b>必须显式指定</b>,不能靠 Spring 按请求的 {@code Accept} 头去挑转换器:
+     * <ul>
+     *   <li>SSE 接口({@code POST /chat/completion})的客户端会发
+     *       {@code Accept: text/event-stream};</li>
+     *   <li>不显式指定的话,Spring 会按这个 Accept 做内容协商 ——
+     *       <b>没有能把 JSON 写进 text/event-stream 的转换器</b>,
+     *       协商直接失败,抛 {@code HttpMediaTypeNotAcceptableException}:
+     *       响应变成 <b>406 + 空 body</b>(原本想给的 503 也丢了)。</li>
+     *   <li>前端于是只能显示「请求失败(HTTP 406)」这种没有原因的提示 ——
+     *       而这个错误的原因(比如「provider 'deepseek' 没有配置 API key」)恰恰是最该给用户看的。</li>
+     * </ul>
+     * 显式指定 contentType 之后,响应类型就此固定,{@code Accept} 头不再参与协商 ——
+     * Spring 的规则是「响应头里已经写死了 Content-Type 就不做协商」
+     * ({@code AbstractMessageConverterMethodProcessor} 里的 {@code isContentTypePreset})。
+     *
+     * @param status 状态码
+     * @param body   错误体
+     * @return 装好状态码和响应类型的响应
+     */
+    private static ResponseEntity<Map<String, Object>> json(HttpStatus status, Map<String, Object> body) {
+        return ResponseEntity.status(status)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body);
     }
 
     /** 组装错误体 —— 字段与 Spring 默认的错误体一致 */

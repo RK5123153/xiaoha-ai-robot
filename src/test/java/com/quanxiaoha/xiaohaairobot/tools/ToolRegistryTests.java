@@ -170,6 +170,25 @@ class ToolRegistryTests {
     }
 
     @Test
+    @DisplayName("不可用的 MCP 分组 → 清单里也要列出来(标成不可用 + 写清原因)")
+    void describeIncludesUnavailableGroups() {
+        // github 这一组连上了但没 PAT → 工具不给模型,但前端要知道「为什么按钮是灰的」
+        McpToolGroups groups = new McpToolGroups(Map.of(),
+                Map.of("github", "没配 GITHUB_PERSONAL_ACCESS_TOKEN,模型一调就弹浏览器"));
+        ToolRegistry registry = new ToolRegistry(List.of(fakeTool("datetime")), propsWithDefault("datetime"), groups);
+
+        ToolRegistry.ToolInfo info = registry.describe().stream()
+                .filter(i -> "github".equals(i.name()))
+                .findFirst()
+                .orElseThrow();
+
+        assertFalse(info.available(), "不可用的分组要标出来,前端据此显示成灰色");
+        assertTrue(info.unavailableReason().contains("浏览器"),
+                "要写清为什么不可用,实际:" + info.unavailableReason());
+        assertFalse(info.defaultEnabled(), "不可用的东西不能默认开启");
+    }
+
+    @Test
     @DisplayName("清单里能看到每个工具的名字、中文标签和默认开启状态")
     void describeListsTools() {
         ToolRegistry registry = registry(propsWithDefault("datetime"), fakeTool("datetime"), fakeTool("weather"));

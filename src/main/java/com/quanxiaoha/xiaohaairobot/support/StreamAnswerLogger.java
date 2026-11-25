@@ -136,6 +136,15 @@ public final class StreamAnswerLogger {
      */
     public static void logComplete(String answer, String finishReason) {
         if (answer == null || answer.isBlank()) {
+            // ⚠️ tool_use **不是错误**:开了工具时,模型的第一轮就是「发起工具调用」,
+            //    工具结果回来后它还会再跑一轮 —— 这一轮没有正文是正常的。
+            //    (advisor 链里 ToolCallingAdvisor 在最外层,本类在贴着模型的内层,
+            //     所以每一轮模型调用都会走到这里。)
+            //    打 WARN 会把真正的错误淹掉,而「请重试或换一个模型」更是错误建议。
+            if ("tool_use".equalsIgnoreCase(finishReason)) {
+                log.info("[StreamAnswer] 本轮只发出了工具调用,没有正文(等工具结果回来后会继续)");
+                return;
+            }
             log.warn("[StreamAnswer] 本轮没有正文输出(finishReason={})→ {}",
                     finishReason, ChatContentSupport.emptyAnswerTip(finishReason));
             return;

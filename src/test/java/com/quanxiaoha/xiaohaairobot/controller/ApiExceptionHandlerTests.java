@@ -7,6 +7,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -95,6 +96,21 @@ class ApiExceptionHandlerTests {
 
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
         assertEquals("模型没配 key", response.getBody().get("message"));
+    }
+
+    @Test
+    @DisplayName("错误响应恒为 application/json —— SSE 接口失败时 body 不能是空的")
+    void errorResponseIsAlwaysJson() {
+        // ⚠️ 这条钉的是「响应体写不出去」那个坑:SSE 接口(POST /chat/completion)失败时,
+        //    浏览器发的 Accept 是 text/event-stream。不显式指定 contentType 的话,
+        //    Spring 会按这个 Accept 找转换器 —— 没有能把 JSON 写进 text/event-stream 的,
+        //    结果状态码还在、body 整个是空的,前端只能显示「HTTP 503」这种没有原因的提示。
+        ResponseStatusException ex = new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "模型没配 key");
+
+        ResponseEntity<Map<String, Object>> response = handler.handleResponseStatus(ex, request());
+
+        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType(),
+                "错误响应必须显式声明 application/json,不能跟着请求的 Accept 走");
     }
 
     /** 只是给上面造 MethodParameter 用的占位方法 */

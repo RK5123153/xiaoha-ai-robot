@@ -194,4 +194,128 @@ class ChatSessionServiceTests {
             assertEquals(Boolean.TRUE, messages.get(1).getWebSearch(), "回答那条应记下走了联网搜索");
         }
     }
+
+    @Test
+    @DisplayName("回滚最后一轮 → 归档里那一轮(提问+回答)被删掉,计数跟着退")
+    void deleteLastTurn() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            service.record(testUuid, "第一问", "第一答", new TurnMeta("MiniMax-M3", 100), ChatSessionService.STATUS_COMPLETED);
+            service.record(testUuid, "第二问", "第二答", new TurnMeta("MiniMax-M3", 200), ChatSessionService.STATUS_COMPLETED);
+            session.commit();
+
+            int deleted = service.deleteLastTurn(testUuid);
+            session.commit();
+
+            assertEquals(2, deleted, "最后一轮是 提问+回答 两条");
+            List<ChatMessageDO> left = session.getMapper(ChatMessageMapper.class).listByChatUuid(testUuid);
+            assertEquals(2, left.size(), "应该只剩下第一轮");
+            assertEquals("第一问", left.get(0).getContent());
+            assertEquals("第一答", left.get(1).getContent());
+
+            ChatDO chat = session.getMapper(ChatMapper.class).selectByUuid(testUuid);
+            assertEquals(2, chat.getMessageCount(), "消息计数要跟着退");
+            assertEquals(100, chat.getTotalTokens(), "token 消耗也要跟着退");
+            // 回滚只撤掉那一轮,会话用的哪个模型不该跟着变
+            assertEquals("MiniMax-M3", chat.getModel());
+        }
+    }
+
+    @Test
+    @DisplayName("回滚最后一轮 → 最后一轮只有提问(上一轮被打断)时,只删那一条")
+    void deleteLastTurnInterrupted() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            service.record(testUuid, "第一问", "第一答", new TurnMeta("MiniMax-M3", 100), ChatSessionService.STATUS_COMPLETED);
+            // 模拟「用户问了、模型还没答完就断了」:只有一条 user 消息
+            session.getMapper(ChatMessageMapper.class).insert(ChatMessageDO.builder()
+                    .chatUuid(testUuid)
+                    .content("第二问")
+                    .role(ChatSessionService.ROLE_USER)
+                    .model(null)
+                    .webSearch(false)
+                    .status(ChatSessionService.STATUS_INTERRUPTED)
+                    .tokenCount(0)
+                    .build());
+            session.commit();
+
+            int deleted = service.deleteLastTurn(testUuid);
+            session.commit();
+
+            assertEquals(1, deleted, "没有回答的那一轮只删得掉提问那条");
+            List<ChatMessageDO> left = session.getMapper(ChatMessageMapper.class).listByChatUuid(testUuid);
+            assertEquals(2, left.size());
+            assertEquals("第一问", left.get(0).getContent());
+        }
+    }
+
+    @Test
+    @DisplayName("回滚最后一轮 → 会话压根没有消息时返回 0,别抛异常")
+    void deleteLastTurnNothing() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            assertEquals(0, service.deleteLastTurn(testUuid));
+            assertEquals(0, service.deleteLastTurn(null));
+            assertEquals(0, service.deleteLastTurn("  "));
+        }
+    }
+
+    @Test
+    @DisplayName("peekLastTurn → 成功的最后一轮:completed=true,问句认得出来")
+    void peekLastTurnCompleted() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            service.record(testUuid, "第一问", "第一答",
+                    new TurnMeta("MiniMax-M3", 100), ChatSessionService.STATUS_COMPLETED);
+            session.commit();
+
+            ChatSessionService.LastTurnView view = service.peekLastTurn(testUuid);
+            assertTrue(view.exists());
+            assertTrue(view.completed(), "成功的那一轮 → completed=true(记忆窗口里肯定有它)");
+            assertEquals("第一问", view.question());
+        }
+    }
+
+    @Test
+    @DisplayName("peekLastTurn → 失败的最后一轮:completed=false(记忆窗口里压根没有这一轮)")
+    void peekLastTurnFailed() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            service.record(testUuid, "第一问", "第一答",
+                    new TurnMeta("MiniMax-M3", 100), ChatSessionService.STATUS_COMPLETED);
+            // 失败的轮次:归档里留痕(正文为空、status=error),记忆窗口不收
+            service.record(testUuid, "第二问", "",
+                    new TurnMeta("MiniMax-M3", 0), ChatSessionService.STATUS_ERROR);
+            session.commit();
+
+            ChatSessionService.LastTurnView view = service.peekLastTurn(testUuid);
+            assertTrue(view.exists());
+            assertEquals(false, view.completed(),
+                    "失败的最后一轮 → completed=false,回滚时记忆窗口一步都不能动");
+            assertEquals("第二问", view.question());
+        }
+    }
+
+    @Test
+    @DisplayName("peekLastTurn → 没有消息 / 参数为空:exists=false,别抛异常")
+    void peekLastTurnNothing() {
+        testUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatSessionService service = service(session);
+
+            assertEquals(false, service.peekLastTurn(testUuid).exists());
+            assertEquals(false, service.peekLastTurn(null).exists());
+            assertEquals(false, service.peekLastTurn("  ").exists());
+        }
+    }
 }
