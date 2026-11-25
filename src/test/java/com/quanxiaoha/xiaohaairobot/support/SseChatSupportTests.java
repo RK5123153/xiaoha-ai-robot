@@ -2,13 +2,17 @@ package com.quanxiaoha.xiaohaairobot.support;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.anthropic.AnthropicWebSearchResult;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -79,6 +83,24 @@ class SseChatSupportTests {
         assertTrue(events.contains("archive"), "模型答完了就该归档:" + events);
     }
 
+    @Test
+    @DisplayName("联网搜索的来源 → 正文之后补一个 event: source")
+    void emitsSourceEvent() {
+        List<String> sent = new ArrayList<>();
+        RecordingEmitter emitter = new RecordingEmitter(new CopyOnWriteArrayList<>(), sent);
+
+        Flux<ChatResponse> flux = Flux.just(chunk("回答"), sourceChunk());
+
+        SseChatSupport.pump(flux, emitter, answer -> { }, null);
+
+        // ⚠️ Spring 7 把「event:xxx」和「data:...」分成两条 DataWithMediaType,
+        //    所以要把发出去的原始内容拼起来看
+        String all = String.join("", sent);
+        assertTrue(all.contains("event:source"), "该有 source 事件:" + all);
+        assertTrue(all.contains("\"url\":\"https://lol.qq.com/news/1\""), all);
+        assertTrue(all.contains("\"title\":\"腾讯电竞\""), all);
+    }
+
     /** 造一个分片 */
     private static ChatResponse chunk(String text) {
         AssistantMessage message = AssistantMessage.builder()
@@ -88,18 +110,41 @@ class SseChatSupportTests {
         return new ChatResponse(List.of(new Generation(message)));
     }
 
+    /**
+     * 造一个「带联网搜索来源」的 chunk —— 厂商把来源挂在<b>响应级</b>的 metadata 上,
+     * 而且这个 chunk 没有正文(会被正文过滤器丢掉),所以后端必须在丢之前把它捞出来。
+     */
+    private static ChatResponse sourceChunk() {
+        return new ChatResponse(List.of(), ChatResponseMetadata.builder()
+                .keyValue("web-search-results", List.of(
+                        new AnthropicWebSearchResult("腾讯电竞", "https://lol.qq.com/news/1", "2025/07/07")))
+                .build());
+    }
+
     /** 记事件顺序的 emitter(没绑 handler,send 会先进缓冲区,不会真的写响应) */
     private static final class RecordingEmitter extends SseEmitter {
 
         private final List<String> events;
 
+        /** 发出去的原始内容(SSE 文本,形如 "event:source\ndata:[…]\n") */
+        private final List<String> sent;
+
         private RecordingEmitter(List<String> events) {
+            this(events, new ArrayList<>());
+        }
+
+        private RecordingEmitter(List<String> events, List<String> sent) {
             this.events = events;
+            this.sent = sent;
         }
 
         @Override
         public void send(SseEventBuilder builder) throws IOException {
-            // 先发再记:发不出去(客户端已断开)就不该记成「发过了」
+            // ⚠️ Spring 7 的 build() 返回 Set<DataWithMediaType>(原始 SSE 文本),
+            //    不是能按名字取值的对象 —— 只能按文本断言
+            for (ResponseBodyEmitter.DataWithMediaType item : builder.build()) {
+                this.sent.add(String.valueOf(item.getData()));
+            }
             super.send(builder);
             this.events.add("send");
         }

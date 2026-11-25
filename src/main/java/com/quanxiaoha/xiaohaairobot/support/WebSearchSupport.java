@@ -2,39 +2,35 @@ package com.quanxiaoha.xiaohaairobot.support;
 
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties.ProviderConfig;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties.WebSearchConfig;
-import org.springframework.ai.anthropic.AnthropicChatOptions;
-import org.springframework.ai.anthropic.AnthropicWebSearchTool;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
-import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.List;
 
 /**
- * 联网搜索 —— 把「本次请求要不要联网搜」落到请求参数上。
+ * 联网搜索 —— 把「本次请求要不要联网搜」落到请求参数上,并把搜到的来源读回来。
  *
- * <p>⚠️ <b>不同厂商的联网搜索是两套完全不同的机制</b>,这里按 provider 的 type 分派:
+ * <p>⚠️ <b>不同厂商的联网搜索是两套完全不同的机制</b>,按协议分派:
  * <ul>
  *   <li><b>OpenAI 兼容协议</b>(阿里百炼等):往请求体里塞厂商自己的开关 ——
  *       {@code extraBody = {"enable_search": true}}。Spring AI 的 {@code OpenAiChatOptions.extraBody}
  *       会被原样拼进 JSON 请求体(见 {@code OpenAiChatModel} 里 {@code additionalBodyProperties} 那一段)。</li>
- *   <li><b>Anthropic 协议</b>:用 Anthropic 原生的 web search 工具 ——
+ *   <li><b>Anthropic 协议</b>(MiniMax 走的):用 Anthropic 原生的 web search 服务端工具 ——
  *       {@code AnthropicChatOptions.webSearchTool},搜索由厂商服务端托管,答案里带引用。</li>
  * </ul>
+ * 具体的做法在 {@link WebSearchProtocol} 的各个实现里(策略模式):加一个新协议 = 加一个类。
  *
  * <p>⚠️ <b>不支持的模型直接 400,不静默降级</b>:静默降级(照常回答、只是没搜)会让用户以为
  * 「搜过了」,拿到的却是模型的过时知识 —— 比报错更难发现。
  */
 public final class WebSearchSupport {
 
-    /**
-     * OpenAI 兼容协议的默认联网搜索参数 —— 阿里百炼的 {@code enable_search}。
-     *
-     * <p>yml 里没显式配 {@code web-search.body} 时用它。
-     */
-    private static final Map<String, Object> DEFAULT_OPENAI_BODY = Map.of("enable_search", true);
+    /** 各协议的联网搜索策略(加新协议往这儿加一行) */
+    private static final List<WebSearchProtocol> PROTOCOLS = List.of(
+            new OpenAiWebSearchProtocol(),
+            new AnthropicWebSearchProtocol());
 
     private WebSearchSupport() {
     }
@@ -71,34 +67,37 @@ public final class WebSearchSupport {
                     model, provider, provider));
         }
 
-        // —— OpenAI 兼容协议:往请求体里塞厂商的开关 ——
-        if (options instanceof OpenAiChatOptions oai) {
-            Map<String, Object> body = new LinkedHashMap<>();
-            // ⚠️ extraBody 是「整体替换」不是「追加」:选项里已有的 extraBody 要先拷过来,
-            //    否则会把别人(如网关鉴权用的扩展字段)悄悄丢掉。
-            if (oai.getExtraBody() != null) {
-                body.putAll(oai.getExtraBody());
-            }
-            if (ws.getBody() != null && !ws.getBody().isEmpty()) {
-                body.putAll(ws.getBody());
-            }
-            else {
-                body.putAll(DEFAULT_OPENAI_BODY);
-            }
-            return oai.mutate().extraBody(body).build();
-        }
+        WebSearchProtocol protocol = PROTOCOLS.stream()
+                .filter(p -> p.supports(options))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, String.format(
+                        "模型「%s」(%s)的协议暂不支持联网搜索(本项目只适配了 OpenAI 兼容协议和 Anthropic 协议)。",
+                        model, provider)));
 
-        // —— Anthropic 协议:用原生的 web search 工具 ——
-        if (options instanceof AnthropicChatOptions ant) {
-            AnthropicWebSearchTool.Builder tool = AnthropicWebSearchTool.builder();
-            if (ws.getMaxUses() != null && ws.getMaxUses() > 0) {
-                tool.maxUses(ws.getMaxUses().longValue());
-            }
-            return ant.mutate().webSearchTool(tool.build()).build();
-        }
+        return protocol.enable(options, ws);
+    }
 
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, String.format(
-                "模型「%s」(%s)的协议暂不支持联网搜索(本项目只适配了 OpenAI 兼容协议和 Anthropic 协议)。",
-                model, provider));
+    /**
+     * 从模型响应里取出这次联网搜索的来源。
+     *
+     * <p>⚠️ 来源挂在<b>响应级</b>的 metadata 上,不是消息 metadata —— 而且往往挂在一个
+     * 「没有正文」的 chunk 上(那个 chunk 会被正文过滤器丢掉),所以要在丢之前捞。
+     *
+     * <p>各协议都试一遍,谁认出来算谁的(协议不匹配的策略直接返回空列表)。
+     *
+     * @param response 模型响应(可以是 null)
+     * @return 来源列表(没联网 / 厂商没回来源 → 空列表)
+     */
+    public static List<ChatSource> sourcesOf(ChatResponse response) {
+        if (response == null) {
+            return List.of();
+        }
+        for (WebSearchProtocol protocol : PROTOCOLS) {
+            List<ChatSource> sources = protocol.sourcesOf(response);
+            if (!sources.isEmpty()) {
+                return sources;
+            }
+        }
+        return List.of();
     }
 }

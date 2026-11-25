@@ -29,10 +29,17 @@ app:
         m2.7: MiniMax-M2.7
         m3.1-flash: MiniMax-M3.1-Flash-Preview
 
-      # ⚠️ 本 provider **没有** web-search 节点 = 它的模型不支持联网搜索:
-      #    POST /chat/completion 传 networkSearch=true 会直接 400(不会静默降级成「没搜」)。
-      #    原因:MiniMax 的联网搜索是它自己的另一个接口,不是 Anthropic 协议的 web search 工具,
-      #    套不上 Spring AI 的 AnthropicChatOptions —— 真要用得另写一个客户端。
+      # ─── 联网搜索(POST /chat/completion 传 networkSearch=true 时用)──
+      # ⚠️ 早先这里写着「MiniMax 不支持联网搜索,套不上 AnthropicChatOptions」—— **那是错的**,已实测推翻:
+      #    MiniMax 的 Anthropic 兼容端点(/anthropic/v1/messages)原生支持 Anthropic 的 web search 服务端工具
+      #    ({"type":"web_search_20260209","name":"web_search"}),搜索在厂商服务端完成,返回的正文是「查过网」的答案,
+      #    还会附带来源列表(标题 + 链接 + 页面时间,见 ChatSource / SSE 的 event: source)。
+      #    实测(2026-11-25,MiniMax-M3):「LPL 2025 年第三赛段季后赛什么时候开始」→ 答「9 月 7 日正式开打」,附 18 条来源。
+      #    ⚠️ 搜索是按量计费的,max-uses 别开太大(一次回答最多搜几次)。
+      web-search:
+        enabled: true
+        # 一次回答里最多允许搜索几次(不配 = 用厂商默认)
+        max-uses: 3
 
       # ─── 图片生成(文生图 /v10/ai/text2img)──
       # ⚠️ base-url 必须带 /v1(OpenAI Java SDK 自己拼 /images/generations,不带会 404);图片模型走 OpenAI 兼容协议,不用引 dashscope-sdk-java 那种厂商 SDK。

@@ -25,6 +25,10 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  * 正文 {@code event: message}、思考链 {@code event: thinking}、错误 {@code event: error};
  * data 是 JSON 信封 {@code {"v":"分片原文"}}(由 {@code StreamPayload} 统一生成)。
  *
+ * <p><b>联网搜索的来源</b>:传 {@code networkSearch=true} 时,厂商服务端搜完会把来源(标题 + 链接)
+ * 一并带回来,后端在正文之后补一个 {@code event: source},data 是 JSON 数组
+ * {@code [{"title":"…","url":"…"}]} —— 前端不监听这个事件也不影响正常对话。
+ *
  * <p>⚠️ produces 不能带 {@code ;charset=UTF-8}:浏览器原生 EventSource 固定发不带参数的 Accept,
  * 带参数会匹配失败 → 406。
  */

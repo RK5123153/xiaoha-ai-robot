@@ -1,5 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
+import java.util.List;
+
 /**
  * SSE 分片的 JSON 信封。
  *
@@ -25,6 +27,29 @@ public final class StreamPayload {
      */
     public static String envelope(String text) {
         return "{\"v\":" + jsonString(text) + "}";
+    }
+
+    /**
+     * 把「联网搜索的来源列表」包成 JSON:{@code [{"title":"…","url":"…"}, …]}。
+     *
+     * <p>和 {@link #envelope(String)} 分开:来源是<b>数组</b>,不是一段文本 ——
+     * 前端按 {@code event: source} 单独解析。
+     *
+     * @param sources 来源列表
+     * @return 可直接作为 SSE data 值的字符串
+     */
+    public static String sources(List<ChatSource> sources) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < sources.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            ChatSource source = sources.get(i);
+            sb.append("{\"title\":").append(jsonString(source.title()))
+                    .append(",\"url\":").append(jsonString(source.url()))
+                    .append('}');
+        }
+        return sb.append(']').toString();
     }
 
     /**

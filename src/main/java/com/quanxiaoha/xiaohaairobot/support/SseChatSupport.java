@@ -9,13 +9,14 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
  * 把模型流统一转成 SSE 事件 —— 全部对话路径共用同一套协议。
  *
- * <p><b>事件分流约定</b>:正文 → {@code event: message}(EventSource.onmessage 自动收到);思考链 → {@code event: thinking}(需显式 addEventListener,不监听就忽略);错误 → {@code event: error}。data 是 JSON 信封 {@code {"v":"分片原文"}}(见 {@link StreamPayload})。
+ * <p><b>事件分流约定</b>:正文 → {@code event: message}(EventSource.onmessage 自动收到);思考链 → {@code event: thinking}(需显式 addEventListener,不监听就忽略);联网搜索的来源 → {@code event: source}(同上,data 是 JSON 数组 {@code [{"title":"…","url":"…"}]});错误 → {@code event: error}。data 是 JSON 信封 {@code {"v":"分片原文"}}(见 {@link StreamPayload})。
  *
  * <p>⚠️ <b>失败也走 SSE 协议</b>:模型报错、上游挂了、连接断了 —— 一律补发一个 {@code event: error}
  * 再正常收尾,而不是把异常抛回容器。抛回去的话,前端要么收到一个 500 的 JSON 体
@@ -111,11 +112,19 @@ public final class SseChatSupport {
         StringBuilder body = new StringBuilder();
         // 记下模型的结束原因(max_tokens 截断时能定位问题)
         AtomicReference<String> finishReason = new AtomicReference<>();
+        // 联网搜索的来源(标题 + 链接)
+        AtomicReference<List<ChatSource>> sources = new AtomicReference<>(List.of());
 
         flux.doOnNext(cr -> {
                     String fr = ChatContentSupport.extractFinishReason(cr);
                     if (fr != null) {
                         finishReason.set(fr);
+                    }
+                    // ⚠️ 来源挂在「响应级」的 metadata 上,而且往往挂在一个「没有正文」的 chunk 上 ——
+                    //    那个 chunk 会被下面的 mapNotNull 丢掉,所以要在这里先捞出来。
+                    List<ChatSource> found = WebSearchSupport.sourcesOf(cr);
+                    if (!found.isEmpty()) {
+                        sources.set(found);
                     }
                 })
                 .mapNotNull(ChatContentSupport::extractChunk)
@@ -160,6 +169,19 @@ public final class SseChatSupport {
                         },
                         () -> {
                             String answer = body.toString();
+
+                            // 联网搜索的来源 → event: source(前端不监听就忽略,和 event: thinking 一样)
+                            List<ChatSource> found = sources.get();
+                            if (!found.isEmpty()) {
+                                try {
+                                    emitter.send(SseEmitter.event().name("source")
+                                            .data(StreamPayload.sources(found)));
+                                } catch (IOException | IllegalStateException e) {
+                                    // 客户端已经断开,忽略
+                                }
+                                log.info("[sse] 联网搜索返回 {} 条来源", found.size());
+                            }
+
                             // 一条正文分片都没有 = 思考链吃光了 max_tokens(stop_reason=max_tokens),
                             // 补发一个 error 事件说明原因,前端据此提示用户,而不是显示空气泡
                             if (answer.isBlank()) {
