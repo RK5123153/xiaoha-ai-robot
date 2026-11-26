@@ -9,7 +9,9 @@ import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.ChatMessagePageRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatHistoryMessageReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatRspVO;
@@ -34,6 +36,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -434,6 +437,78 @@ class ChatServiceTests {
 
             assertEquals(0, rsp.getMemoryMessages());
             assertEquals(0, rsp.getArchivedMessages());
+        }
+    }
+
+    @Test
+    @DisplayName("查历史消息 → 不传游标拿最新的一页,游标往回翻,还带上一共多少轮")
+    void findChatHistoryMessagesPagesBackwards() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            NewChatRspVO created = service.newChat(NewChatReqVO.builder().message("第一问").build());
+            testUuid = created.getUuid();
+            session.commit();
+
+            // 归档三轮(每轮 = 一条提问 + 一条回答)
+            for (int i = 1; i <= 3; i++) {
+                sessionService(session).record(testUuid, "第" + i + "问", "第" + i + "答",
+                        new ChatSessionService.TurnMeta("MiniMax-M3", 100), ChatSessionService.STATUS_COMPLETED);
+            }
+            session.commit();
+
+            // 第一页:不传游标 → 最新的一页,页内按时间正序(先问后答)
+            FindChatHistoryMessageReqVO req = new FindChatHistoryMessageReqVO();
+            req.setChatId(testUuid);
+            req.setSize(2);
+            ChatMessagePageRspVO first = service.findChatHistoryMessages(req);
+            assertEquals(2, first.getData().size(), "一页两条");
+            assertEquals("第3问", first.getData().get(0).getContent(), "不传游标拿的是最新的一页,页内先问后答");
+            assertEquals("第3答", first.getData().get(1).getContent());
+            assertTrue(first.isHasMore(), "还有更早的");
+            assertNotNull(first.getNextCursor(), "有下一页就得给游标");
+            assertEquals(3L, first.getTotalTurns(), "这个会话一共三轮 —— 前端靠它算轮次号");
+
+            // 第二页:把游标原样传回去 → 更早的一页
+            FindChatHistoryMessageReqVO older = new FindChatHistoryMessageReqVO();
+            older.setChatId(testUuid);
+            older.setSize(2);
+            older.setCursor(first.getNextCursor());
+            ChatMessagePageRspVO second = service.findChatHistoryMessages(older);
+            assertEquals(2, second.getData().size());
+            assertEquals("第2问", second.getData().get(0).getContent(), "翻到更早的一页");
+            assertTrue(second.isHasMore(), "还有更早的一页");
+
+            // 第三页:翻到头
+            FindChatHistoryMessageReqVO oldest = new FindChatHistoryMessageReqVO();
+            oldest.setChatId(testUuid);
+            oldest.setSize(2);
+            oldest.setCursor(second.getNextCursor());
+            ChatMessagePageRspVO third = service.findChatHistoryMessages(oldest);
+            assertEquals(2, third.getData().size());
+            assertEquals("第1问", third.getData().get(0).getContent());
+            assertFalse(third.isHasMore(), "已经翻到头了");
+            assertNull(third.getNextCursor(), "到底了就没有下一页游标");
+            assertEquals(3L, third.getTotalTurns(), "总轮数不随翻页变");
+        }
+    }
+
+    @Test
+    @DisplayName("查历史消息 → 一轮都没发过时,总轮数是 0")
+    void findChatHistoryMessagesOnEmptySession() {
+        try (SqlSession session = factory.openSession()) {
+            ChatService service = service(session);
+
+            NewChatRspVO created = service.newChat(NewChatReqVO.builder().message("空的").build());
+            testUuid = created.getUuid();
+            session.commit();
+
+            FindChatHistoryMessageReqVO req = new FindChatHistoryMessageReqVO();
+            req.setChatId(testUuid);
+            ChatMessagePageRspVO rsp = service.findChatHistoryMessages(req);
+            assertEquals(0, rsp.getData().size());
+            assertFalse(rsp.isHasMore());
+            assertEquals(0L, rsp.getTotalTurns());
         }
     }
 

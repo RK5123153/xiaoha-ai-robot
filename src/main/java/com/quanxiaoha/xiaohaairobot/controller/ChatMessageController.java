@@ -1,10 +1,9 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.aspect.ApiOperationLog;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.ChatMessagePageRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatHistoryMessageReqVO;
-import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatHistoryMessageRspVO;
 import com.quanxiaoha.xiaohaairobot.service.ChatService;
-import com.quanxiaoha.xiaohaairobot.utils.CursorResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
@@ -46,11 +45,16 @@ public class ChatMessageController {
      * <p>⚠️ 游标<b>不能改</b>:改坏了会 400(而不是当成「没传」),
      * 否则前端会拿到最新的一页却以为那是下一页,历史直接重复。
      *
+     * <p>响应里还带一个 {@code totalTurns}:这个会话<b>一共多少轮</b>。
+     *   前端分页时只装得下一部分消息,不知道总共多少轮 ——
+     *   而「第 k 轮」得从会话开头数起(反馈上报拿它当定位标识),
+     *   没有这个数,长会话里的轮次号会整体偏移。
+     *
      * @param req 入参(对话 ID + 每页条数[默认 10,上限 100] + 游标[可选])
      */
     @PostMapping("/message/list")
     @ApiOperationLog(description = "查询对话历史消息")
-    public CursorResponse<FindChatHistoryMessageRspVO> findChatHistoryMessages(
+    public ChatMessagePageRspVO findChatHistoryMessages(
             @RequestBody @Valid FindChatHistoryMessageReqVO req) {
         return chatService.findChatHistoryMessages(req);
     }

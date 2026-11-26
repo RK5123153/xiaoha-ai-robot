@@ -1,9 +1,9 @@
 package com.quanxiaoha.xiaohaairobot.service;
 
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.ChatMessagePageRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatHistoryMessageReqVO;
-import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatHistoryMessageRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatListRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.NewChatReqVO;
@@ -32,10 +32,13 @@ public interface ChatService {
     /**
      * 查询对话的历史消息 —— 用户翻看 AI 之前的回答时用(游标分页,见 {@code CursorUtil})。
      *
+     * <p>⚠️ 翻页方向:<b>不传游标 = 最新的一页</b>,把返回的 nextCursor 原样传回来 = 更早的一页
+     *    (前端是「先显示最近聊了什么,用户往上滑才去翻更早的」)。
+     *
      * @param req 入参(对话 ID + 每页条数 + 游标)
-     * @return 本页消息(按时间正序)+ 翻页信息(还有没有更早的、下一页游标)
+     * @return 本页消息(按时间正序)+ 翻页信息(还有没有更早的、下一页游标)+ 这个会话一共多少轮
      */
-    CursorResponse<FindChatHistoryMessageRspVO> findChatHistoryMessages(FindChatHistoryMessageReqVO req);
+    ChatMessagePageRspVO findChatHistoryMessages(FindChatHistoryMessageReqVO req);
 
     /**
      * 查询历史对话列表 —— 侧边栏的会话列表(游标分页,按更新时间倒序)。

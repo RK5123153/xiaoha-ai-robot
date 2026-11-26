@@ -6,6 +6,7 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.ChatDO;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
+import com.quanxiaoha.xiaohaairobot.model.vo.chat.ChatMessagePageRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.DeleteChatRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.chat.FindChatHistoryMessageReqVO;
@@ -74,7 +75,7 @@ public class ChatServiceImpl implements ChatService {
      * @param req 入参(对话 ID + 每页条数 + 游标)
      */
     @Override
-    public CursorResponse<FindChatHistoryMessageRspVO> findChatHistoryMessages(FindChatHistoryMessageReqVO req) {
+    public ChatMessagePageRspVO findChatHistoryMessages(FindChatHistoryMessageReqVO req) {
         // 对话 ID:去掉首尾空白 —— 客户端复制粘贴很容易带上
         String chatId = StrUtil.trim(req.getChatId());
         int size = req.sizeOrDefault();
@@ -121,10 +122,14 @@ public class ChatServiceImpl implements ChatService {
             nextCursor = CursorUtil.encode(oldest.getCreateTime(), oldest.getId());
         }
 
-        log.info("[chat] 查历史消息 chatId={} size={} 返回 {} 条 hasMore={} 游标={}",
-                chatId, size, vos.size(), hasMore, (nextCursor == null) ? "无" : "有");
+        // 这个会话一共多少轮 —— 前端分页时拿它把「第几轮」算准(见 ChatMessagePageRspVO)
+        // ⚠️ 单独数一次 user 消息:不能用「消息总数 ÷ 2」(见 ChatMessageMapper#countTurnsByChatUuid)
+        long totalTurns = sessionService.countTurns(chatId);
 
-        return CursorResponse.of(vos, size, hasMore, nextCursor);
+        log.info("[chat] 查历史消息 chatId={} size={} 返回 {} 条 hasMore={} 游标={} 总轮次={}",
+                chatId, size, vos.size(), hasMore, (nextCursor == null) ? "无" : "有", totalTurns);
+
+        return ChatMessagePageRspVO.of(vos, size, hasMore, nextCursor, totalTurns);
     }
 
     /**

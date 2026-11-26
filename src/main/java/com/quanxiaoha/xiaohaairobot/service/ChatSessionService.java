@@ -262,6 +262,23 @@ public class ChatSessionService {
     }
 
     /**
+     * 某个会话一共多少<b>轮</b> —— 一轮 = 一条 user 提问 + 一条 assistant 回答。
+     *
+     * <p>前端分页加载历史消息时用它把「第几轮」算准:前端只装得下最新的一页,
+     * 不知道这个会话一共多少轮,而「第 k 轮」必须是从<b>会话开头</b>数起的
+     * (反馈上报拿它当定位标识,见 {@code /v2/ai/feedback})。
+     *
+     * @param chatUuid 会话 uuid
+     * @return 轮数;会话不存在时是 0
+     */
+    public long countTurns(String chatUuid) {
+        if (chatUuid == null || chatUuid.isBlank()) {
+            return 0L;
+        }
+        return messageMapper.countTurnsByChatUuid(chatUuid);
+    }
+
+    /**
      * 这个会话是否存在<b>且没有被软删</b> —— 用来区分「没有这个会话」和「会话在、但还没发过问」。
      *
      * <p>⚠️ <b>软删的会话算「不存在」</b>:会话列表({@code /v13/chats})本来就不显示软删的会话,
@@ -364,7 +381,7 @@ public class ChatSessionService {
         if (!plan.exists()) {
             return 0;
         }
-        messageMapper.deleteByIds(chatUuid, plan.ids());
+        messageMapper.deleteByIdsInChat(chatUuid, plan.ids());
         // 计数要跟着退回去,不然会话头显示的消息数会一直涨
         chatMapper.rewindCounts(chatUuid, -plan.ids().size(), -plan.tokens());
         return plan.ids().size();

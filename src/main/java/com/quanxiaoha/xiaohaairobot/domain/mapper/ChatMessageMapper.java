@@ -1,8 +1,8 @@
 package com.quanxiaoha.xiaohaairobot.domain.mapper;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
-import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
@@ -35,6 +35,22 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
      */
     @Select("SELECT count(*) FROM t_chat_message WHERE chat_uuid = #{chatUuid}")
     long countByChatUuid(@Param("chatUuid") String chatUuid);
+
+    /**
+     * 统计某个会话一共多少<b>轮</b> —— 一轮 = 一条 user 提问 + 一条 assistant 回答。
+     *
+     * <p>⚠️ 为什么按 {@code role='user'} 数,而不是拿消息总数除以 2:
+     *   「每轮正好两条」只是当前写入路径(见 {@code ChatSessionService.record})的约定 ——
+     *   哪天多写了一条(比如迁移老数据、或者以后支持「只存提问不存回答」),
+     *   除出来的轮数就错了,而直接数 user 是怎么写都不会错。
+     *
+     * <p>前端分页加载历史时用它把「第几轮」算准(见 {@code ChatMessagePageRspVO#totalTurns}):
+     *   前端只装得下最新的一页,不知道这个会话一共多少轮。
+     *
+     * @param chatUuid 会话 uuid
+     */
+    @Select("SELECT count(*) FROM t_chat_message WHERE chat_uuid = #{chatUuid} AND role = 'user'")
+    long countTurnsByChatUuid(@Param("chatUuid") String chatUuid);
 
     /**
      * 取某个会话<b>最新</b>的若干条消息(没有游标时的第一页)。
@@ -104,37 +120,32 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
      * <p>⚠️ 带上 {@code chat_uuid} 条件:ids 是从某个会话里查出来的,
      * 但多写一个条件能挡住「id 串了」这种意外 —— 传进来的 id 就算属于别的会话,也不会误删。
      *
-     * <p>⚠️ <b>ids 为空要拦在门外</b>:SQL 会拼成 {@code id IN ()},PostgreSQL 直接报语法错。
-     * 这个方法是对外的,不能指望每个调用方都先判断一下。
+     * <p>⚠️ <b>ids 为空要拦在门外</b>:IN 的括号里拼不出东西(SQL 会变成 {@code id IN ()},语法错),
+     * 而「没有要删的」本来就该是个 0,不是一次失败。这个方法是对外的,不能指望调用方先判断。
+     *
+     * <p>⚠️ <b>为什么用 Wrapper 拼条件,而不是 {@code @Delete("<script>…<foreach>…</script>")}</b>:
+     * <ul>
+     *   <li>注解里塞 XML 必须用 {@code <script>} 包一层,IDE 会把这段 XML 当 SQL 解析,
+     *       在注解上报一串看不懂的错(「应为 &lt;statement&gt;, 得到 '&lt;'」之类)—— 那是误报,
+     *       但每次提交都盯着这几行红字,等于噪音;</li>
+     *   <li>更要命的是它<b>静默</b>:MyBatis 只有在字符串<b>正好</b>以 {@code <script>} 开头时才走 XML 解析,
+     *       格式一改(多个空格、换行位置变了)就退化成普通 SQL,{@code <foreach>} 被当字面量拼进 SQL ——
+     *       不报错,只是少删了数据。条件交给框架拼,这个坑就没了。</li>
+     * </ul>
+     *
+     * <p>⚠️ 方法名带 {@code InChat}:MyBatis-Plus 自己有个 {@code deleteByIds(Collection)},
+     * 只按主键删、不带会话限制 —— 名字别撞,免得以后有人顺手调错。
      *
      * @param chatUuid 会话 uuid
      * @param ids      要删的消息 id(不能为空)
-     * @return 影响行数
+     * @return 影响行数(0 = 没有可删的)
      */
-    @Delete("""
-            <script>
-            DELETE FROM t_chat_message
-             WHERE chat_uuid = #{chatUuid}
-               AND id IN
-               <foreach collection="ids" item="msgId" open="(" separator="," close=")">#{msgId}</foreach>
-            </script>
-            """)
-    int deleteByIdsInChat(@Param("chatUuid") String chatUuid, @Param("ids") List<Long> ids);
-
-    /**
-     * 删掉指定的几条消息(限同一个会话)—— 空列表直接返回 0,不进数据库。
-     *
-     * <p>护栏在 Java 这边,不在 SQL 里:{@code id IN ()} 是语法错,
-     * 而「没有要删的」本来就该是个 0,不是一次失败。
-     *
-     * @param chatUuid 会话 uuid
-     * @param ids      要删的消息 id
-     * @return 影响行数(0 = 没有要删的)
-     */
-    default int deleteByIds(String chatUuid, List<Long> ids) {
+    default int deleteByIdsInChat(String chatUuid, List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
             return 0;
         }
-        return deleteByIdsInChat(chatUuid, ids);
+        return delete(new LambdaQueryWrapper<ChatMessageDO>()
+                .eq(ChatMessageDO::getChatUuid, chatUuid)
+                .in(ChatMessageDO::getId, ids));
     }
 }
