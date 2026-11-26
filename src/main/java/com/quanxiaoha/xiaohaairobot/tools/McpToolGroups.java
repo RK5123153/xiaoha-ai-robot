@@ -23,6 +23,13 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 /**
  * MCP 服务器分组 —— 一个 MCP Server = 一组工具;分组名 = MCP 连接名(配置里的 {@code connections.<名字>})。
@@ -33,6 +40,21 @@ import java.util.Map;
 public class McpToolGroups {
 
     private static final Logger log = LoggerFactory.getLogger(McpToolGroups.class);
+
+    /**
+     * 跑 MCP 工具调用的线程池。
+     *
+     * <p>⚠️ 为什么要单独一个线程:工具调用是<b>阻塞</b>的(等上游响应),
+     *    而「单次超时」必须由**我们**来判 —— 放到线程里 + {@code Future.get(超时)},
+     *    超时就能立刻把模型放走,而不是陪着上游一起等。
+     *
+     * <p>⚠️ 线程必须是 daemon:应用停的时候不能等这些线程(它们可能正卡在上游)。
+     */
+    private static final ExecutorService CALL_EXECUTOR = Executors.newCachedThreadPool(r -> {
+        Thread thread = new Thread(r, "mcp-tool-call");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     /**
      * 一组工具(来自同一个 MCP Server)。
@@ -157,10 +179,12 @@ public class McpToolGroups {
 
                 // ⚠️ 给每个工具套一层「图片地址体检」:上游改了规则图片地址就会失效
                 //    (QQ 头像的 headimg_d 地址已废弃,一律 400),模型拿到失效地址会渲染出破图。
+                //    同一层还套「单次调用超时」—— 按分组给(见 callTimeoutOf)。
+                long callTimeoutMillis = callTimeoutOf(connName, props);
                 List<String> names = new ArrayList<>();
                 List<ToolCallback> wrapped = new ArrayList<>();
                 for (ToolCallback callback : provider.getToolCallbacks()) {
-                    ToolCallback safe = withToolResultGuard(callback, imageUrlGuard);
+                    ToolCallback safe = withToolResultGuard(callback, imageUrlGuard, callTimeoutMillis);
                     String toolName = safe.getToolDefinition().name();
                     names.add(toolName);
                     wrapped.add(safe);
@@ -187,15 +211,22 @@ public class McpToolGroups {
     }
 
     /**
-     * 给工具回调套两层:「图片地址体检」+「调用次数预算」,只改返回内容,不动工具语义。
+     * 给工具回调套三层:「单次超时」+「图片地址体检」+「调用次数预算」。
      *
      * <p>预算用完时不再真的调工具,回一句「别再调了,直接作答」—— 模型连着报错会不停换参数重试
      * (见 {@link ToolCallBudget})。
+     *
+     * <p>⚠️ 超时这一层是<b>必须有</b>的:工具调用是阻塞的,上游挂起时它会一直等到
+     *    SDK 自己的全局超时才返回。那段时间后端一个字节都不往 SSE 发,
+     *    用户那边看着就是「页面卡死了」(实测:高德天气挂一次 = 100 秒静默)。
+     *
+     * @param callback       原始工具回调
+     * @param guard          图片地址体检(可为 null)
+     * @param timeoutMillis  单次调用超时(毫秒);<=0 = 不限制
      */
-    private static ToolCallback withToolResultGuard(ToolCallback callback, ToolResultGuard guard) {
-        if (guard == null) {
-            return callback;
-        }
+    private static ToolCallback withToolResultGuard(ToolCallback callback, ToolResultGuard guard,
+                                                     long timeoutMillis) {
+        final String toolName = callback.getToolDefinition().name();
         return new ToolCallback() {
             @Override
             public ToolDefinition getToolDefinition() {
@@ -209,7 +240,7 @@ public class McpToolGroups {
 
             @Override
             public String call(String toolInput) {
-                return guard.repair(callback.call(toolInput));
+                return repair(guard, callWithTimeout(toolName, timeoutMillis, () -> callback.call(toolInput)));
             }
 
             @Override
@@ -217,13 +248,80 @@ public class McpToolGroups {
                 Object budget = (toolContext != null) ? toolContext.getContext().get(ToolCallBudget.CONTEXT_KEY) : null;
                 if (!ToolCallBudget.tryConsume(budget)) {
                     log.warn("[mcp] 工具 '{}' 的调用次数已达上限,不再执行,让模型用已有信息作答",
-                            callback.getToolDefinition().name());
+                            toolName);
                     return "已达到本次请求的工具调用上限,请不要再调用工具,"
                             + "直接根据已有的信息回答;如果信息不足,就如实说明暂时查不到。";
                 }
-                return guard.repair(callback.call(toolInput, toolContext));
+                return repair(guard, callWithTimeout(toolName, timeoutMillis,
+                        () -> callback.call(toolInput, toolContext)));
             }
         };
+    }
+
+    /** 体检(没有体检器就原样返回) */
+    private static String repair(ToolResultGuard guard, String raw) {
+        return (guard == null) ? raw : guard.repair(raw);
+    }
+
+    /**
+     * 给一次工具调用套上「单次超时」。
+     *
+     * <p>⚠️ 为什么不能光靠 SDK 自己的全局超时:那是<b>一个值管所有</b> MCP Server 的 ——
+     *    为了 GitHub(偶尔跑到 60 秒以上)给宽了,天气这种 1~3 秒就回的接口
+     *    一旦碰上上游挂起,就是一次一百秒的静默等待。
+     *
+     * @param toolName      工具名(给模型看的提示里要用)
+     * @param timeoutMillis 超时(毫秒);<=0 = 不限制
+     * @param call          真正的调用
+     * @return 工具返回的文本;超时时返回一句「别再试了,直接作答」的话给模型
+     */
+    static String callWithTimeout(String toolName, long timeoutMillis, Supplier<String> call) {
+        if (timeoutMillis <= 0) {
+            return call.get();
+        }
+        Future<String> future = CALL_EXECUTOR.submit(call::get);
+        try {
+            return future.get(timeoutMillis, TimeUnit.MILLISECONDS);
+        }
+        catch (TimeoutException e) {
+            // ⚠️ 要中断:不中断的话这个线程会一直挂到 SDK 自己的超时才退出,白占一个线程。
+            //    SDK 的 callTool 是响应式 block(),可中断;它也不串行化并发调用,中断不影响别的调用。
+            future.cancel(true);
+            log.warn("[mcp] 工具 '{}' 调用超过 {} ms,已中断(上游多半挂了)", toolName, timeoutMillis);
+            return "工具「" + toolName + "」调用超时(" + (timeoutMillis / 1000) + " 秒),上游服务没有响应。"
+                    + "请不要再调用这个工具,直接根据已有的信息回答;如果信息不足,就如实说明暂时查不到。";
+        }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "工具「" + toolName + "」调用被中断。";
+        }
+        catch (ExecutionException e) {
+            // ⚠️ 工具本身报错(上游 500 / 参数不对)→ 原样抛出去,
+            //    跟以前一样让 Spring AI 把异常变成「给模型的工具错误」。
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new IllegalStateException("工具「" + toolName + "」调用失败:" + cause, cause);
+        }
+    }
+
+    /**
+     * 这个分组单次工具调用的超时(毫秒)。
+     *
+     * @param connName MCP 连接名(= 分组名)
+     * @param props    工具配置
+     * @return 超时毫秒;0 = 不限制
+     */
+    private static long callTimeoutOf(String connName, ToolProperties props) {
+        if (props == null) {
+            return 0;
+        }
+        Integer configured = props.getMcpCallTimeoutMillis().get(connName);
+        if (configured != null) {
+            return configured;
+        }
+        return props.getDefaultMcpCallTimeoutMillis();
     }
 
     private static boolean isBlank(String s) {

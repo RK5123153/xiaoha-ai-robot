@@ -50,6 +50,25 @@ public class ToolProperties {
     private int maxToolCallMillis = 60000;
 
     /**
+     * 每个 MCP 分组<b>单次</b>工具调用的超时(毫秒);key = MCP 连接名(amap / qq / github)。
+     *
+     * <p>⚠️ 为什么按分组给,而不是全局一个值:
+     * 各 MCP Server 的耗时差着数量级 —— 天气查询正常 1~3 秒,
+     * 而 GitHub 匿名调用被限流时能跑 60 秒以上。
+     * 用一个「最宽的值」当全局默认(以前就是 100 秒),快的那些一旦碰上上游挂起,
+     * 就是一次<b>一百秒的静默等待</b>:那段时间后端一个字节都不往 SSE 发,
+     * 用户那边看着就是「页面卡死了」。
+     *
+     * <p>0 = 不限制(慎用:一次调用就能把这轮请求拖到 SSE 总时限耗光)。
+     */
+    private Map<String, Integer> mcpCallTimeoutMillis = new LinkedHashMap<>();
+
+    /**
+     * {@link #mcpCallTimeoutMillis} 里没列出的分组用这个超时(毫秒);0 = 不限制。
+     */
+    private int defaultMcpCallTimeoutMillis = 20000;
+
+    /**
      * 工具返回的数组最多保留几个元素;⚠️ 必须限制,一次返回可能几十 KB(约 3 万 token),会撑爆上下文。
      * 0 = 不限制。
      */
@@ -96,6 +115,22 @@ public class ToolProperties {
 
     public void setMaxToolCallMillis(int maxToolCallMillis) {
         this.maxToolCallMillis = maxToolCallMillis;
+    }
+
+    public Map<String, Integer> getMcpCallTimeoutMillis() {
+        return mcpCallTimeoutMillis;
+    }
+
+    public void setMcpCallTimeoutMillis(Map<String, Integer> mcpCallTimeoutMillis) {
+        this.mcpCallTimeoutMillis = mcpCallTimeoutMillis;
+    }
+
+    public int getDefaultMcpCallTimeoutMillis() {
+        return defaultMcpCallTimeoutMillis;
+    }
+
+    public void setDefaultMcpCallTimeoutMillis(int defaultMcpCallTimeoutMillis) {
+        this.defaultMcpCallTimeoutMillis = defaultMcpCallTimeoutMillis;
     }
 
     public int getMaxResultItems() {
