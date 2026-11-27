@@ -11,14 +11,15 @@ import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdUploadedEvent;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
-import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
+import com.quanxiaoha.xiaohaairobot.utils.PageResponse;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -176,24 +177,24 @@ public class CustomerServiceImpl implements CustomerService {
     }
 
     @Override
-    public Response<MdFileListRspVO> listFiles(MdFileListReqVO req) {
+    public PageResponse<MdFileVO> listFiles(MdFileListReqVO req) {
         MdFileListReqVO query = (req == null) ? new MdFileListReqVO() : req;
-        int page = query.pageOrDefault();
+        int current = query.currentOrDefault();
         int size = query.sizeOrDefault();
-        int offset = (page - 1) * size;
+        // ⚠️ offset 用 long 算:页码没有上限,(current - 1) * size 在 int 里会溢出成负数,
+        //    PostgreSQL 直接报 "OFFSET must not be negative" —— 一个坏请求变成 500。
+        long offset = (long) (current - 1) * size;
 
         List<AiCustomerServiceMdStorageDO> rows =
                 mapper.listFiles(query.getKbId(), query.getStatus(), size, offset);
         long total = mapper.countFiles(query.getKbId(), query.getStatus());
 
         List<MdFileVO> files = rows.stream().map(MdFileVO::of).toList();
-        log.info("[customer-service] 文件列表 page={} size={} 返回 {} 条(共 {} 条)", page, size, files.size(), total);
-        return Response.success(MdFileListRspVO.builder()
-                .files(files)
-                .total(total)
-                .page(page)
-                .size(size)
-                .build());
+        log.info("[customer-service] 文件列表 current={} size={} 返回 {} 条(共 {} 条)",
+                current, size, files.size(), total);
+        // ⚠️ 翻页信息在信封层(data 是本页的数组)—— 和游标分页(CursorResponse)一个形状,
+        //    前端拆信封的代码两边通用
+        return PageResponse.of(files, total, current, size);
     }
 
     @Override
@@ -211,25 +212,54 @@ public class CustomerServiceImpl implements CustomerService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Response<Boolean> deleteFile(MdDeleteReqVO req) {
-        AiCustomerServiceMdStorageDO record = mapper.selectById(req.getId());
+        Long id = req.getId();
+
+        // ── 1. 查文件记录 ────────────────────────────────────────
+        AiCustomerServiceMdStorageDO record = mapper.selectById(id);
         if (record == null) {
             throw new BizException(ResponseCodeEnum.MD_FILE_NOT_FOUND);
         }
-        // ⚠️ 先删向量:向量表和文件表之间没有外键了(PGvector 的表是框架管的),
-        //    得应用侧自己清 —— 删不掉的话,这些向量会一直留在检索里,
-        //    拿着一个已经删掉的知识库文件的内容去回答用户。
-        vectorStore.delete("mdStorageId == " + req.getId());
-        int affected = mapper.deleteById(req.getId());
+
+        // ── 2. 状态闸门:处理中的文件不许删 ────────────────────────
+        //    ⚠️ 「待处理」「向量化中」的文件正被异步线程(轮询 / 事件)处理着:
+        //       删掉它,那次向量化照样会跑完 —— embedding 接口照收钱,
+        //       向量表里还会多出一份属于「已删文件」的向量。
+        //       只有「已完成」「失败」的文件处在静止状态,删掉不会有副作用。
+        AiCustomerServiceMdStatusEnum status = AiCustomerServiceMdStatusEnum.of(record.getStatus());
+        if (status == null || status.isProcessing()) {
+            // 状态认不出来(库里出现了表定义之外的值)也拦一下 —— 状态不明时保守处理
+            throw new BizException(ResponseCodeEnum.MD_FILE_CANT_DELETE);
+        }
+
+        // ── 3. 删库里的行(唯一的事实来源)─────────────────────────
+        int affected = mapper.deleteById(id);
         if (affected == 0) {
+            // 并发:刚被别的请求删掉了
             throw new BizException(ResponseCodeEnum.MD_FILE_NOT_FOUND);
         }
-        // ⚠️ 磁盘上的文件是应用侧删的(数据库管不了文件系统)。
+
+        // ── 4. 删向量 ────────────────────────────────────────────
+        //    ⚠️ 顺序:先删行、再删向量。反过来(先删向量)的话,
+        //    第二步失败时第一步的效果已经提交了 —— 会出现「行还在、向量没了」:
+        //    文件看着是好的,检索却什么都查不到。
+        //    现在这个顺序里,向量删除失败会连着把行删除一起回滚(同一个事务),
+        //    库里和向量表始终是一致的。
+        //    ⚠️ 没有外键级联:向量表是框架(PGvector)建的,挂不上我们这张表的外键,
+        //    得应用侧自己清 —— 删不掉的话,这些向量会一直留在检索的候选里,
+        //    拿着一个已经删掉的知识库文件的内容去回答用户。
+        //    ⚠️ 用框架的类型化过滤表达式,别拼字符串:字符串版本要先经 ANTLR 解析一遍
+        //    (框架内部有缓存,但那是别人的缓存),而且拼错了是运行期才炸。
+        vectorStore.delete(new FilterExpressionBuilder().eq("mdStorageId", id).build());
+
+        // ── 5. 删磁盘上的文件 ────────────────────────────────────
+        //    ⚠️ 磁盘上的文件是应用侧删的(数据库管不了文件系统)。
         //    删不掉也不能让整个请求失败 —— 库里已经没这行了,磁盘上留个文件只是占地方,
         //    记一条 WARN 就行。
         if (record.getFilePath() != null) {
             fileStore.delete(record.getFilePath());
         }
-        log.info("[customer-service] 删除问答文件 id={} name={}", req.getId(), record.getOriginalFileName());
+        log.info("[customer-service] 删除问答文件 id={} name={} status={}",
+                id, record.getOriginalFileName(), record.getStatus());
         return Response.success(Boolean.TRUE);
     }
 

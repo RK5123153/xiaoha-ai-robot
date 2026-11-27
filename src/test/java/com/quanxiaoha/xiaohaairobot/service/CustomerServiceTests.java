@@ -11,13 +11,13 @@ import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdUploadedEvent;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
-import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
 import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
+import com.quanxiaoha.xiaohaairobot.utils.PageResponse;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -27,13 +27,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.mock.web.MockMultipartFile;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -60,10 +65,10 @@ class CustomerServiceTests {
     static Path tempDir;
 
     /** 本次测试造出来的记录 id(每个用例单独清) */
-    private final List<Long> createdIds = new java.util.ArrayList<>();
+    private final List<Long> createdIds = new ArrayList<>();
 
     /** 发布出去的事件(录下来,好断言「上传完确实发了事件」) */
-    private final List<Object> publishedEvents = new java.util.ArrayList<>();
+    private final List<Object> publishedEvents = new ArrayList<>();
 
     @BeforeAll
     static void setUp() throws Exception {
@@ -93,6 +98,21 @@ class CustomerServiceTests {
 
     /** 用真 Mapper 搭一个 service(不依赖 Spring 代理,事务由测试自己 commit) */
     private CustomerService service(SqlSession session, long maxFileSize) {
+        return service(session, maxFileSize, VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)));
+    }
+
+    /**
+     * 用真 Mapper 搭一个 service —— 向量库由调用方给。
+     *
+     * <p>⚠️ 需要「先往向量库里塞点东西再删」的用例,得自己拿着向量库那个实例 ——
+     * 这里面造一个和 service 用的是同一个。
+     *
+     * @param session     MyBatis 会话
+     * @param maxFileSize 单文件大小上限
+     * @param vectorStore 向量库
+     * @return service
+     */
+    private CustomerService service(SqlSession session, long maxFileSize, VectorStore vectorStore) {
         CustomerServiceProperties properties = new CustomerServiceProperties();
         properties.setMdStoragePath(tempDir.toString());
         properties.setMaxFileSize(maxFileSize);
@@ -100,11 +120,38 @@ class CustomerServiceTests {
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 new MarkdownFileStore(properties),
                 // ⚠️ 向量库用真的(PGvector):删文件时要靠它把这个文件的向量清掉
-                VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),
+                vectorStore,
                 // ⚠️ 事件发布器用桩:录下发了什么,好断言「上传完确实发了事件」。
                 //    真跑起来时,订阅方(AiCustomerServiceMdUploadedListener)会在自己的线程上向量化。
                 publishedEvents::add,
                 properties);
+    }
+
+    /** 往向量库里塞一条属于这个文件的向量(模拟「向量化已完成」之后的样子) */
+    private static void addVector(VectorStore vectorStore, long mdStorageId) {
+        vectorStore.add(List.of(Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text("测试知识块")
+                .metadata(Map.of("mdStorageId", mdStorageId))
+                .build()));
+    }
+
+    /**
+     * 把文件的状态改成「已完成」—— 只有静止状态的文件才让删。
+     *
+     * <p>⚠️ <b>改完必须 {@code commit} + {@code clearCache}</b>:MyBatis 有一级缓存,
+     * {@code selectById} 命中缓存就会拿到改之前的旧状态(「待处理」),
+     * 于是删除被状态闸门拦下来 —— 测的就不是「删得掉」而是「缓存有多坑」了。
+     * (生产环境没这个问题:一次请求一个 SqlSession,上传和删除不在同一个会话里。)
+     *
+     * @param session     MyBatis 会话
+     * @param mdStorageId 文件 ID
+     */
+    private static void markCompleted(SqlSession session, long mdStorageId) {
+        session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                .markCompleted(mdStorageId, AiCustomerServiceMdStorageMapper.STATUS_COMPLETED, 1, 1, "stub-model");
+        session.commit();
+        session.clearCache();
     }
 
     private static MockMultipartFile mdFile(String name, String content) {
@@ -356,21 +403,77 @@ class CustomerServiceTests {
 
             MdFileListReqVO req = new MdFileListReqVO();
             req.setSize(100);
-            Response<MdFileListRspVO> listed = service.listFiles(req);
+            PageResponse<MdFileVO> listed = service.listFiles(req);
             session.commit();
 
-            MdFileListRspVO page = listed.getData();
-            assertNotNull(page);
-            assertTrue(page.getTotal() >= 1, "总数至少 1");
-            assertTrue(page.getFiles().stream()
+            // ⚠️ data 是本页的数组,翻页信息在信封层 —— 和游标分页(CursorResponse)一个形状
+            List<MdFileVO> files = listed.getData();
+            assertNotNull(files);
+            assertTrue(listed.getTotal() >= 1, "总数至少 1");
+            assertEquals(100, listed.getSize());
+            assertEquals(1, listed.getCurrent());
+            // 总页数:前端直接拿去渲染翻页条,不用自己拿 total 除
+            assertEquals((listed.getTotal() + listed.getSize() - 1) / listed.getSize(), listed.getPages(),
+                    "总页数应该是 ceil(总数 / 每页条数)");
+            assertTrue(files.stream()
                             .anyMatch(f -> uploaded.getData().getId().equals(f.getId())),
                     "刚上传的文件应该在列表里");
             // 状态要带上,前端不用再单独查一次
-            MdFileVO found = page.getFiles().stream()
+            MdFileVO found = files.stream()
                     .filter(f -> uploaded.getData().getId().equals(f.getId()))
                     .findFirst().orElseThrow();
             assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), found.getStatus());
             assertEquals("待处理", found.getStatusDesc());
+            // 文件大小:字节数 + 人类可读的那份,前端直接显示
+            assertEquals(uploaded.getData().getFileSize(), found.getFileSize());
+            assertNotNull(found.getFileSizeText(), "大小得有个人类可读的版本(比如 13.88 KB)");
+            assertTrue(found.getFileSizeText().contains("B"), "人类可读的大小应该带单位:" + found.getFileSizeText());
+        }
+    }
+
+    @Test
+    @DisplayName("文件列表翻页 → 第 2 页拿的是下一页的数据,翻页信息在信封层")
+    void listFilesPaging() {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+
+            // 造 3 条(内容各不相同,别被判重挡掉)
+            List<Long> ids = new ArrayList<>();
+            for (int i = 1; i <= 3; i++) {
+                Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("分页" + i + ".md",
+                        "# 分页 " + i + "\n\n第 " + i + " 条内容\n"));
+                session.commit();
+                ids.add(uploaded.getData().getId());
+                createdIds.add(uploaded.getData().getId());
+            }
+
+            MdFileListReqVO first = new MdFileListReqVO();
+            first.setCurrent(1);
+            first.setSize(2);
+            PageResponse<MdFileVO> page1 = service.listFiles(first);
+            session.commit();
+
+            assertEquals(1, page1.getCurrent());
+            assertEquals(2, page1.getSize());
+            assertEquals(2, page1.getData().size(), "第一页只给 2 条");
+            // ⚠️ 按创建时间倒序:刚传的最后一条排最前面
+            assertEquals(ids.get(2), page1.getData().get(0).getId());
+            assertEquals(ids.get(1), page1.getData().get(1).getId());
+
+            MdFileListReqVO second = new MdFileListReqVO();
+            second.setSize(2);
+            second.setCurrent(2);
+            PageResponse<MdFileVO> page2 = service.listFiles(second);
+            session.commit();
+
+            // ⚠️ 连的是共享开发库,别的文件也在列表里 —— 只断言「我造的那 3 条」的相对位置,
+            //    不断言第 2 页一共有几条(那取决于库里还有多少别人的文件)
+            assertEquals(2, page2.getCurrent());
+            assertFalse(page2.getData().isEmpty(), "第二页该有东西");
+            assertEquals(ids.get(0), page2.getData().get(0).getId(), "第二页第一条是我造的最老那条");
+            // 两页不能重复
+            assertTrue(page1.getData().stream().noneMatch(f -> ids.get(0).equals(f.getId())),
+                    "第 1 页不该出现第 2 页的记录");
         }
     }
 
@@ -395,7 +498,7 @@ class CustomerServiceTests {
 
             MdFileListReqVO listReq = new MdFileListReqVO();
             listReq.setSize(100);
-            MdFileVO found = service.listFiles(listReq).getData().getFiles().stream()
+            MdFileVO found = service.listFiles(listReq).getData().stream()
                     .filter(f -> uploaded.getData().getId().equals(f.getId()))
                     .findFirst().orElseThrow();
             assertEquals("课程咨询常见问题", found.getRemark());
@@ -416,13 +519,14 @@ class CustomerServiceTests {
     }
 
     @Test
-    @DisplayName("删除文件 → 库里的行没了,磁盘上的文件也没了")
+    @DisplayName("删除文件 → 库里的行没了,磁盘上的文件也没了,向量也一起清了")
     void deleteFile() throws IOException {
         try (SqlSession session = factory.openSession()) {
-            CustomerService service = service(session, 1024 * 1024);
+            VectorStore vectorStore = VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024));
+            CustomerService service = service(session, 1024 * 1024, vectorStore);
             Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("待删除.md", """
                 # 待删除
-                
+
                 内容
                 """));
             session.commit();
@@ -434,6 +538,13 @@ class CustomerServiceTests {
             Path onDisk = tempDir.resolve(before.getFilePath());
             assertTrue(Files.isRegularFile(onDisk), "上传后磁盘上应该有文件");
 
+            // 造一条属于这个文件的向量:删文件时它也得跟着没
+            addVector(vectorStore, id);
+            assertEquals(1L, VectorStoreTestSupport.countVectors(id), "向量应该先写进去了");
+
+            // ⚠ 只有「已完成」「失败」的文件能删 —— 先把状态改成「已完成」
+            markCompleted(session, id);
+
             MdDeleteReqVO req = new MdDeleteReqVO();
             req.setId(id);
             assertEquals(Boolean.TRUE, service.deleteFile(req).getData());
@@ -442,6 +553,48 @@ class CustomerServiceTests {
             assertNull(session.getMapper(AiCustomerServiceMdStorageMapper.class).selectById(id),
                     "库里的行应该没了");
             assertFalse(Files.exists(onDisk), "磁盘上的文件也该没了");
+            assertEquals(0L, VectorStoreTestSupport.countVectors(id), "这个文件的向量也该一起清掉");
+        }
+    }
+
+    @Test
+    @DisplayName("删除「待处理」「向量化中」的文件 → 拒掉(业务异常码 20010),文件原样留着")
+    void deleteProcessingFileRejected() throws IOException {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("处理中.md", """
+                # 处理中
+
+                内容
+                """));
+            session.commit();
+            Long id = uploaded.getData().getId();
+            createdIds.add(id);
+
+            AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(id);
+            Path onDisk = tempDir.resolve(record.getFilePath());
+
+            MdDeleteReqVO req = new MdDeleteReqVO();
+            req.setId(id);
+
+            // ① 「待处理」(刚上传完的状态)
+            BizException e1 = assertThrows(BizException.class, () -> service.deleteFile(req));
+            assertEquals(ResponseCodeEnum.MD_FILE_CANT_DELETE.getErrorCode(), e1.getErrorCode());
+
+            // ② 「向量化中」(异步线程已经领走了)
+            session.getMapper(AiCustomerServiceMdStorageMapper.class).claimOne(id,
+                    AiCustomerServiceMdStorageMapper.STATUS_PENDING,
+                    AiCustomerServiceMdStorageMapper.STATUS_VECTORIZING);
+            session.commit();
+            session.clearCache();
+            BizException e2 = assertThrows(BizException.class, () -> service.deleteFile(req));
+            assertEquals(ResponseCodeEnum.MD_FILE_CANT_DELETE.getErrorCode(), e2.getErrorCode());
+
+            // 拒了之后,库里那一行和磁盘上的文件都原样留着
+            assertNotNull(session.getMapper(AiCustomerServiceMdStorageMapper.class).selectById(id),
+                    "被拒的删除不该把记录删掉");
+            assertTrue(Files.isRegularFile(onDisk), "被拒的删除不该把磁盘上的文件删掉");
         }
     }
 

@@ -266,6 +266,13 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
     /**
      * 文件管理列表 —— 分页查(不含向量,只查文件本身)。
      *
+     * <p>⚠️ <b>{@code offset} 用 {@code long}</b>:页码没有上限校验,
+     * {@code (page - 1) * size} 在 int 里会溢出成负数,PostgreSQL 直接报
+     * "OFFSET must not be negative"(一个坏请求变成 500)。
+     *
+     * <p>⚠️ <b>排序带上了 {@code id}</b>:光按 {@code create_time} 排,
+     * 同一秒创建的几条记录顺序是不确定的 —— 翻页时同一条记录会在两页里各出现一次。
+     *
      * @param kbId   知识库 ID;null = 不按知识库过滤
      * @param status 处理状态;null = 不按状态过滤
      * @param limit  每页多少条
@@ -283,7 +290,7 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
     List<AiCustomerServiceMdStorageDO> listFiles(@Param("kbId") Long kbId,
                                                   @Param("status") Integer status,
                                                   @Param("limit") int limit,
-                                                  @Param("offset") int offset);
+                                                  @Param("offset") long offset);
 
     /**
      * 数一下文件总数 —— 列表分页要拿总数。

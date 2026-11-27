@@ -46,6 +46,8 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     MD_FILE_NOT_TEXT("20008", "文件内容不是文本，只接受 Markdown 文件"),
     /** 问答文件不存在(改备注 / 删除时找不到) */
     MD_FILE_NOT_FOUND("20009", "问答文件不存在"),
+    /** 问答文件正在处理中(待处理 / 向量化中)—— 这种状态不允许删除 */
+    MD_FILE_CANT_DELETE("20010", "文件正在处理中，请等处理结束后再删除"),
 
     ;
 

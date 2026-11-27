@@ -56,4 +56,18 @@ public enum AiCustomerServiceMdStatusEnum {
         }
         return null;
     }
+
+    /**
+     * 是不是「还在处理中」—— 待处理 / 向量化中。
+     *
+     * <p>⚠️ <b>这两种状态的文件不允许删除</b>:异步线程(轮询 / 事件)可能正拿着它干活,
+     * 删掉只会让那次向量化白跑 —— embedding 接口照收钱,向量表里还会多出一份
+     * 属于「已删文件」的向量(检索时会被过滤掉,但那是白占的存储)。
+     * 只有「已完成」「失败」的文件处在静止状态,删掉不会有副作用。
+     *
+     * @return true = 还在处理中
+     */
+    public boolean isProcessing() {
+        return this == PENDING || this == VECTORIZING;
+    }
 }

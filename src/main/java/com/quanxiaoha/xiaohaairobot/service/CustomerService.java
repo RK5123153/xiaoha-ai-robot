@@ -2,9 +2,10 @@ package com.quanxiaoha.xiaohaairobot.service;
 
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
-import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
+import com.quanxiaoha.xiaohaairobot.utils.PageResponse;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -30,9 +31,9 @@ public interface CustomerService {
      * 文件管理列表 —— 分页查。
      *
      * @param req 查询条件(知识库 / 状态 / 页码)
-     * @return 一页文件 + 总数
+     * @return 一页文件(数组)+ 翻页信息(总数 / 总页数,在信封层)
      */
-    Response<MdFileListRspVO> listFiles(MdFileListReqVO req);
+    PageResponse<MdFileVO> listFiles(MdFileListReqVO req);
 
     /**
      * 改备注 —— 只改 {@code remark} 一列,别的列一律不碰。
@@ -45,11 +46,15 @@ public interface CustomerService {
     /**
      * 删除问答文件 —— <b>物理删除</b>:文件行、磁盘上的文件、这个文件下的向量,全清掉。
      *
+     * <p>⚠️ <b>「待处理」「向量化中」的文件不许删</b>(抛
+     * {@code ResponseCodeEnum.MD_FILE_CANT_DELETE}):异步线程可能正拿着它干活,
+     * 删了只会让那次向量化白跑。只有「已完成」「失败」的文件能删。
+     *
      * <p>⚠️ 磁盘上的文件是应用侧删的(数据库管不了文件系统);
-     * 向量是靠外键 {@code ON DELETE CASCADE} 自动跟着清的。
+     * 向量表是框架(PGvector)建的、挂不上外键,也得应用侧自己清。
      *
      * @param req 文件 ID
-     * @return true = 删掉了;false = 文件不存在
+     * @return true = 删掉了
      */
     Response<Boolean> deleteFile(MdDeleteReqVO req);
 }

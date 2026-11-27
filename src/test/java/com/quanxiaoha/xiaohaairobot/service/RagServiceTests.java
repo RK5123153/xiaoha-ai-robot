@@ -168,7 +168,11 @@ class RagServiceTests {
             session.commit();
 
             List<RagHitVO> hits = ragService(session, 2.0).search(content, null, 5);
-            assertTrue(hits.isEmpty(), "文件都删了,它的向量不该再被检索出来,实际 " + hits.size() + " 条");
+            // ⚠️ 断言的是「<b>这个文件</b>的向量不再出现」,不是「一条都不剩」:
+            //    连的是开发库(和线上同一套数据),库里还躺着别的知识文件,
+            //    它们的向量照样会被检索到 —— 那是正常的。
+            assertTrue(hits.stream().noneMatch(hit -> mdStorageId.equals(hit.getMdStorageId())),
+                    "文件都删了,它的向量不该再被检索出来,实际命中了 " + hits.size() + " 条");
         }
     }
 }

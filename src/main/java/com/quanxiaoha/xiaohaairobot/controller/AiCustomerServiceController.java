@@ -5,12 +5,13 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.CustomerChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
-import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.service.CustomerChatService;
 import com.quanxiaoha.xiaohaairobot.service.CustomerService;
 import com.quanxiaoha.xiaohaairobot.service.RagService;
+import com.quanxiaoha.xiaohaairobot.utils.PageResponse;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -76,13 +77,21 @@ public class AiCustomerServiceController {
      * <p>返回的每条都带处理状态(待处理/向量化中/已完成/失败),
      * 前端不用再单独查一次状态接口。
      *
+     * <p><b>响应形状</b>(和聊天那套游标分页一致 —— {@code data} 是本页的数组,
+     * 翻页信息在信封层):
+     * <pre>
+     * { "success": true, "data": [ ...本页文件... ],
+     *   "total": 42, "size": 10, "current": 1, "pages": 5 }
+     * </pre>
+     * 前端拿 {@code pages} 直接渲染翻页条,不用自己拿 total 除。
+     *
      * @param req 查询条件(知识库 / 状态 / 页码);可以不传
-     * @return 一页文件 + 总数
+     * @return 一页文件 + 翻页信息
      */
     @PostMapping("/md/list")
-    @Operation(summary = "查询问答文件列表", description = "分页;返回每条的处理状态")
+    @Operation(summary = "查询问答文件列表", description = "页码分页;data 是本页数组,total/size/current/pages 在信封层")
     @ApiOperationLog(description = "查询问答文件列表")
-    public Response<MdFileListRspVO> listFiles(
+    public PageResponse<MdFileVO> listFiles(
             @RequestBody(required = false) @Valid MdFileListReqVO req) {
         return customerService.listFiles(req);
     }
@@ -103,11 +112,15 @@ public class AiCustomerServiceController {
     /**
      * 删除问答文件 —— 文件行、磁盘上的文件、这个文件下的向量一起清掉。
      *
+     * <p>⚠️ <b>「待处理」「向量化中」的文件删不掉</b>(返回业务异常码 20010):
+     * 异步线程可能正拿着它干活,删了只会让那次向量化白跑。
+     * 等它变成「已完成」或「失败」再来删。
+     *
      * @param req 文件 ID
      * @return true = 删掉了
      */
     @PostMapping("/md/delete")
-    @Operation(summary = "删除问答文件", description = "物理删除:文件 + 磁盘文件 + 向量(外键级联)")
+    @Operation(summary = "删除问答文件", description = "物理删除:文件 + 磁盘文件 + 向量;处理中的文件不允许删除")
     @ApiOperationLog(description = "删除问答文件")
     public Response<Boolean> deleteFile(@RequestBody @Valid MdDeleteReqVO req) {
         return customerService.deleteFile(req);

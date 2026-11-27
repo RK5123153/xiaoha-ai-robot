@@ -14,8 +14,11 @@ import java.time.Instant;
  * AI 客服 Markdown 问答文件 DO —— 对应表 {@code t_ai_customer_service_md_storage}。
  *
  * <p>这张表记的是「运营上传了哪些问答文件」,文件本身在磁盘上(路径见 {@code filePath});
- * 文件切出来的向量在 {@code t_vector_store},靠 {@code mdStorageId} 外键级联挂着 ——
- * 删掉这一行,那个文件的所有向量自动一起清掉。
+ * 文件切出来的向量在 {@code t_vector_store},靠元数据里的 {@code mdStorageId} 关联。
+ *
+ * <p>⚠️ <b>向量没有外键级联</b>:{@code t_vector_store} 是框架(PGvector)建的表,
+ * 挂不上我们这张表的外键 —— 删文件时得应用侧自己把向量清掉
+ * (见 {@code CustomerServiceImpl#deleteFile})。
  *
  * <p>⚠️ <b>时间字段用 {@link Instant} 而不是 {@code LocalDateTime}</b>:表里的列是
  * {@code timestamptz}(带时区),pgjdbc 明确拒绝把它转成 {@code LocalDateTime}
