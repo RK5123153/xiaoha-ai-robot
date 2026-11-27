@@ -5,6 +5,8 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 
+import java.time.LocalDate;
+
 /**
  * 文件管理列表的入参 —— 页码分页 + 可选过滤条件。
  *
@@ -24,4 +26,29 @@ public class MdFileListReqVO extends BasePageQuery {
 
     /** 处理状态;null = 不按状态过滤 */
     private Integer status;
+
+    /**
+     * 文件名称 —— <b>模糊查询</b>(子串);null / 空 = 不过滤。
+     *
+     * <p>⚠️ 前端传的是「运营记得的那几个字」,不是完整文件名 —— 所以是子串匹配,
+     * 而且**大小写不敏感**:运营记的可能是「faq.MD」。
+     */
+    private String fileName;
+
+    /**
+     * 创建时间的起点(<b>含当天</b>);null = 不限。
+     *
+     * <p>⚠️ 是「日期」不是「时间点」:前端给的是 {@code yyyy-MM-dd},
+     *    库里存的是带时区的时间戳 —— 边界由 SQL 那边按服务器时区换算。
+     */
+    private LocalDate startDate;
+
+    /**
+     * 创建时间的终点(<b>含当天</b>);null = 不限。
+     *
+     * <p>⚠️ <b>含当天</b>:用户选「11 月 28 日」,指的是那天一整天,
+     *    不是那天 00:00:00 —— 下午三点传的文件也得算进去。
+     *    所以 SQL 那边比的是「第二天 00:00 之前」,不是「当天 00:00 之前」。
+     */
+    private LocalDate endDate;
 }

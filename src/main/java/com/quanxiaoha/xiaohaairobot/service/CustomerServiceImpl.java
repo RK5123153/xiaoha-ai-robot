@@ -26,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -185,13 +186,23 @@ public class CustomerServiceImpl implements CustomerService {
         //    PostgreSQL 直接报 "OFFSET must not be negative" —— 一个坏请求变成 500。
         long offset = (long) (current - 1) * size;
 
-        List<AiCustomerServiceMdStorageDO> rows =
-                mapper.listFiles(query.getKbId(), query.getStatus(), size, offset);
-        long total = mapper.countFiles(query.getKbId(), query.getStatus());
+        // ⚠️ 文件名空白 = 不过滤:前端可能传空串(用户把输入框清空了但没点重置)。
+        //    这里统一成 null,SQL 那边就不用再判空串了。
+        String fileName = StrUtil.trimToNull(query.getFileName());
+        // ⚠️ 起止日期**都含当天**:起 = 当天 00:00,止 = 次日 00:00(不含)—— SQL 里加一天。
+        //    用户选「11 月 28 日」指的是那天一整天,不是那一瞬间。
+        LocalDate startDate = query.getStartDate();
+        LocalDate endDate = query.getEndDate();
+
+        List<AiCustomerServiceMdStorageDO> rows = mapper.listFiles(
+                query.getKbId(), query.getStatus(), fileName, startDate, endDate, size, offset);
+        // ⚠️ 总数的过滤条件必须和上面**一字不差**,否则分页条上的总数对不上
+        long total = mapper.countFiles(
+                query.getKbId(), query.getStatus(), fileName, startDate, endDate);
 
         List<MdFileVO> files = rows.stream().map(MdFileVO::of).toList();
-        log.info("[customer-service] 文件列表 current={} size={} 返回 {} 条(共 {} 条)",
-                current, size, files.size(), total);
+        log.info("[customer-service] 文件列表 current={} size={} fileName={} 日期=[{}, {}] 返回 {} 条(共 {} 条)",
+                current, size, fileName, startDate, endDate, files.size(), total);
         // ⚠️ 翻页信息在信封层(data 是本页的数组)—— 和游标分页(CursorResponse)一个形状,
         //    前端拆信封的代码两边通用
         return PageResponse.of(files, total, current, size);

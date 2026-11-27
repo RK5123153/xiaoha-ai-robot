@@ -35,6 +35,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -475,6 +477,124 @@ class CustomerServiceTests {
             // 两页不能重复
             assertTrue(page1.getData().stream().noneMatch(f -> ids.get(0).equals(f.getId())),
                     "第 1 页不该出现第 2 页的记录");
+        }
+    }
+
+    @Test
+    @DisplayName("条件查询 → 按文件名模糊查 + 按创建时间段查,总数也跟着过滤")
+    void listFilesWithConditions() throws SQLException {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+
+            // 三个文件名各不相同(内容也不同,别被判重挡掉)
+            Response<MdUploadRspVO> jia = service.uploadMarkdownFile(mdFile("条件查询甲.md", "# 甲\n\nA\n"));
+            session.commit();
+            Response<MdUploadRspVO> yi = service.uploadMarkdownFile(mdFile("条件查询乙.md", "# 乙\n\nB\n"));
+            session.commit();
+            Response<MdUploadRspVO> caseProbe = service.uploadMarkdownFile(mdFile("CaseProbe.md", "# C\n\nC\n"));
+            session.commit();
+            Long jiaId = jia.getData().getId();
+            Long yiId = yi.getData().getId();
+            Long caseId = caseProbe.getData().getId();
+            createdIds.add(jiaId);
+            createdIds.add(yiId);
+            createdIds.add(caseId);
+
+            // ── ① 文件名模糊查:「条件查询」命中甲和乙,别的文件不算 ──
+            MdFileListReqVO byName = new MdFileListReqVO();
+            byName.setSize(100);
+            byName.setFileName("条件查询");
+            PageResponse<MdFileVO> named = service.listFiles(byName);
+            session.commit();
+            assertTrue(named.getData().stream().anyMatch(f -> jiaId.equals(f.getId())), "甲应该被查到");
+            assertTrue(named.getData().stream().anyMatch(f -> yiId.equals(f.getId())), "乙应该被查到");
+            assertFalse(named.getData().stream().anyMatch(f -> caseId.equals(f.getId())), "CaseProbe 不该被查到");
+            // ⚠️ **总数必须和过滤后的条数一致**:count 那条 SQL 少一个条件的话,
+            //    分页条会说「共 30 条」,翻到底却只有 2 条。
+            assertEquals(named.getData().size(), named.getTotal(),
+                    "总数要按过滤后的条数算(count 和 list 的条件必须一致)");
+
+            // ── ② 大小写不敏感:运营记的可能是「caseprobe」,库里是「CaseProbe.md」──
+            MdFileListReqVO lowerCase = new MdFileListReqVO();
+            lowerCase.setSize(100);
+            lowerCase.setFileName("caseprobe");
+            PageResponse<MdFileVO> cased = service.listFiles(lowerCase);
+            session.commit();
+            assertTrue(cased.getData().stream().anyMatch(f -> caseId.equals(f.getId())),
+                    "文件名查询该忽略大小写");
+
+            // ── ③ 空白 = 不过滤(前端可能传空串)──
+            MdFileListReqVO blank = new MdFileListReqVO();
+            blank.setSize(100);
+            blank.setFileName("   ");
+            PageResponse<MdFileVO> all = service.listFiles(blank);
+            session.commit();
+            assertTrue(all.getData().stream().anyMatch(f -> jiaId.equals(f.getId())), "空串不该过滤掉任何东西");
+            assertTrue(all.getTotal() >= named.getTotal(), "不过滤时的总数不会比过滤后更小");
+
+            // ── ④ 创建时间段 ──
+            // ⚠️ **用数据库自己认的那个日期**:create_time 是 timestamptz,
+            //    「哪一天」取决于会话时区 —— 从库里取 create_time::date 才不会有偏差。
+            LocalDate day = pgDate(session, jiaId);
+
+            MdFileListReqVO sameDay = new MdFileListReqVO();
+            sameDay.setSize(100);
+            sameDay.setFileName("条件查询甲");
+            sameDay.setStartDate(day);
+            sameDay.setEndDate(day);
+            PageResponse<MdFileVO> onDay = service.listFiles(sameDay);
+            session.commit();
+            assertTrue(onDay.getData().stream().anyMatch(f -> jiaId.equals(f.getId())),
+                    "起始=结束=当天,当天传的文件应该在(结束日期含当天)");
+
+            // 结束日期往前挪一天 → 就不该命中了(证明结束日期这个边界真的在起作用)
+            MdFileListReqVO beforeDay = new MdFileListReqVO();
+            beforeDay.setSize(100);
+            beforeDay.setFileName("条件查询甲");
+            beforeDay.setEndDate(day.minusDays(1));
+            PageResponse<MdFileVO> before = service.listFiles(beforeDay);
+            session.commit();
+            assertFalse(before.getData().stream().anyMatch(f -> jiaId.equals(f.getId())),
+                    "结束日期在当天之前,不该命中");
+
+            // 起始日期往后挪一天 → 同样不该命中
+            MdFileListReqVO afterDay = new MdFileListReqVO();
+            afterDay.setSize(100);
+            afterDay.setFileName("条件查询甲");
+            afterDay.setStartDate(day.plusDays(1));
+            PageResponse<MdFileVO> after = service.listFiles(afterDay);
+            session.commit();
+            assertFalse(after.getData().stream().anyMatch(f -> jiaId.equals(f.getId())),
+                    "起始日期在当天之后,不该命中");
+
+            // 宽区间 → 该在
+            MdFileListReqVO wide = new MdFileListReqVO();
+            wide.setSize(100);
+            wide.setFileName("条件查询甲");
+            wide.setStartDate(LocalDate.of(2000, 1, 1));
+            wide.setEndDate(LocalDate.of(2100, 1, 1));
+            PageResponse<MdFileVO> wideResult = service.listFiles(wide);
+            session.commit();
+            assertTrue(wideResult.getData().stream().anyMatch(f -> jiaId.equals(f.getId())),
+                    "宽区间该命中");
+        }
+    }
+
+    /**
+     * 取某个文件在**数据库会话时区**下的创建日期。
+     *
+     * <p>⚠️ 为什么不直接用 {@code Instant.now()} 换算:表里是 {@code timestamptz},
+     *    「哪一天」取决于会话时区 —— 用库自己的 {@code create_time::date} 才不会有偏差。
+     *
+     * @param session MyBatis 会话
+     * @param id      文件 id
+     * @return 该文件创建那天的日期
+     */
+    private static LocalDate pgDate(SqlSession session, long id) throws SQLException {
+        try (var st = session.getConnection().createStatement();
+             var rs = st.executeQuery("SELECT create_time::date FROM t_ai_customer_service_md_storage WHERE id = " + id)) {
+            assertTrue(rs.next(), "文件得在库里");
+            return rs.getObject(1, java.sql.Date.class).toLocalDate();
         }
     }
 

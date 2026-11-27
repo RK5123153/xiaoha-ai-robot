@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -272,10 +273,20 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * <p>⚠️ <b>排序带上了 {@code id}</b>:光按 {@code create_time} 排,
      * 同一秒创建的几条记录顺序是不确定的 —— 翻页时同一条记录会在两页里各出现一次。
      *
-     * @param kbId   知识库 ID;null = 不按知识库过滤
-     * @param status 处理状态;null = 不按状态过滤
-     * @param limit  每页多少条
-     * @param offset 跳过多少条
+     * <p>⚠️ <b>过滤条件和 {@link #countFiles} 必须一模一样</b>:
+     *    数总数的那条 SQL 少一个条件,就会出现「翻页条说有 30 条,翻到底只有 8 条」。
+     *
+     * <p>⚠️ <b>可空参数用 {@code CAST(... AS x) IS NULL OR ...} 这个写法</b>:
+     *    MyBatis 给 null 参数发的是「类型未定」,PostgreSQL 靠 CAST 推出类型 ——
+     *    没有 CAST 的话 PG 会报 "could not determine data type of parameter"。
+     *
+     * @param kbId     知识库 ID;null = 不按知识库过滤
+     * @param status   处理状态;null = 不按状态过滤
+     * @param fileName 文件名(子串,大小写不敏感);null = 不过滤
+     * @param startDate 创建时间起点(含);null = 不限
+     * @param endDate   创建时间终点(含当天);null = 不限
+     * @param limit    每页多少条
+     * @param offset   跳过多少条
      * @return 文件列表
      */
     @Select("""
@@ -283,19 +294,34 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
              WHERE deleted = false
                AND (CAST(#{kbId} AS bigint) IS NULL OR kb_id = CAST(#{kbId} AS bigint))
                AND (CAST(#{status} AS int) IS NULL OR status = CAST(#{status} AS int))
+               AND (CAST(#{fileName} AS text) IS NULL
+                    OR strpos(lower(original_file_name), lower(#{fileName})) > 0)
+               AND (CAST(#{startDate} AS date) IS NULL
+                    OR create_time >= CAST(#{startDate} AS date))
+               AND (CAST(#{endDate} AS date) IS NULL
+                    OR create_time < CAST(#{endDate} AS date) + INTERVAL '1 day')
              ORDER BY create_time DESC, id DESC
              LIMIT #{limit} OFFSET #{offset}
             """)
     List<AiCustomerServiceMdStorageDO> listFiles(@Param("kbId") Long kbId,
                                                   @Param("status") Integer status,
+                                                  @Param("fileName") String fileName,
+                                                  @Param("startDate") LocalDate startDate,
+                                                  @Param("endDate") LocalDate endDate,
                                                   @Param("limit") int limit,
                                                   @Param("offset") long offset);
 
     /**
      * 数一下文件总数 —— 列表分页要拿总数。
      *
-     * @param kbId   知识库 ID;null = 不按知识库过滤
-     * @param status 处理状态;null = 不按状态过滤
+     * <p>⚠️ <b>过滤条件必须和 {@link #listFiles} 一字不差</b> ——
+     *    两边少一个条件,分页条上的总数就会对不上(前端会以为还有下一页)。
+     *
+     * @param kbId     知识库 ID;null = 不按知识库过滤
+     * @param status   处理状态;null = 不按状态过滤
+     * @param fileName 文件名(子串,大小写不敏感);null = 不过滤
+     * @param startDate 创建时间起点(含);null = 不限
+     * @param endDate   创建时间终点(含当天);null = 不限
      * @return 总条数
      */
     @Select("""
@@ -303,8 +329,18 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
              WHERE deleted = false
                AND (CAST(#{kbId} AS bigint) IS NULL OR kb_id = CAST(#{kbId} AS bigint))
                AND (CAST(#{status} AS int) IS NULL OR status = CAST(#{status} AS int))
+               AND (CAST(#{fileName} AS text) IS NULL
+                    OR strpos(lower(original_file_name), lower(#{fileName})) > 0)
+               AND (CAST(#{startDate} AS date) IS NULL
+                    OR create_time >= CAST(#{startDate} AS date))
+               AND (CAST(#{endDate} AS date) IS NULL
+                    OR create_time < CAST(#{endDate} AS date) + INTERVAL '1 day')
             """)
-    long countFiles(@Param("kbId") Long kbId, @Param("status") Integer status);
+    long countFiles(@Param("kbId") Long kbId,
+                    @Param("status") Integer status,
+                    @Param("fileName") String fileName,
+                    @Param("startDate") LocalDate startDate,
+                    @Param("endDate") LocalDate endDate);
 
     /**
      * 改备注 —— 只改 {@code remark} 一列。
