@@ -122,6 +122,26 @@
         </dependency>
 
         <!--
+            Markdown 解析器 —— 把 .md 问答文件读成 Document 集合(Spring AI 内置,底层是 commonmark)。
+            ⚠️ 别自己写正则去解析 Markdown:围栏代码块、setext 标题、水平线、列表嵌套这些坑,
+               commonmark 早就踩平了,自己搓一遍只会再写出一堆边界 bug。
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-markdown-document-reader</artifactId>
+        </dependency>
+
+        <!--
+            PGvector 向量库 —— Spring AI 的 VectorStore 实现(检索 / upsert / 距离阈值都由它做)。
+            ⚠️ 自带 pgvector 的 Java 驱动(com.pgvector:pgvector),向量列可以直接按类型绑定,
+               不用再自己拼 "[0.1,0.2,...]" 这种字面量。
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-vector-store-pgvector</artifactId>
+        </dependency>
+
+        <!--
             MCP Client(走 **stdio 传输**:本地起 node 进程、通过 stdin/stdout 讲 MCP 协议)——
             用核心 starter 就够了,不需要 webflux 那个(本项目是 servlet 栈)。
             ⚠️ 客户端在启动期就去连 MCP Server,连不上会**启动失败** —— 用 spring.ai.mcp.client.enabled 控制(默认关)。

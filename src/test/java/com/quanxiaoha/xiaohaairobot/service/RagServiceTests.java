@@ -4,27 +4,29 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.quanxiaoha.xiaohaairobot.MybatisTestSupport;
 import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
-import com.quanxiaoha.xiaohaairobot.domain.dos.VectorStoreDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
-import com.quanxiaoha.xiaohaairobot.domain.mapper.VectorStoreMapper;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
-import com.quanxiaoha.xiaohaairobot.support.EmbeddingClient;
-import com.quanxiaoha.xiaohaairobot.utils.JsonUtil;
+import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.vectorstore.pgvector.PgVectorStore;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link RagService} 的集成测试 —— 连的是真 PostgreSQL,embedding 用桩。
+ * {@link RagService} 的集成测试 —— 连的是真 PostgreSQL + 真 PgVectorStore,embedding 用桩。
  *
  * <p>重点验两件事:
  * <ul>
@@ -40,12 +42,16 @@ class RagServiceTests {
 
     private static SqlSessionFactory factory;
 
+    /** 向量库(真 PgVectorStore,连真库) */
+    private static PgVectorStore vectorStore;
+
     /** 本次测试造出来的文件 id */
     private Long mdStorageId;
 
     @BeforeAll
     static void setUp() throws Exception {
         factory = MybatisTestSupport.sessionFactory();
+        vectorStore = VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(DIMENSIONS));
     }
 
     @AfterEach
@@ -54,48 +60,11 @@ class RagServiceTests {
             return;
         }
         try (SqlSession session = factory.openSession()) {
-            session.getMapper(VectorStoreMapper.class).deleteByMdStorageId(mdStorageId);
+            VectorStoreTestSupport.deleteByMdStorageId(vectorStore, mdStorageId);
             session.getMapper(AiCustomerServiceMdStorageMapper.class).deleteById(mdStorageId);
             session.commit();
         } finally {
             mdStorageId = null;
-        }
-    }
-
-    /**
-     * 桩 embedding —— 同样的文本永远得到同样的向量。
-     *
-     * <p>这样「用内容本身去查」的距离是 0(稳命中),
-     * 「用别的内容去查」的距离很远(稳被阈值挡掉)—— 不用碰网络就能验阈值。
-     */
-    private static class StubEmbeddingClient implements EmbeddingClient {
-        @Override
-        public List<float[]> embed(List<String> texts) {
-            List<float[]> result = new java.util.ArrayList<>(texts.size());
-            for (String text : texts) {
-                float[] vector = new float[DIMENSIONS];
-                int seed = (text == null) ? 0 : text.hashCode();
-                for (int i = 0; i < vector.length; i++) {
-                    vector[i] = (float) Math.sin(seed + i) * 0.1f;
-                }
-                result.add(vector);
-            }
-            return result;
-        }
-
-        @Override
-        public List<float[]> embedQuery(String question) {
-            return embed(List.of(question));
-        }
-
-        @Override
-        public int dimensions() {
-            return DIMENSIONS;
-        }
-
-        @Override
-        public String model() {
-            return "stub-model";
         }
     }
 
@@ -115,28 +84,29 @@ class RagServiceTests {
             session.commit();
             mdStorageId = record.getId();
 
-            // 直接写一条向量(维度 = DIMENSIONS,内容就是 content)
-            float[] vector = new StubEmbeddingClient().embed(List.of(content)).get(0);
-            StringBuilder literal = new StringBuilder("[");
-            for (int i = 0; i < vector.length; i++) {
-                if (i > 0) {
-                    literal.append(',');
-                }
-                literal.append(vector[i]);
-            }
-            literal.append(']');
-            // ⚠️ 用 JsonUtil 拼载荷,别手写 JSON 字符串:
-            //    正文里有换行符,手拼进 JSON 字符串里就是「字符串里出现裸换行」→ 解析失败
-            java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
-            row.put("chunkIndex", 0);
-            row.put("content", content);
-            row.put("metadata", java.util.Map.of());
-            row.put("embedding", literal.toString());
-            row.put("tokenCount", 10);
-            session.getMapper(VectorStoreMapper.class).insertBatch(mdStorageId, "stub-model",
-                    JsonUtil.toJsonString(java.util.List.of(row)));
-            session.commit();
+            // ⚠️ 走真的向量库写入(内部会调桩 embedding 向量化 + upsert)
+            Map<String, Object> metadata = new HashMap<>();
+            metadata.put("mdStorageId", mdStorageId);
+            metadata.put("chunkIndex", 0);
+            metadata.put("heading", "");
+            metadata.put("originalFileName", "知识.md");
+            metadata.put("embeddingModel", "stub-model");
+            vectorStore.add(List.of(Document.builder()
+                    .id(java.util.UUID.randomUUID().toString())
+                    .text(content)
+                    .metadata(metadata)
+                    .build()));
         }
+    }
+
+    /** 造一个 RagService */
+    private RagService ragService(SqlSession session, double maxDistance) {
+        CustomerServiceProperties properties = new CustomerServiceProperties();
+        properties.getVectorize().setTopK(5);
+        properties.getVectorize().setMaxDistance(maxDistance);
+        return new RagService(vectorStore,
+                session.getMapper(AiCustomerServiceMdStorageMapper.class),
+                properties);
     }
 
     @Test
@@ -145,18 +115,14 @@ class RagServiceTests {
         String content = "常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。";
         seedVector(content);
         try (SqlSession session = factory.openSession()) {
-            CustomerServiceProperties properties = new CustomerServiceProperties();
-            properties.getVectorize().setTopK(5);
-            properties.getVectorize().setMaxDistance(0.85);
-            RagService ragService = new RagService(
-                    session.getMapper(VectorStoreMapper.class),
-                    new StubEmbeddingClient(),
-                    properties);
+            RagService ragService = ragService(session, 0.85);
 
             // 用同样的文本去查 → 距离 0 → 稳命中
             List<RagHitVO> hits = ragService.search(content, null, 5);
             assertFalse(hits.isEmpty(), "同样的内容应该命中");
             assertTrue(hits.get(0).getDistance() < 0.01, "同样的内容距离应该接近 0,实际 " + hits.get(0).getDistance());
+            assertEquals(mdStorageId, hits.get(0).getMdStorageId(), "命中要带上所属文件");
+            assertEquals("知识.md", hits.get(0).getOriginalFileName(), "命中要带上来源文件名");
         }
     }
 
@@ -166,13 +132,7 @@ class RagServiceTests {
         String content = "常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。";
         seedVector(content);
         try (SqlSession session = factory.openSession()) {
-            CustomerServiceProperties properties = new CustomerServiceProperties();
-            properties.getVectorize().setTopK(5);
-            properties.getVectorize().setMaxDistance(0.85);
-            RagService ragService = new RagService(
-                    session.getMapper(VectorStoreMapper.class),
-                    new StubEmbeddingClient(),
-                    properties);
+            RagService ragService = ragService(session, 0.85);
 
             List<RagHitVO> hits = ragService.search("北京今天天气怎么样", null, 5);
             assertTrue(hits.isEmpty(), "不相关的问题不该有命中,实际 " + hits.size() + " 条");
@@ -185,17 +145,30 @@ class RagServiceTests {
         String content = "常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。";
         seedVector(content);
         try (SqlSession session = factory.openSession()) {
-            CustomerServiceProperties properties = new CustomerServiceProperties();
-            properties.getVectorize().setTopK(5);
-            // 阈值放到 2.0(余弦距离最大就是 2.0)→ 什么都不挡
-            properties.getVectorize().setMaxDistance(2.0);
-            RagService ragService = new RagService(
-                    session.getMapper(VectorStoreMapper.class),
-                    new StubEmbeddingClient(),
-                    properties);
+            RagService ragService = ragService(session, 2.0);
 
             List<RagHitVO> hits = ragService.search("北京今天天气怎么样", null, 5);
             assertFalse(hits.isEmpty(), "阈值放宽后应该能命中 —— 说明确实是阈值在挡");
+        }
+    }
+
+    @Test
+    @DisplayName("文件被删了 → 它的向量不再参与检索(向量库不知道文件状态,得回文件表核对)")
+    void deletedFileVectorsAreIgnored() {
+        String content = "常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。";
+        seedVector(content);
+        try (SqlSession session = factory.openSession()) {
+            // 先确认能命中
+            assertFalse(ragService(session, 2.0).search(content, null, 5).isEmpty(), "先确认能命中");
+
+            // 把文件软删掉
+            session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .delete(new LambdaQueryWrapper<AiCustomerServiceMdStorageDO>()
+                            .eq(AiCustomerServiceMdStorageDO::getId, mdStorageId));
+            session.commit();
+
+            List<RagHitVO> hits = ragService(session, 2.0).search(content, null, 5);
+            assertTrue(hits.isEmpty(), "文件都删了,它的向量不该再被检索出来,实际 " + hits.size() + " 条");
         }
     }
 }

@@ -5,10 +5,11 @@ import com.quanxiaoha.xiaohaairobot.MybatisTestSupport;
 import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
-import com.quanxiaoha.xiaohaairobot.domain.mapper.VectorStoreMapper;
-import com.quanxiaoha.xiaohaairobot.support.EmbeddingClient;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownChunker;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
+import com.quanxiaoha.xiaohaairobot.support.MarkdownReader;
+import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterEach;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.vectorstore.pgvector.PgVectorStore;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -29,16 +31,24 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link MdVectorizeService} 的集成测试 —— 连的是真 PostgreSQL,embedding 用桩(不烧钱)。
+ * {@link MdVectorizeService} 的集成测试 —— 连的是真 PostgreSQL + 真 PgVectorStore,
+ * embedding 用桩(不烧钱)。
  *
- * <p>验的是整条链路:领任务 → 切块 → 向量化 → 写向量 → 标记完成;以及失败时标记「失败」并记原因。
+ * <p>验的是整条链路:领任务 → 解析 → 切块 → 向量化 → 写向量 → 标记完成;
+ * 以及失败时标记「失败」并记原因。
  *
  * <p>⚠️ <b>用桩而不是真的调 embedding 接口</b>:一是测试不该花钱、也不该依赖外网;
  * 二是真接口的返回条数/维度对不上时,应该由单元测试管,不该让集成测试跟着网络抖。
  */
 class MdVectorizeServiceTests {
 
+    /** 向量维度 —— 必须和数据库列一致(百炼 text-embedding-v3 是 1024 维) */
+    private static final int DIMENSIONS = 1024;
+
     private static SqlSessionFactory factory;
+
+    /** 向量库(真 PgVectorStore,连真库) */
+    private static PgVectorStore vectorStore;
 
     /** 文件存储的临时根目录 */
     @TempDir
@@ -50,6 +60,7 @@ class MdVectorizeServiceTests {
     @BeforeAll
     static void setUp() throws Exception {
         factory = MybatisTestSupport.sessionFactory();
+        vectorStore = VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(DIMENSIONS));
     }
 
     @AfterEach
@@ -58,10 +69,8 @@ class MdVectorizeServiceTests {
             return;
         }
         try (SqlSession session = factory.openSession()) {
-            VectorStoreMapper vectorMapper = session.getMapper(VectorStoreMapper.class);
             for (Long id : createdIds) {
-                // 向量靠外键级联删,但这里显式删一遍,免得外键没生效时留下垃圾
-                vectorMapper.deleteByMdStorageId(id);
+                VectorStoreTestSupport.deleteByMdStorageId(vectorStore, id);
                 session.getMapper(AiCustomerServiceMdStorageMapper.class)
                         .delete(new LambdaQueryWrapper<AiCustomerServiceMdStorageDO>()
                                 .eq(AiCustomerServiceMdStorageDO::getId, id));
@@ -69,58 +78,6 @@ class MdVectorizeServiceTests {
             session.commit();
         } finally {
             createdIds.clear();
-        }
-    }
-
-    /**
-     * 桩的 embedding 客户端 —— 返回固定维度的确定性向量。
-     *
-     * <p>⚠️ 维度必须和数据库列一致(现在配的是百炼 text-embedding-v3,1024 维),
-     * 不然插入会报 "expected 1024 dimensions, not N"。
-     */
-    private static class StubEmbeddingClient implements EmbeddingClient {
-        /** 故意抛异常时用 */
-        private final boolean fail;
-
-        /** 向量维度 —— 跟着配置走 */
-        private final int dimensions;
-
-        StubEmbeddingClient(boolean fail, int dimensions) {
-            this.fail = fail;
-            this.dimensions = dimensions;
-        }
-
-        @Override
-        public List<float[]> embed(List<String> texts) {
-            if (fail) {
-                throw new EmbeddingException("桩:故意失败");
-            }
-            List<float[]> result = new java.util.ArrayList<>(texts.size());
-            for (String text : texts) {
-                float[] vector = new float[dimensions];
-                // 用文本内容当种子,同一个文本永远得到同一个向量(检索测试才有意义)
-                int seed = text.hashCode();
-                for (int i = 0; i < vector.length; i++) {
-                    vector[i] = (float) Math.sin(seed + i) * 0.1f;
-                }
-                result.add(vector);
-            }
-            return result;
-        }
-
-        @Override
-        public List<float[]> embedQuery(String question) {
-            return embed(List.of(question));
-        }
-
-        @Override
-        public int dimensions() {
-            return dimensions;
-        }
-
-        @Override
-        public String model() {
-            return "stub-model";
         }
     }
 
@@ -149,20 +106,21 @@ class MdVectorizeServiceTests {
         }
     }
 
-    /** 造一个 service(桩 embedding) */
+    /** 造一个 service(桩 embedding + 真向量库) */
     private MdVectorizeService service(SqlSession session, boolean fail) {
         CustomerServiceProperties properties = new CustomerServiceProperties();
         properties.setMdStoragePath(tempDir.toString());
-        properties.getEmbedding().setDimensions(1024);
+        properties.getEmbedding().setDimensions(DIMENSIONS);
         properties.getEmbedding().setModel("stub-model");
-        properties.getVectorize().setChunkChars(200);
+        properties.getVectorize().setChunkTokens(200);
         properties.getVectorize().setChunkOverlapChars(20);
         properties.getVectorize().setMinChunkChars(20);
         return new MdVectorizeService(
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
-                session.getMapper(VectorStoreMapper.class),
+                vectorStore,
                 new MarkdownFileStore(properties),
-                new StubEmbeddingClient(fail, properties.getEmbedding().getDimensions()),
+                new StubEmbeddingClient(DIMENSIONS, fail),
+                new MarkdownReader(),
                 new MarkdownChunker(properties),
                 properties);
     }
@@ -217,10 +175,42 @@ class MdVectorizeServiceTests {
             assertNull(record.getErrorMsg(), "成功了就别留错误信息");
 
             // 向量确实入库了
-            Long count = session.getMapper(VectorStoreMapper.class)
-                    .selectCount(new LambdaQueryWrapper<com.quanxiaoha.xiaohaairobot.domain.dos.VectorStoreDO>()
-                            .eq(com.quanxiaoha.xiaohaairobot.domain.dos.VectorStoreDO::getMdStorageId, id));
-            assertEquals(2L, count, "向量表里应该有两条");
+            assertEquals(2L, VectorStoreTestSupport.countVectors(id), "向量表里应该有两条");
+        }
+    }
+
+    @Test
+    @DisplayName("重跑向量化 → 不留下重复向量(文档 ID 是确定性的,upsert 覆盖)")
+    void reVectorizeDoesNotDuplicate() throws Exception {
+        long id = createMdFile("""
+                # 常见问题
+
+                ## 退款政策
+
+                购买后 7 天内可以无理由退款。
+                """);
+        try (SqlSession session = factory.openSession()) {
+            MdVectorizeService service = service(session, false);
+            service.claimTasks(10);
+            session.commit();
+
+            service.vectorize(id);
+            session.commit();
+            long afterFirst = VectorStoreTestSupport.countVectors(id);
+            assertEquals(1L, afterFirst, "「退款政策」一节切出一块");
+
+            // ⚠️ 模拟「向量写完了、标记完成前进程被杀」:这一行卡在「向量化中」,
+            //    过一会儿被回收逻辑放回「待处理」重跑 —— 重跑不该插出第二份向量
+            try (java.sql.Statement raw = session.getConnection().createStatement()) {
+                raw.executeUpdate("UPDATE t_ai_customer_service_md_storage SET status = "
+                        + AiCustomerServiceMdStorageMapper.STATUS_VECTORIZING + " WHERE id = " + id);
+            }
+            session.commit();
+
+            service.vectorize(id);
+            session.commit();
+
+            assertEquals(afterFirst, VectorStoreTestSupport.countVectors(id), "重跑一次不该多出一份向量");
         }
     }
 
@@ -249,29 +239,54 @@ class MdVectorizeServiceTests {
     }
 
     @Test
-    @DisplayName("向量表按 md_storage_id 级联删 → 删文件时向量自动清掉")
-    void vectorsCascadeDeleted() throws IOException {
+    @DisplayName("事件路径 → 按 id 领下这一条并处理完(不用等轮询)")
+    void vectorizeById() throws IOException {
+        long id = createMdFile("""
+                # 常见问题
+
+                ## 课程形式
+
+                实战专栏是视频讲解的吗？是的，全部视频讲解。
+                """);
+        try (SqlSession session = factory.openSession()) {
+            MdVectorizeService service = service(session, false);
+
+            // 事件来的那一刻,这一行还是「待处理」
+            assertEquals(AiCustomerServiceMdStorageMapper.STATUS_PENDING,
+                    session.getMapper(AiCustomerServiceMdStorageMapper.class).selectById(id).getStatus());
+
+            service.vectorizeById(id);
+            session.commit();
+
+            AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(id);
+            assertEquals(AiCustomerServiceMdStorageMapper.STATUS_COMPLETED, record.getStatus(),
+                    "事件路径也要把文件处理完");
+            assertEquals(1, record.getChunkCount());
+            assertEquals(1, record.getVectorCount());
+        }
+    }
+
+    @Test
+    @DisplayName("事件路径 → 已经被别人领走的文件抢不到,不会重复向量化")
+    void vectorizeByIdSkipsClaimed() throws IOException {
         long id = createMdFile("# 标题\n\n内容");
         try (SqlSession session = factory.openSession()) {
             MdVectorizeService service = service(session, false);
+
+            // 轮询线程先领走了(状态变成「向量化中」)
             service.claimTasks(10);
             session.commit();
-            service.vectorize(id);
+
+            // 事件线程后到:抢不到,直接跳过
+            service.vectorizeById(id);
             session.commit();
 
-            Long before = session.getMapper(VectorStoreMapper.class)
-                    .selectCount(new LambdaQueryWrapper<com.quanxiaoha.xiaohaairobot.domain.dos.VectorStoreDO>()
-                            .eq(com.quanxiaoha.xiaohaairobot.domain.dos.VectorStoreDO::getMdStorageId, id));
-            assertTrue(before > 0, "先得有向量");
-
-            // 删文件行 → 向量靠外键 ON DELETE CASCADE 一起清掉
-            session.getMapper(AiCustomerServiceMdStorageMapper.class).deleteById(id);
-            session.commit();
-
-            Long after = session.getMapper(VectorStoreMapper.class)
-                    .selectCount(new LambdaQueryWrapper<com.quanxiaoha.xiaohaairobot.domain.dos.VectorStoreDO>()
-                            .eq(com.quanxiaoha.xiaohaairobot.domain.dos.VectorStoreDO::getMdStorageId, id));
-            assertEquals(0L, after, "文件删了,向量也该跟着清掉");
+            AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(id);
+            assertEquals(AiCustomerServiceMdStorageMapper.STATUS_VECTORIZING, record.getStatus(),
+                    "别人在处理的文件,状态不该被事件线程改动");
+            assertEquals(0, record.getChunkCount(), "事件线程没插手,块数就该还是 0(没处理过)");
         }
     }
 
@@ -280,7 +295,7 @@ class MdVectorizeServiceTests {
     void recoverStaleTasks() throws Exception {
         long id = createMdFile("""
                 # 标题
-                
+
                 内容
                 """);
         try (SqlSession session = factory.openSession()) {

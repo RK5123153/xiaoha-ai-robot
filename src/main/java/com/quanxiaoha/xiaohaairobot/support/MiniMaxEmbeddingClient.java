@@ -5,6 +5,10 @@ import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.embedding.Embedding;
+import org.springframework.ai.embedding.EmbeddingRequest;
+import org.springframework.ai.embedding.EmbeddingResponse;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -49,6 +53,14 @@ public class MiniMaxEmbeddingClient implements EmbeddingClient {
 
     private static final Logger log = LoggerFactory.getLogger(MiniMaxEmbeddingClient.class);
 
+    /**
+     * MiniMax 单次请求最多几条文本 —— <b>实测 256 条是上限之内</b>(比百炼宽松得多)。
+     *
+     * <p>⚠️ 各厂商上限不一样:百炼 10 条、MiniMax 256 条。实现里按这个数自动切批,
+     * 调用方(切块→向量化那条链路)不用关心。
+     */
+    private static final int MAX_BATCH_SIZE = 256;
+
     /** 复用的 HTTP 客户端(每次调用新建一个 = 每次新建一个连接池) */
     private final RestClient restClient;
 
@@ -57,6 +69,9 @@ public class MiniMaxEmbeddingClient implements EmbeddingClient {
 
     /** 实际用的 key(可能是 embedding 自己配的,也可能是借 provider 的) */
     private final String apiKey;
+
+    /** 批处理策略(按厂商的单请求条数上限切批) */
+    private final MaxItemsBatchingStrategy batchingStrategy;
 
     public MiniMaxEmbeddingClient(CustomerServiceProperties properties, ModelCatalogProperties catalog) {
         this.props = properties.getEmbedding();
@@ -80,17 +95,63 @@ public class MiniMaxEmbeddingClient implements EmbeddingClient {
                 .defaultHeader("Authorization", "Bearer " + apiKey)
                 .requestFactory(factory)
                 .build();
+        this.batchingStrategy = new MaxItemsBatchingStrategy(MAX_BATCH_SIZE);
     }
 
     @Override
     public List<float[]> embed(List<String> texts) {
-        return embed(texts, "db");
+        if (texts == null || texts.isEmpty()) {
+            return List.of();
+        }
+        // ⚠️ 超上限就自己切开,分几次请求(各厂商上限不一样:百炼 10 条、MiniMax 256 条)。
+        //    调用方不知道各家厂商的上限是几,配置写大了也不该让整份文件失败。
+        int max = batchingStrategy.maxItems();
+        if (texts.size() <= max) {
+            return embed(texts, "db");
+        }
+        List<float[]> all = new ArrayList<>(texts.size());
+        for (int from = 0; from < texts.size(); from += max) {
+            int to = Math.min(texts.size(), from + max);
+            all.addAll(embed(new ArrayList<>(texts.subList(from, to)), "db"));
+        }
+        log.info("[embedding] {} 条超过单次上限 {},已切成 {} 批请求", texts.size(), max,
+                (texts.size() + max - 1) / max);
+        return all;
     }
 
     @Override
     public List<float[]> embedQuery(String question) {
         // ⚠️ type=query:厂商对「用户查询」和「入库文档」用不同的编码方式
         return embed((question == null) ? List.of() : List.of(question), "query");
+    }
+
+    /**
+     * ⚠️ <b>覆盖框架的默认实现</b>:{@code EmbeddingModel#embed(String)} 默认会包成
+     * {@code Document} 走 {@code embed(Document)},那样就是「入库文档」的编码方式(type=db)。
+     * 而向量库检索用户问题走的正是 {@code embed(String)} —— 这里必须用 type=query,
+     * 否则用户查询和入库文档不在同一个向量空间里,检索效果打折。
+     */
+    @Override
+    public float[] embed(String text) {
+        List<float[]> vectors = embed((text == null) ? List.of() : List.of(text), "query");
+        return vectors.isEmpty() ? new float[0] : vectors.get(0);
+    }
+
+    /** 入库文档 → type=db */
+    @Override
+    public float[] embed(Document document) {
+        List<float[]> vectors = embed(List.of(document.getText()), "db");
+        return vectors.isEmpty() ? new float[0] : vectors.get(0);
+    }
+
+    @Override
+    public EmbeddingResponse call(EmbeddingRequest request) {
+        List<float[]> vectors = embed(request.getInstructions(), "db");
+        List<Embedding> results = new ArrayList<>(vectors.size());
+        for (int i = 0; i < vectors.size(); i++) {
+            results.add(new Embedding(vectors.get(i), i));
+        }
+        return new EmbeddingResponse(results);
     }
 
     /**
@@ -168,6 +229,11 @@ public class MiniMaxEmbeddingClient implements EmbeddingClient {
     @Override
     public int dimensions() {
         return props.getDimensions();
+    }
+
+    @Override
+    public int maxBatchSize() {
+        return MAX_BATCH_SIZE;
     }
 
     @Override

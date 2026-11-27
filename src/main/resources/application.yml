@@ -37,6 +37,29 @@ spring:
       audio.transcription: ""
       moderation: ""
 
+    # ── 向量库(PGvector)──
+    # ⚠️ 表结构由 Spring AI 的 PgVectorStore 管(standard: id / content / metadata / embedding),
+    #    业务信息(文件 ID、块序号、文件名)都放在 metadata 里。
+    vectorstore:
+      type: pgvector
+      pgvector:
+        # 建表 + 建索引交给框架(幂等:CREATE ... IF NOT EXISTS)。
+        # ⚠️ 生产环境如果数据库账号没有建扩展的权限,把扩展预先建好,这里改成 false。
+        initialize-schema: true
+        # ⚠️ 不校验表结构:框架校验的是它自己那套列,本项目的 metadata 里多存了业务字段
+        schema-validation: false
+        table-name: t_vector_store
+        schema-name: public
+        # 主键用 UUID(和框架的 Document.id 对得上)
+        id-type: UUID
+        # HNSW 索引 + 余弦距离 —— 和检索侧用的距离度量保持一致
+        index-type: HNSW
+        distance-type: COSINE_DISTANCE
+        # ⚠️ 必须和 app.customer-service.embedding.dimensions 一致(启动时会核对)
+        dimensions: 1024
+        # 一批最多写多少个文档
+        max-document-batch-size: 100
+
     # ── MCP Client(高德地图)──
     # ⚠️ enabled 默认 **false**,各环境文件按需打开:客户端在启动期就要连 MCP Server,连不上 = 应用启动失败。
 
@@ -198,8 +221,10 @@ app:
       model: text-embedding-v3
       # ⚠️ 百炼的 dimensions 只允许 64/128/256/512/768/1024(实测传 1536 会报错)
       dimensions: 1024
-      # 一次最多送多少条文本
-      batch-size: 32
+      # 一次最多送多少条文本去向量化
+      # ⚠️ 别超过厂商的单请求上限:百炼 text-embedding-v3 实测最多 10 条(11 条直接 400,
+      #    整份文件向量化失败)。配超了也不会炸 —— 客户端会按厂商上限自动切批。
+      batch-size: 10
       timeout-seconds: 60
 
     # ─── 切分 + 异步向量化 ───
@@ -210,8 +235,9 @@ app:
       poll-interval-ms: 15000
       # 一轮最多领几个任务
       task-batch-size: 2
-      # 单个块的最大字符数(中文按字符算)
-      chunk-chars: 500
+      # 单个块的目标大小(按 token 算 —— embedding 模型的上限本来就是 token;
+      # 中文约 1 字 1 token,所以数值和以前的「500 字符」一样)
+      chunk-tokens: 500
       # 相邻块的重叠字符数 —— 别设成 0:用户的问句常落在两块之间,重叠能明显提高召回
       chunk-overlap-chars: 80
       # 小于这个字符数的块会并到下一块(避免碎块)

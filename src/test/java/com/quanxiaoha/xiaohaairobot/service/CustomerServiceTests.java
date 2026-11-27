@@ -7,6 +7,7 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
+import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdUploadedEvent;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
@@ -15,6 +16,8 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
+import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -34,6 +37,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -58,6 +62,9 @@ class CustomerServiceTests {
     /** 本次测试造出来的记录 id(每个用例单独清) */
     private final List<Long> createdIds = new java.util.ArrayList<>();
 
+    /** 发布出去的事件(录下来,好断言「上传完确实发了事件」) */
+    private final List<Object> publishedEvents = new java.util.ArrayList<>();
+
     @BeforeAll
     static void setUp() throws Exception {
         factory = MybatisTestSupport.sessionFactory();
@@ -66,6 +73,7 @@ class CustomerServiceTests {
     @BeforeEach
     void resetIds() {
         createdIds.clear();
+        publishedEvents.clear();
     }
 
     @AfterEach
@@ -91,6 +99,11 @@ class CustomerServiceTests {
         return new CustomerServiceImpl(
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 new MarkdownFileStore(properties),
+                // ⚠️ 向量库用真的(PGvector):删文件时要靠它把这个文件的向量清掉
+                VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),
+                // ⚠️ 事件发布器用桩:录下发了什么,好断言「上传完确实发了事件」。
+                //    真跑起来时,订阅方(AiCustomerServiceMdUploadedListener)会在自己的线程上向量化。
+                publishedEvents::add,
                 properties);
     }
 
@@ -137,6 +150,36 @@ class CustomerServiceTests {
             assertEquals(content, Files.readString(stored, StandardCharsets.UTF_8), "落盘的内容要和上传的一致");
             // ⚠️ 落盘名是服务端生成的 UUID,不含原始文件名 —— 原始文件名是用户可控的
             assertFalse(record.getNewFileName().contains("常见问题"), "落盘名不该带用户输入的原始文件名");
+        }
+    }
+
+    @Test
+    @DisplayName("上传成功 → 发布「上传完成」事件,带着刚落库那条记录的 id 和路径")
+    void uploadPublishesEvent() throws IOException {
+        String content = "# 事件\n\n内容\n";
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            Response<MdUploadRspVO> resp = service.uploadMarkdownFile(mdFile("事件.md", content));
+            session.commit();
+            createdIds.add(resp.getData().getId());
+
+            assertEquals(1, publishedEvents.size(), "上传成功应该发一个事件");
+            assertInstanceOf(AiCustomerServiceMdUploadedEvent.class, publishedEvents.get(0));
+            AiCustomerServiceMdUploadedEvent event = (AiCustomerServiceMdUploadedEvent) publishedEvents.get(0);
+            assertEquals(resp.getData().getId(), event.mdStorageId(), "事件要带着刚落库那条记录的 id");
+            assertEquals("事件.md", event.originalFileName());
+            assertNotNull(event.filePath());
+        }
+    }
+
+    @Test
+    @DisplayName("上传被拒 → 不发事件(没入库的东西没资格通知别人)")
+    void rejectedUploadPublishesNothing() {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            assertThrows(BizException.class,
+                    () -> service.uploadMarkdownFile(new MockMultipartFile("file", "空.md", "text/markdown", new byte[0])));
+            assertTrue(publishedEvents.isEmpty(), "被拒的上传不该发事件");
         }
     }
 

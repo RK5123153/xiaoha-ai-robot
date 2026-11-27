@@ -119,8 +119,18 @@ public class CustomerServiceProperties {
         /** 向量维度 —— 必须和数据库列一致(百炼只允许 64/128/256/512/768/1024) */
         private int dimensions = 1024;
 
-        /** 一次最多送多少条文本(实测厂商有批量上限,分批送更稳) */
-        private int batchSize = 32;
+        /**
+         * 一次最多送多少条文本去向量化。
+         *
+         * <p>⚠️ <b>别超过厂商的单请求上限</b>:阿里云百炼 {@code text-embedding-v3} 实测
+         * <b>最多 10 条</b>(11 条直接 HTTP 400,整批一条向量都拿不到)。
+         * 配大了不会「慢一点」,而是<b>整份文件直接失败</b>。
+         *
+         * <p>⚠️ 万一还是配超了也不会炸:embedding 客户端会按厂商上限自动切成几批
+         * (见 {@code EmbeddingClient#maxBatchSize()})。这里配的只是「我们一轮送多少条」,
+         * 顺便让心跳更勤快(每批碰一下 {@code update_time})。
+         */
+        private int batchSize = 10;
 
         /** 调用超时(秒)—— embedding 比 chat 快,但厂商偶尔会慢 */
         private int timeoutSeconds = 60;
@@ -213,8 +223,14 @@ public class CustomerServiceProperties {
          */
         private long staleTaskSeconds = 300L;
 
-        /** 单个 chunk 的最大字符数(中文按字符算) */
-        private int chunkChars = 500;
+        /**
+         * 单个 chunk 的目标大小(<b>token 数</b>)。
+         *
+         * <p>⚠️ 按 token 而不是字符:embedding 模型的上限本来就是 token,
+         * 而且不同语言「一个字符 = 几个 token」差得很远(中文约 1 字 1 token,英文约 4 字符 1 token)。
+         * 中文知识库按 500 token ≈ 500 字,数值不用改。
+         */
+        private int chunkTokens = 500;
 
         /**
          * 相邻 chunk 的重叠字符数。
@@ -224,7 +240,7 @@ public class CustomerServiceProperties {
          */
         private int chunkOverlapChars = 80;
 
-        /** 小于这个字符数的 chunk 会被并到下一块(避免碎块) */
+        /** 小于这个字符数的 chunk 会被并回前一块(避免碎块) */
         private int minChunkChars = 50;
 
         /** 检索时取几条 */
@@ -279,12 +295,12 @@ public class CustomerServiceProperties {
             this.taskBatchSize = taskBatchSize;
         }
 
-        public int getChunkChars() {
-            return chunkChars;
+        public int getChunkTokens() {
+            return chunkTokens;
         }
 
-        public void setChunkChars(int chunkChars) {
-            this.chunkChars = chunkChars;
+        public void setChunkTokens(int chunkTokens) {
+            this.chunkTokens = chunkTokens;
         }
 
         public int getChunkOverlapChars() {

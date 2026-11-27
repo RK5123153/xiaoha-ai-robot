@@ -7,7 +7,6 @@ import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapp
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiModelMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
-import com.quanxiaoha.xiaohaairobot.domain.mapper.VectorStoreMapper;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -83,7 +82,6 @@ public final class MybatisTestSupport {
         configuration.addMapper(ChatMapper.class);
         configuration.addMapper(ChatMessageMapper.class);
         configuration.addMapper(AiCustomerServiceMdStorageMapper.class);
-configuration.addMapper(VectorStoreMapper.class);
         bean.setConfiguration(configuration);
         return bean.getObject();
     }

@@ -90,6 +90,59 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
                             @Param("limit") int limit);
 
     /**
+     * 领取<b>指定的一条</b>待处理任务 —— 把「待处理」改成「向量化中」。
+     *
+     * <p>⚠️ <b>这是事件路径专用的</b>:上传完立刻发事件,事件里带着刚入库的那个 ID,
+     * 不用像轮询那样「挑一批」,直接点名要这一条。
+     *
+     * <p>⚠️ <b>「抢没抢到」看影响行数</b>:UPDATE 带了 {@code status = '待处理'} 的条件,
+     * 抢到了返回 1,已经被别人(比如轮询线程)领走了返回 0。
+     * <b>不用「先查后改」那两个动作</b> —— 中间有缝,别的线程可能插进来把这一行领走,
+     * 于是同一份文件被向量化两遍:embedding 接口白花钱,向量表里还多出一份重复的向量。
+     *
+     * <p>⚠️ <b>不用 {@code @Options(flushCache = TRUE)}</b>:那是给 {@link #claimPending} 那种
+     * 「{@code @Select} 里藏着 UPDATE」的写法准备的 —— 纯 SELECT 才会命中 MyBatis 一级缓存。
+     * 这是条正经的 {@code @Update},MyBatis 本来就会在改完数据后清掉本地缓存。
+     *
+     * @param mdStorageId   文件 ID
+     * @param pendingStatus 待处理的码值
+     * @param status        领走后要改成的码值(向量化中)
+     * @return 影响行数(1 = 抢到了,0 = 没抢到)
+     */
+    @Update("""
+            UPDATE t_ai_customer_service_md_storage
+               SET status = #{status}, update_time = now()
+             WHERE id = #{mdStorageId}
+               AND status = #{pendingStatus}
+               AND deleted = false
+            """)
+    int claimOne(@Param("mdStorageId") long mdStorageId,
+                 @Param("pendingStatus") int pendingStatus,
+                 @Param("status") int status);
+
+    /**
+     * 碰一下这一行 —— 刷新 {@code update_time},当作「我还活着」的心跳。
+     *
+     * <p>⚠️ <b>为什么需要它</b>:「卡住的任务」是靠 {@code update_time} 旧不旧来判定的
+     * (见 {@link #resetStaleTasks})。向量化一个大文件要跑好几分钟,期间没人碰这一行,
+     * {@code update_time} 就一直是「领任务时」那个时间 —— 等它超过超时阈值,
+     * 回收逻辑会以为这个任务死了,把它放回「待处理」,于是<b>同一份文件被向量化两遍</b>
+     * (embedding 接口白花钱,向量表里还多出一份重复的向量)。
+     * 每处理完一批就碰一下,这一行就一直是「热的」,不会被误回收。
+     *
+     * @param mdStorageId 文件 ID
+     * @param status      当前应有的状态(不是这个状态就别碰 —— 免得碰了别人的行)
+     * @return 影响行数
+     */
+    @Update("""
+            UPDATE t_ai_customer_service_md_storage
+               SET update_time = now()
+             WHERE id = #{mdStorageId}
+               AND status = #{status}
+            """)
+    int touch(@Param("mdStorageId") long mdStorageId, @Param("status") int status);
+
+    /**
      * 把「卡住」的任务放回待处理 —— 改了状态但一直没动静的。
      *
      * <p>⚠️ <b>为什么需要它</b>:任务的状态流转是「待处理 → 向量化中 → 已完成/失败」。
@@ -115,6 +168,57 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
     int resetStaleTasks(@Param("pendingStatus") int pendingStatus,
                         @Param("vectorizingStatus") int vectorizingStatus,
                         @Param("staleSeconds") long staleSeconds);
+
+    /**
+     * 文件还在不在 —— 处理期间可能被人删掉了。
+     *
+     * <p>⚠️ <b>必须带 {@code flushCache = TRUE}</b>:MyBatis 默认开着一级缓存
+     * ({@code localCacheScope=SESSION}),同一个 SqlSession 里「参数完全相同」的第二次查询
+     * 会直接返回缓存里的结果,<b>SQL 根本不会再执行一次</b>。向量化要跑几十秒,
+     * 这中间文件完全可能被人删掉 —— 缓存会把这个事实藏起来,于是代码以为文件还在,
+     * 往向量表里插了一份属于「已删文件」的向量。
+     *
+     * @param mdStorageId 文件 ID
+     * @return true = 还在(且没被删)
+     */
+    @Select("""
+            SELECT EXISTS (
+                SELECT 1 FROM t_ai_customer_service_md_storage
+                 WHERE id = #{mdStorageId} AND deleted = false
+            )
+            """)
+    @Options(flushCache = Options.FlushCachePolicy.TRUE)
+    boolean existsById(@Param("mdStorageId") long mdStorageId);
+
+    /**
+     * 查一批文件里「还活着」的 ID —— 没删、已完成、知识库对得上。
+     *
+     * <p>⚠️ <b>为什么要单独查这一下</b>:向量库(PGvector)只管向量,不知道文件现在的状态。
+     * 检索出来的候选可能属于「刚被删掉」或「还在处理中」的文件,
+     * 拿这些块去回答用户,等于拿已经作废的知识糊弄人 —— 所以要回文件表核对一遍。
+     *
+     * <p>⚠️ <b>用 JSON 参数而不是 {@code <foreach>}</b>:注解里的 {@code <script>} + {@code <foreach>}
+     * 是出了名的坑(MyBatis 只有在字符串正好以 {@code <script>} 开头时才走 XML 解析),
+     * 用普通占位符 + {@code jsonb_array_elements} 更稳(见本类的 {@code selectAliveIds})。
+     *
+     * @param idsJson        文件 ID 数组的 JSON 文本
+     * @param kbId           知识库 ID;null = 不按知识库过滤
+     * @param completedStatus 「已完成」的状态码
+     * @return 还活着的文件 ID
+     */
+    @Select("""
+            SELECT id FROM t_ai_customer_service_md_storage
+             WHERE deleted = false
+               AND status = #{completedStatus}
+               AND id IN (
+                     SELECT (j::text)::bigint
+                       FROM jsonb_array_elements(CAST(#{idsJson} AS jsonb)) AS j
+                   )
+               AND (CAST(#{kbId} AS bigint) IS NULL OR kb_id = CAST(#{kbId} AS bigint) OR kb_id IS NULL)
+            """)
+    List<Long> selectAliveIds(@Param("idsJson") String idsJson,
+                              @Param("kbId") Long kbId,
+                              @Param("completedStatus") int completedStatus);
 
     /**
      * 标记向量化完成 —— 回写切片数、向量数和用的模型。

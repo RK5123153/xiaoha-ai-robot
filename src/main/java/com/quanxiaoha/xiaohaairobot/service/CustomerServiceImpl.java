@@ -7,6 +7,7 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
+import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdUploadedEvent;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
@@ -17,6 +18,8 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -27,7 +30,7 @@ import java.util.List;
 /**
  * AI 智能客服业务实现 —— Markdown 问答文件的上传。
  *
- * <p>处理链路:校验 → 落盘(顺带算 hash、判二进制)→ 判重 → 入库。
+ * <p>处理链路:校验 → 落盘(顺带算 hash、判二进制)→ 判重 → 入库 → 发布「上传完成」事件。
  *
  * <p>⚠️ <b>落盘和入库之间有回滚</b>:入库失败要把刚写的文件删掉,反之亦然。
  * 两边对不上(有文件没记录 / 有记录没文件)都是「谁也管不着」的孤儿数据 ——
@@ -46,14 +49,24 @@ public class CustomerServiceImpl implements CustomerService {
     /** 文件落盘仓库 */
     private final MarkdownFileStore fileStore;
 
+    /** 向量库 —— 删文件时要把这个文件的向量一并清掉 */
+    private final VectorStore vectorStore;
+
+    /** 事件发布器 —— 上传完成后把「文件已入库」这个事实发出去 */
+    private final ApplicationEventPublisher eventPublisher;
+
     /** 单文件大小上限(字节) */
     private final long maxFileSize;
 
     public CustomerServiceImpl(AiCustomerServiceMdStorageMapper mapper,
                                MarkdownFileStore fileStore,
+                               VectorStore vectorStore,
+                               ApplicationEventPublisher eventPublisher,
                                CustomerServiceProperties properties) {
         this.mapper = mapper;
         this.fileStore = fileStore;
+        this.vectorStore = vectorStore;
+        this.eventPublisher = eventPublisher;
         this.maxFileSize = properties.getMaxFileSize();
     }
 
@@ -133,7 +146,33 @@ public class CustomerServiceImpl implements CustomerService {
 
         log.info("[customer-service] Markdown 问答文件上传成功:{} -> {} ({} 字节, id={})",
                 originalFileName, stored.relativePath(), stored.size(), record.getId());
+
+        // ── 5. 发布「上传完成」事件 ──────────────────────────────
+        //    ⚠️ 上传接口只负责「报告事实」,不负责「处理」:
+        //    向量化由订阅方在自己的线程上做(见 AiCustomerServiceMdUploadedListener),
+        //    上传请求不会被调 embedding 接口的耗时拖住。
+        publishUploadedEvent(record);
+
         return Response.success(MdUploadRspVO.of(record));
+    }
+
+    /**
+     * 发布「文件上传完成」事件。
+     *
+     * <p>⚠️ <b>发事件失败不能让上传失败</b>:文件已经落盘入库了(状态「待处理」),
+     * 用户该拿到的响应一个都不能少。事件只是<b>快车道</b>——
+     * 真丢了,轮询线程下一轮也会把这份文件领走(见 {@code MdVectorizeService#poll})。
+     *
+     * @param record 刚落库的记录
+     */
+    private void publishUploadedEvent(AiCustomerServiceMdStorageDO record) {
+        try {
+            eventPublisher.publishEvent(new AiCustomerServiceMdUploadedEvent(
+                    record.getId(), record.getFilePath(), record.getOriginalFileName()));
+        } catch (RuntimeException e) {
+            log.warn("[customer-service] 发布上传事件失败(id={}),上传本身不受影响,交给轮询兜底:{}",
+                    record.getId(), e.getMessage());
+        }
     }
 
     @Override
@@ -176,7 +215,10 @@ public class CustomerServiceImpl implements CustomerService {
         if (record == null) {
             throw new BizException(ResponseCodeEnum.MD_FILE_NOT_FOUND);
         }
-        // ⚠️ 删文件行:它下面的向量靠外键 ON DELETE CASCADE 一起清掉
+        // ⚠️ 先删向量:向量表和文件表之间没有外键了(PGvector 的表是框架管的),
+        //    得应用侧自己清 —— 删不掉的话,这些向量会一直留在检索里,
+        //    拿着一个已经删掉的知识库文件的内容去回答用户。
+        vectorStore.delete("mdStorageId == " + req.getId());
         int affected = mapper.deleteById(req.getId());
         if (affected == 0) {
             throw new BizException(ResponseCodeEnum.MD_FILE_NOT_FOUND);

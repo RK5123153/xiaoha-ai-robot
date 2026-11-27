@@ -3,13 +3,14 @@ package com.quanxiaoha.xiaohaairobot.service;
 import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
-import com.quanxiaoha.xiaohaairobot.domain.mapper.VectorStoreMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
 import com.quanxiaoha.xiaohaairobot.support.EmbeddingClient;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownChunker;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
-import com.quanxiaoha.xiaohaairobot.utils.JsonUtil;
+import com.quanxiaoha.xiaohaairobot.support.MarkdownReader;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -20,9 +21,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 问答文件的<b>异步切分 + 向量化</b>。
@@ -30,8 +32,8 @@ import java.util.Map;
  * <p>上传接口只落库、状态记「待处理」,真正的切分和向量化在这儿做 ——
  * 向量化要调 embedding 接口(按量计费、耗时秒级),放在同步请求里 HTTP 早超时了。
  *
- * <p>处理链路:领任务(待处理 → 向量化中)→ 读文件 → 切块 → 批量向量化 → 批量写向量 →
- * 标记完成(回写 chunk_count / vector_count);任何一步失败都标记「失败」并记下原因。
+ * <p>处理链路:领任务(待处理 → 向量化中)→ 读文件 → 解析 → 切块 → 写向量 → 标记完成
+ * (回写 chunk_count / vector_count);任何一步失败都标记「失败」并记下原因。
  *
  * <p>⚠️ <b>状态流转不能跳</b>:「待处理(0)」→「向量化中(1)」→「已完成(2)/失败(3)」。
  * 中间那一步「向量化中」是<b>防重复消费</b>用的:多实例部署时,
@@ -44,8 +46,8 @@ public class MdVectorizeService {
     /** 问答文件 Mapper */
     private final AiCustomerServiceMdStorageMapper mdMapper;
 
-    /** 向量 Mapper */
-    private final VectorStoreMapper vectorMapper;
+    /** 向量库(Spring AI 的 VectorStore —— PGvector 实现) */
+    private final VectorStore vectorStore;
 
     /** 文件落盘仓库 */
     private final MarkdownFileStore fileStore;
@@ -53,28 +55,35 @@ public class MdVectorizeService {
     /** 向量化客户端 */
     private final EmbeddingClient embeddingClient;
 
+    /** Markdown 读取器(解析成小节) */
+    private final MarkdownReader reader;
+
     /** 切块器 */
     private final MarkdownChunker chunker;
 
     /** 配置 */
     private final CustomerServiceProperties.Vectorize config;
 
-    /** 一次最多送多少条文本去向量化 */
+    /** 一次写多少块(一次 = 一次上游 embedding 请求 + 一次心跳) */
     private final int embeddingBatchSize;
 
     public MdVectorizeService(AiCustomerServiceMdStorageMapper mdMapper,
-                              VectorStoreMapper vectorMapper,
+                              VectorStore vectorStore,
                               MarkdownFileStore fileStore,
                               EmbeddingClient embeddingClient,
+                              MarkdownReader reader,
                               MarkdownChunker chunker,
                               CustomerServiceProperties properties) {
         this.mdMapper = mdMapper;
-        this.vectorMapper = vectorMapper;
+        this.vectorStore = vectorStore;
         this.fileStore = fileStore;
         this.embeddingClient = embeddingClient;
+        this.reader = reader;
         this.chunker = chunker;
         this.config = properties.getVectorize();
-        this.embeddingBatchSize = Math.max(1, properties.getEmbedding().getBatchSize());
+        // ⚠️ 别超过厂商的单请求条数上限:百炼实测 10 条,11 条直接 400
+        this.embeddingBatchSize = Math.clamp(
+                properties.getEmbedding().getBatchSize(), 1, embeddingClient.maxBatchSize());
     }
 
     /**
@@ -103,15 +112,22 @@ public class MdVectorizeService {
      */
     @EventListener(ApplicationReadyEvent.class)
     public void recoverStaleTasks() {
+        resetStaleQuietly();
+    }
+
+    /**
+     * 回收卡住的任务 —— 失败只记 WARN,不挡主流程。
+     */
+    private void resetStaleQuietly() {
         try {
             int reset = resetStaleTasks(config.getStaleTaskSeconds());
             if (reset > 0) {
-                log.warn("[vectorize] 启动时把 {} 个卡住的任务放回待处理(超过 {} 秒还在「向量化中」)",
+                log.warn("[vectorize] 把 {} 个卡住的任务放回待处理(超过 {} 秒还在「向量化中」)",
                         reset, config.getStaleTaskSeconds());
             }
         } catch (RuntimeException e) {
-            // ⚠️ 回收失败不该挡住启动:最坏是那些任务继续卡着,不影响别的功能
-            log.warn("[vectorize] 启动时回收卡住的任务失败:{}", e.getMessage());
+            // ⚠️ 回收失败不该挡住主流程:最坏是那些任务继续卡着,不影响别的功能
+            log.warn("[vectorize] 回收卡住的任务失败:{}", e.getMessage());
         }
     }
 
@@ -124,6 +140,11 @@ public class MdVectorizeService {
      *
      * <p>⚠️ <b>{@code fixedDelay} 不是 fixedRate</b>:fixedRate 是「上次没跑完就开始下一次」,
      * 上游慢的时候会堆任务;fixedDelay 是「跑完再等这么久」。
+     *
+     * <p>⚠️ <b>轮询是「事件」的兜底,不是并列的第二条路</b>:上传成功后事件会立刻触发一次向量化
+     * (见 {@link #vectorizeById}),把「等下一轮轮询」的十几秒压到几乎为零。
+     * 但事件会丢(进程正好在那个瞬间重启、线程池满了被拒),所以轮询必须一直在:
+     * <b>库里停在「待处理」的文件,下一轮自然会被领走</b>。
      */
     @Scheduled(fixedDelayString = "${app.customer-service.vectorize.poll-interval-ms:15000}",
             initialDelayString = "${app.customer-service.vectorize.poll-interval-ms:15000}")
@@ -131,18 +152,59 @@ public class MdVectorizeService {
         if (!config.isEnabled()) {
             return;
         }
+        // ⚠️ 先回收「卡住」的任务,再领新的:
+        //    每轮都回收一次(而不是只在启动时),才兜得住「进程活着、但某个任务卡死了」的情况
+        //    (比如 embedding 接口挂在那儿不返回)。处理中的文件每批会碰一下心跳(见 touch),
+        //    update_time 一直是新的,不会被误当成卡死。
+        resetStaleQuietly();
         List<Long> ids = claimTasks(config.getTaskBatchSize());
         if (ids.isEmpty()) {
             return;
         }
         for (Long id : ids) {
-            try {
-                vectorize(id);
-            } catch (Exception e) {
-                // ⚠️ 一个文件失败不能拖垮整轮 —— 记失败状态,继续处理下一个
-                log.error("[vectorize] 文件 {} 处理失败", id, e);
-                markFailed(id, e.getMessage());
-            }
+            processClaimed(id);
+        }
+    }
+
+    /**
+     * 事件路径:领下<b>指定这一条</b>并处理。
+     *
+     * <p>⚠️ <b>「领」这一步不能省</b>:轮询线程和事件线程可能同时看中同一个文件
+     * (轮询每 15 秒领一批「待处理」的,事件是上传完立刻来的)。谁先改掉状态谁处理,
+     * 另一个拿到 0 行直接跳过 —— 这样同一份文件只会被向量化一次。
+     *
+     * @param mdStorageId 文件 ID
+     */
+    public void vectorizeById(long mdStorageId) {
+        if (!config.isEnabled()) {
+            return;
+        }
+        int claimed = mdMapper.claimOne(mdStorageId,
+                AiCustomerServiceMdStorageMapper.STATUS_PENDING,
+                AiCustomerServiceMdStorageMapper.STATUS_VECTORIZING);
+        if (claimed == 0) {
+            log.info("[vectorize] 文件 {} 没领到(状态不是「待处理」,多半已经被轮询线程领走了)", mdStorageId);
+            return;
+        }
+        processClaimed(mdStorageId);
+    }
+
+    /**
+     * 处理一条<b>已经领到手</b>的任务:切分 → 向量化 → 写向量 → 标记完成。
+     *
+     * <p>⚠️ <b>失败在这里被吃掉</b>(记日志 + 标记「失败」),不往外抛:
+     * 两条调用路径(轮询线程 / 事件线程)都不该被一个文件的失败打断 ——
+     * 轮询要接着处理下一个文件,事件线程更不能把异常抛回 HTTP 请求。
+     *
+     * @param mdStorageId 文件 ID
+     */
+    private void processClaimed(long mdStorageId) {
+        try {
+            vectorize(mdStorageId);
+        } catch (Exception e) {
+            // ⚠️ 一个文件失败不能拖垮整轮 —— 记失败状态,继续处理下一个
+            log.error("[vectorize] 文件 {} 处理失败", mdStorageId, e);
+            markFailed(mdStorageId, e.getMessage());
         }
     }
 
@@ -164,7 +226,7 @@ public class MdVectorizeService {
     }
 
     /**
-     * 处理一个文件:读文件 → 切块 → 向量化 → 写向量 → 标记完成。
+     * 处理一个文件:读文件 → 解析 → 切块 → 写向量 → 标记完成。
      *
      * @param mdStorageId 文件 ID
      */
@@ -182,28 +244,46 @@ public class MdVectorizeService {
         // ── 1. 读文件 ───────────────────────────────────────────
         String markdown = readContent(record);
 
-        // ── 2. 切块 ─────────────────────────────────────────────
-        List<MarkdownChunker.Chunk> chunks = chunker.chunk(markdown);
+        // ── 2. 解析 + 切块 ──────────────────────────────────────
+        //    ⚠️ 解析交给 Spring AI 的 MarkdownDocumentReader(底层 commonmark),
+        //    切块策略(面包屑 / 拆长节 / 重叠)在 MarkdownChunker 里
+        List<Document> sections = reader.loadMarkdown(markdown, fileMetadata(record));
+        List<MarkdownChunker.Chunk> chunks = chunker.chunk(sections);
         if (chunks.isEmpty()) {
             // 空文件 / 全是空白 → 没东西可向量化,直接算完成(不是失败)
-            mdMapper.markCompleted(mdStorageId, AiCustomerServiceMdStorageMapper.STATUS_COMPLETED, 0, 0, embeddingClient.model());
+            mdMapper.markCompleted(mdStorageId, AiCustomerServiceMdStorageMapper.STATUS_COMPLETED, 0, 0,
+                    embeddingClient.model());
             log.info("[vectorize] 文件 {} 没有内容,直接标记完成", mdStorageId);
             return;
         }
         log.info("[vectorize] 文件 {} 切成 {} 块(原文 {} 字)", mdStorageId, chunks.size(), markdown.length());
 
-        // ── 3. 向量化(分批)──────────────────────────────────────
-        List<float[]> vectors = embedAll(chunks);
+        // ── 3. 写向量(分批:一批 = 一次上游 embedding 请求)────────
+        //    ⚠️ 处理这几十秒里,文件可能已经被删了 —— 那就别再往向量表里塞它
+        if (!mdMapper.existsById(mdStorageId)) {
+            log.info("[vectorize] 文件 {} 在处理期间被删了,放弃写入向量", mdStorageId);
+            return;
+        }
+        int written = 0;
+        for (int from = 0; from < chunks.size(); from += embeddingBatchSize) {
+            int to = Math.min(chunks.size(), from + embeddingBatchSize);
+            List<Document> documents = new ArrayList<>(to - from);
+            for (MarkdownChunker.Chunk chunk : chunks.subList(from, to)) {
+                documents.add(toDocument(record, chunk));
+            }
+            // ⚠️ 向量库自己会调 embedding 模型并 upsert(按文档 ID 覆盖),
+            //    同一份文件重跑一次不会多出一份重复向量
+            vectorStore.add(documents);
+            written += documents.size();
+            // 续命:告诉回收逻辑「我还活着」(见 touch 的注释)
+            mdMapper.touch(mdStorageId, AiCustomerServiceMdStorageMapper.STATUS_VECTORIZING);
+        }
 
-        // ── 4. 写向量(一条 SQL 插完)─────────────────────────────
-        String payload = buildPayload(chunks, vectors);
-        vectorMapper.insertBatch(mdStorageId, embeddingClient.model(), payload);
-
-        // ── 5. 标记完成 ─────────────────────────────────────────
+        // ── 4. 标记完成 ─────────────────────────────────────────
         mdMapper.markCompleted(mdStorageId, AiCustomerServiceMdStorageMapper.STATUS_COMPLETED,
-                    chunks.size(), chunks.size(), embeddingClient.model());
+                chunks.size(), written, embeddingClient.model());
         log.info("[vectorize] 文件 {} 向量化完成:{} 块 / {} 向量,model={}",
-                mdStorageId, chunks.size(), vectors.size(), embeddingClient.model());
+                mdStorageId, chunks.size(), written, embeddingClient.model());
     }
 
     /** 读文件内容(按库里记的相对路径) */
@@ -221,57 +301,50 @@ public class MdVectorizeService {
         }
     }
 
-    /** 分批向量化 */
-    private List<float[]> embedAll(List<MarkdownChunker.Chunk> chunks) {
-        List<float[]> all = new ArrayList<>(chunks.size());
-        int batchSize = Math.max(1, embeddingBatchSize);
-        for (int from = 0; from < chunks.size(); from += batchSize) {
-            int to = Math.min(chunks.size(), from + batchSize);
-            List<String> texts = new ArrayList<>(to - from);
-            for (int i = from; i < to; i++) {
-                texts.add(chunks.get(i).content());
-            }
-            List<float[]> batch = embeddingClient.embed(texts);
-            if (batch.size() != texts.size()) {
-                throw new IllegalStateException("向量化返回的条数不对(要 " + texts.size()
-                        + " 条,实际 " + batch.size() + " 条)");
-            }
-            all.addAll(batch);
+    /**
+     * 附加到每个小节上的元数据 —— 文件 ID、原始文件名这些。
+     *
+     * <p>⚠️ <b>不放 null 值</b>:Spring AI 的 {@code Document} 不接受 null 的元数据值
+     * (会直接抛 {@code metadata value cannot be null})。
+     */
+    private static Map<String, Object> fileMetadata(AiCustomerServiceMdStorageDO record) {
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("mdStorageId", record.getId());
+        metadata.put("originalFileName", record.getOriginalFileName());
+        if (record.getKbId() != null) {
+            metadata.put("kbId", record.getKbId());
         }
-        return all;
+        return metadata;
     }
 
-    /** 拼批量插入用的 JSON 数组 */
-    private String buildPayload(List<MarkdownChunker.Chunk> chunks, List<float[]> vectors) {
-        List<Map<String, Object>> rows = new ArrayList<>(chunks.size());
-        for (int i = 0; i < chunks.size(); i++) {
-            MarkdownChunker.Chunk chunk = chunks.get(i);
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("chunkIndex", chunk.index());
-            row.put("content", chunk.content());
-            Map<String, Object> metadata = new LinkedHashMap<>();
-            metadata.put("heading", chunk.heading());
-            metadata.put("chunkIndex", chunk.index());
-            row.put("metadata", metadata);
-            row.put("embedding", toVectorLiteral(vectors.get(i)));
-            row.put("tokenCount", chunk.tokenCount());
-            rows.add(row);
-        }
-        return JsonUtil.toJsonString(rows);
+    /**
+     * 一个块 → 一个 {@link Document}(要写进向量库的)。
+     *
+     * <p>⚠️ <b>文档 ID 是确定性的</b>(文件 ID + 块序号 算出来的 UUID):
+     * 向量库按主键 upsert,同一份文件重跑一次写的是<b>同一行</b>(覆盖),
+     * 不会插出两份一样的向量 —— 天然幂等。
+     */
+    private Document toDocument(AiCustomerServiceMdStorageDO record, MarkdownChunker.Chunk chunk) {
+        Map<String, Object> metadata = fileMetadata(record);
+        metadata.put("chunkIndex", chunk.index());
+        metadata.put("heading", chunk.heading());
+        metadata.put("embeddingModel", embeddingClient.model());
+        metadata.put("tokenCount", chunk.tokenCount());
+        return Document.builder()
+                .id(deterministicId(record.getId(), chunk.index()))
+                .text(chunk.content())
+                .metadata(metadata)
+                .build();
     }
 
-    /** float[] → pgvector 的字面量形式 {@code [0.1,-0.2,...]} */
-    public static String toVectorLiteral(float[] vector) {
-        StringBuilder sb = new StringBuilder(vector.length * 12 + 2);
-        sb.append('[');
-        for (int i = 0; i < vector.length; i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            sb.append(vector[i]);
-        }
-        sb.append(']');
-        return sb.toString();
+    /**
+     * 确定性 ID:同一个文件 + 同一个块序号,永远算出同一个 UUID。
+     *
+     * <p>⚠️ 用 UUID 而不是裸的「md-{id}-{序号}」:向量表的键是 uuid 类型。
+     */
+    private static String deterministicId(long mdStorageId, int chunkIndex) {
+        String seed = "md:" + mdStorageId + ":" + chunkIndex;
+        return UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     /**
