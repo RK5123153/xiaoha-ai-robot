@@ -84,32 +84,40 @@ public class CustomerServiceProperties {
     public static class Embedding {
 
         /**
-         * 用哪个 provider 的密钥 —— 没单独配 {@code api-key} 时,
-         * 自动借用 {@code app.models.<provider>.api-key} 的那个。
+         * 用哪个 provider 做向量化 —— {@code bailian}(阿里云百炼,默认)或 {@code minimax}。
          *
-         * <p>⚠️ 这么做的原因:MiniMax 的聊天和 embedding 用的是<b>同一把 key</b>,
-         * 而聊天那把 key 开发环境本来就配了默认值(零配置可跑)。
-         * 要在这儿再抄一遍密钥,就得在两个地方维护同一个值 —— 换 key 时漏改一处,
-         * embedding 就开始 401 了,而聊天还是好的,很难联想到是同一件事。
+         * <p>⚠️ <b>换 provider 就得换数据库列的维度</b>:
+         * 百炼 {@code text-embedding-v3} 是 1024 维,MiniMax {@code embo-01} 是 1536 维(还不支持降维)。
+         * 应用启动时会拿库里的真实维度和 {@link #dimensions} 核对,对不上直接启动失败
+         * (见 {@code VectorStoreDimensionCheck})。
+         *
+         * <p>⚠️ <b>两个 provider 不能同时用</b>:向量维度不一样,混着写进同一列会炸。
          */
-        private String provider = "minimax";
+        private String provider = "bailian";
 
         /**
          * embedding 服务的根地址。
          *
-         * <p>⚠️ 和 chat 模型的 base-url <b>不是一回事</b>:chat 走 {@code /anthropic} 兼容端点,
-         * embedding 走 MiniMax 原生的 {@code /v1/embeddings}。
+         * <p>⚠️ 和 chat 模型的 base-url <b>不是一回事</b>:chat 走各自的兼容端点,
+         * embedding 走百炼的 {@code /compatible-mode/v1/embeddings}
+         * (或者 MiniMax 原生的 {@code /v1/embeddings})。
          */
-        private String baseUrl = "https://api.minimaxi.com";
+        private String baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 
-        /** API key */
+        /**
+         * API key —— 留空就借 {@code app.models.<provider>.api-key} 的那个。
+         *
+         * <p>⚠️ <b>借用的方向只有这一个</b>:向量没配 key 就借聊天的 key,
+         * <b>反过来绝不成立</b> —— 配给向量的 key 不许拿去调聊天模型
+         * (向量模型的配额、计费、权限都是单独的)。
+         */
         private String apiKey = "";
 
-        /** 模型 ID(实测 MiniMax 只有 embo-01 一个,固定 1536 维,不支持降维) */
-        private String model = "embo-01";
+        /** 模型 ID(百炼:text-embedding-v3 / text-embedding-v4;MiniMax:embo-01) */
+        private String model = "text-embedding-v3";
 
-        /** 向量维度 —— 必须和数据库列一致 */
-        private int dimensions = 1536;
+        /** 向量维度 —— 必须和数据库列一致(百炼只允许 64/128/256/512/768/1024) */
+        private int dimensions = 1024;
 
         /** 一次最多送多少条文本(实测厂商有批量上限,分批送更稳) */
         private int batchSize = 32;
@@ -230,11 +238,14 @@ public class CustomerServiceProperties {
          * 把这些不相关的块塞进提示词,模型会拿它们当答案依据 —— 编出来的答案还带着
          * 「据知识库」的样子,比老实说「没查到」危险得多。
          *
-         * <p>余弦距离越小越像(0 = 完全相同)。0.85 是个经验值:
-         * 相关的知识块一般在 0.2~0.7,无关的在 0.9 以上。
+         * <p>余弦距离越小越像(0 = 完全相同),0.4 相当于「相似度 ≥ 0.6」。
+         * ⚠️ <b>这个数跟着 embedding 模型走</b>,实测(百炼 text-embedding-v3):
+         * 问得对的那块 0.13~0.24、同一问题里问不着的块 0.43~0.56、
+         * 完全无关的问题 0.58 起 —— 0.4 正好落在中间的缝隙里。
+         * 换模型或换语料风格都要重新量一遍。
          * ⚠️ 换 embedding 模型或知识库内容风格变了,这个值得重新调。
          */
-        private double maxDistance = 0.85D;
+        private double maxDistance = 0.4D;
 
         public boolean isEnabled() {
             return enabled;

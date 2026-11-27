@@ -35,6 +35,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class RagServiceTests {
 
+    /** 向量维度 —— 必须和数据库列一致(百炼 text-embedding-v3 是 1024 维) */
+    private static final int DIMENSIONS = 1024;
+
     private static SqlSessionFactory factory;
 
     /** 本次测试造出来的文件 id */
@@ -70,7 +73,7 @@ class RagServiceTests {
         public List<float[]> embed(List<String> texts) {
             List<float[]> result = new java.util.ArrayList<>(texts.size());
             for (String text : texts) {
-                float[] vector = new float[1536];
+                float[] vector = new float[DIMENSIONS];
                 int seed = (text == null) ? 0 : text.hashCode();
                 for (int i = 0; i < vector.length; i++) {
                     vector[i] = (float) Math.sin(seed + i) * 0.1f;
@@ -87,7 +90,7 @@ class RagServiceTests {
 
         @Override
         public int dimensions() {
-            return 1536;
+            return DIMENSIONS;
         }
 
         @Override
@@ -112,7 +115,7 @@ class RagServiceTests {
             session.commit();
             mdStorageId = record.getId();
 
-            // 直接写一条向量(维度 1536,内容就是 content)
+            // 直接写一条向量(维度 = DIMENSIONS,内容就是 content)
             float[] vector = new StubEmbeddingClient().embed(List.of(content)).get(0);
             StringBuilder literal = new StringBuilder("[");
             for (int i = 0; i < vector.length; i++) {

@@ -75,14 +75,19 @@ class MdVectorizeServiceTests {
     /**
      * 桩的 embedding 客户端 —— 返回固定维度的确定性向量。
      *
-     * <p>⚠️ 维度必须和数据库列一致(1536),不然插入会报 "expected 1536 dimensions, not N"。
+     * <p>⚠️ 维度必须和数据库列一致(现在配的是百炼 text-embedding-v3,1024 维),
+     * 不然插入会报 "expected 1024 dimensions, not N"。
      */
     private static class StubEmbeddingClient implements EmbeddingClient {
         /** 故意抛异常时用 */
         private final boolean fail;
 
-        StubEmbeddingClient(boolean fail) {
+        /** 向量维度 —— 跟着配置走 */
+        private final int dimensions;
+
+        StubEmbeddingClient(boolean fail, int dimensions) {
             this.fail = fail;
+            this.dimensions = dimensions;
         }
 
         @Override
@@ -92,7 +97,7 @@ class MdVectorizeServiceTests {
             }
             List<float[]> result = new java.util.ArrayList<>(texts.size());
             for (String text : texts) {
-                float[] vector = new float[1536];
+                float[] vector = new float[dimensions];
                 // 用文本内容当种子,同一个文本永远得到同一个向量(检索测试才有意义)
                 int seed = text.hashCode();
                 for (int i = 0; i < vector.length; i++) {
@@ -110,7 +115,7 @@ class MdVectorizeServiceTests {
 
         @Override
         public int dimensions() {
-            return 1536;
+            return dimensions;
         }
 
         @Override
@@ -148,7 +153,7 @@ class MdVectorizeServiceTests {
     private MdVectorizeService service(SqlSession session, boolean fail) {
         CustomerServiceProperties properties = new CustomerServiceProperties();
         properties.setMdStoragePath(tempDir.toString());
-        properties.getEmbedding().setDimensions(1536);
+        properties.getEmbedding().setDimensions(1024);
         properties.getEmbedding().setModel("stub-model");
         properties.getVectorize().setChunkChars(200);
         properties.getVectorize().setChunkOverlapChars(20);
@@ -157,7 +162,7 @@ class MdVectorizeServiceTests {
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 session.getMapper(VectorStoreMapper.class),
                 new MarkdownFileStore(properties),
-                new StubEmbeddingClient(fail),
+                new StubEmbeddingClient(fail, properties.getEmbedding().getDimensions()),
                 new MarkdownChunker(properties),
                 properties);
     }

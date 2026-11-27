@@ -183,13 +183,21 @@ app:
     # ⚠️ dimensions 必须和数据库 t_vector_store.embedding 列的真实维度一致,
     #    对不上插入向量会报 "expected N dimensions, not M"。
     #    应用启动时会核对一次,对不上直接启动失败(见 VectorStoreDimensionCheck)。
-    #    当前用的是 MiniMax embo-01 —— 实测固定 1536 维,不支持降维。
+    #    当前用的是阿里云百炼 text-embedding-v3 —— 1024 维。
     embedding:
-      # ⚠️ 和 chat 模型的 base-url 不是一回事:chat 走 /anthropic 兼容端点,embedding 走原生 /v1/embeddings
-      base-url: https://api.minimaxi.com
-      api-key: ${MINIMAX_API_KEY:}
-      model: embo-01
-      dimensions: 1536
+      # 用哪个 provider 做向量化:bailian(阿里云百炼,默认) / minimax
+      # ⚠️ <b>换 provider 就得换数据库列的维度</b> —— 百炼 text-embedding-v3 是 1024 维,
+      #    MiniMax embo-01 是 1536 维(还不支持降维)。两个 provider 不能混用。
+      provider: bailian
+      # ⚠️ 和 chat 模型的 base-url 不是一回事:chat 走各自的兼容端点,embedding 走百炼的
+      #    /compatible-mode/v1/embeddings(完全按 OpenAI 的格式来)
+      base-url: https://dashscope.aliyuncs.com/compatible-mode/v1
+      # ⚠️ 向量模型专用 —— 和聊天的 DASHSCOPE_API_KEY 是两个环境变量,别混用:
+      #    这把 key 只调向量模型,聊天模型不碰它
+      api-key: ${DASHSCOPE_EMBEDDING_API_KEY:}
+      model: text-embedding-v3
+      # ⚠️ 百炼的 dimensions 只允许 64/128/256/512/768/1024(实测传 1536 会报错)
+      dimensions: 1024
       # 一次最多送多少条文本
       batch-size: 32
       timeout-seconds: 60
@@ -213,8 +221,13 @@ app:
       # 余弦距离阈值 —— 超过它的命中直接丢掉,不喂给模型。
       # ⚠️ 向量检索永远会返回 top-k,哪怕一条都不相关;不相关的块塞进提示词,
       #    模型会拿它当依据编答案 —— 那种带「据知识库」样子的胡话比老实说「没查到」危险得多。
-      # 相关的知识块一般在 0.2~0.7,无关的在 0.9 以上。换了 embedding 模型值得重新调。
-      max-distance: 0.85
+      # ⚠️ 这个数【跟着 embedding 模型走】,别照抄:
+      #    实测(百炼 text-embedding-v3,4 条知识的库):
+      #      问得对的那块   0.13 ~ 0.24
+      #      同一问题里问不着的块 0.43 ~ 0.56
+      #      完全无关的问题   0.58 起
+      #    0.4 落在中间的缝隙里(相似度 ≥ 0.6)。换模型/换语料都值得重新量一遍。
+      max-distance: 0.4
 
   # MCP 客户端的补充配置
   mcp:

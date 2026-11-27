@@ -68,6 +68,13 @@ app:
     enabled: true
     api-key: ${MINIMAX_API_KEY:sk-cp-EySd-3h6Bk1CIuWAaOXKNiMEz2_cWaXQXe5-Cg3nrZZtq7MgLLhRHWZsABHV58ROUGhG_QV-q4sJSddjKGpfxWJvCnE5mRZ9ZO51W3K-suKtL1xKb2biSBM}
 
+  customer-service:
+    embedding:
+      # 向量模型专用的 key(阿里云百炼,业务空间级)—— 开发环境带默认值,克隆下来零配置可跑;
+      # 用自己的:export DASHSCOPE_EMBEDDING_API_KEY=xxx
+      # ⚠️ 这把 key 只用于向量模型 —— 聊天模型走的是 app.models.*.api-key,两者不混用。
+      api-key: ${DASHSCOPE_EMBEDDING_API_KEY:sk-ws-H.XMHYDEY.QhvB.MEUCIHybPEbb9_qtwhPixFLO8XR9sJGBE4g4fscEXeEn03HTAiEAlFDuzFshD5LK5V41Yx3Na51LTJWslB-faNqubbHLuh0}
+
   models:
     minimax:
       # 开发环境带默认值,克隆下来不配任何环境变量也能直接跑;用自己账号:export MINIMAX_API_KEY=xxx

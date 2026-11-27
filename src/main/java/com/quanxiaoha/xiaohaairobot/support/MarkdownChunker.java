@@ -82,8 +82,15 @@ public class MarkdownChunker {
             return chunks;
         }
 
+        // ⚠️ <b>先统一换行符</b>:Windows 上编辑/保存的 .md 是 CRLF,
+        //    不归一化的话每行尾巴上都带着 \r,标题正则的 $ 匹配不上 ——
+        //    结果整篇文档被当成一整块(实测:4 个问答的文档只切出 1 块),
+        //    检索质量直接崩:一个混合了 4 个问答的向量,跟哪个问题都不像。
+        //    这个坑很隐蔽:同一份内容存成 LF 就正常、存成 CRLF 就坏。
+        String text = normalizeNewlines(markdown);
+
         // ── 1. 按标题切成「小节」(正文不含标题行,标题路径单独记) ──
-        List<Section> sections = splitSections(markdown);
+        List<Section> sections = splitSections(text);
 
         // ── 2. 太长的节拆开(拆开的部分之间有重叠);拆出来的最后一片太小就并回前一片 ──
         List<Section> pieces = new ArrayList<>();
@@ -112,6 +119,16 @@ public class MarkdownChunker {
             chunks.add(new Chunk(chunks.size(), piece.heading(), content, estimateTokens(content)));
         }
         return chunks;
+    }
+
+    /**
+     * 把 CRLF / 裸 CR 都归一成 LF。
+     *
+     * <p>⚠️ <b>必须做</b>:Windows 上存的 .md 是 CRLF,而标题正则按行尾匹配 ——
+     * 行尾多一个 {@code \r} 就匹配不上,整篇文档会被当成一整块。
+     */
+    private static String normalizeNewlines(String text) {
+        return text.replace("\r\n", "\n").replace('\r', '\n');
     }
 
     /**

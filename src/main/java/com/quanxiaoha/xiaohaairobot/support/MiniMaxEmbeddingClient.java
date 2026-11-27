@@ -5,6 +5,7 @@ import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -35,8 +36,15 @@ import java.util.Map;
  *
  * <p>⚠️ <b>{@code embo-01} 固定 1536 维,不支持降维</b>(实测传 {@code dimensions=1024} 还是 1536),
  * 而且厂商只有这一个 embedding 模型 —— 换模型 = 换维度 = 改数据库列。
+ *
+ * <p>⚠️ <b>默认不走这个</b>:项目的向量模型默认用阿里云百炼(见
+ * {@code OpenAiCompatibleEmbeddingClient}),要切回 MiniMax 把
+ * {@code app.customer-service.embedding.provider} 改成 {@code minimax} 就行 ——
+ * 但记得连带把 {@code t_vector_store.embedding} 的列维度改回 {@code vector(1536)}
+ * (应用启动时会核对,对不上直接启动失败)。
  */
 @Component
+@ConditionalOnProperty(prefix = "app.customer-service.embedding", name = "provider", havingValue = "minimax")
 public class MiniMaxEmbeddingClient implements EmbeddingClient {
 
     private static final Logger log = LoggerFactory.getLogger(MiniMaxEmbeddingClient.class);

@@ -138,6 +138,38 @@ class MarkdownChunkerTests {
     }
 
     @Test
+    @DisplayName("CRLF 换行(Windows 存的 .md)→ 切块结果必须和 LF 一样")
+    void crlfLineEndings() {
+        MarkdownChunker chunker = chunker(500, 0, 0);
+        String lf = """
+                # 常见问题
+
+                ## 课程形式
+
+                实战专栏是视频讲解的吗？
+
+                ## 退款政策
+
+                购买后 7 天内可以无理由退款。
+                """;
+        // ⚠️ Windows 上编辑/保存的 .md 就是 CRLF —— 行尾多一个 \r,
+        //    标题正则就匹配不上,整篇文档被当成一整块(实测 4 块 → 1 块),检索质量直接崩
+        String crlf = lf.replace("\n", "\r\n");
+
+        List<MarkdownChunker.Chunk> fromLf = chunker.chunk(lf);
+        List<MarkdownChunker.Chunk> fromCrlf = chunker.chunk(crlf);
+
+        assertEquals(fromLf.size(), fromCrlf.size(), "CRLF 和 LF 必须切出同样多的块");
+        assertEquals(2, fromCrlf.size(), "两个二级标题应该切出两块");
+        assertEquals("常见问题 > 课程形式", fromCrlf.get(0).heading(),
+                "CRLF 下标题路径也要认得出来");
+        // 块正文里不该残留 \r —— 它会进向量,变成噪音
+        for (MarkdownChunker.Chunk chunk : fromCrlf) {
+            assertFalse(chunk.content().contains("\r"), "块正文里不该有 \\r");
+        }
+    }
+
+    @Test
     @DisplayName("短的一节 → 照样单独成块(一节 = 一个完整问答,不能跟别的节混)")
     void shortSectionStaysItsOwnChunk() {
         MarkdownChunker chunker = chunker(200, 0, 50);
