@@ -41,6 +41,16 @@ public class CustomerServiceProperties {
     /** 切分 + 异步向量化的配置 */
     private Vectorize vectorize = new Vectorize();
 
+    /**
+     * 客服问答的温度值 —— 默认 {@code 0}(教程里也是这个建议)。
+     *
+     * <p>⚠️ 客服场景要的是「同一个问题给出同一个答案」:温度越高模型越自由发挥,
+     * 同一个问题问两次可能得到不一样的答案 —— 客服最怕的就是「上次说能退,这次说不能退」。
+     *
+     * <p>前端可以在请求里单独指定(见 {@code CustomerChatReqVO#temperature}),不传就用这个值。
+     */
+    private double temperature = 0.0D;
+
     public String getMdStoragePath() {
         return mdStoragePath;
     }
@@ -71,6 +81,14 @@ public class CustomerServiceProperties {
 
     public void setVectorize(Vectorize vectorize) {
         this.vectorize = vectorize;
+    }
+
+    public double getTemperature() {
+        return temperature;
+    }
+
+    public void setTemperature(double temperature) {
+        this.temperature = temperature;
     }
 
     /**

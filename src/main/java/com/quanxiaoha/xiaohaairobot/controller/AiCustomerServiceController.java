@@ -99,10 +99,15 @@ public class AiCustomerServiceController {
     /**
      * 改备注 —— 运营给文件加个说明。
      *
+     * <p>⚠️ <b>两个路径都留着</b>:{@code /md/remark} 是本项目自己的命名,
+     * {@code /md/update} 是教程里的路径(入参 VO 叫 {@code UpdateMarkdownFileReqVO},
+     * 字段就是 {@code id + remark})。两个路径指向同一个方法 —— 教程的接口定义不用改,
+     * 本项目的命名也不用为了兼容而改掉。
+     *
      * @param req 文件 ID + 新备注
      * @return true = 改到了
      */
-    @PostMapping("/md/remark")
+    @PostMapping({"/md/remark", "/md/update"})
     @Operation(summary = "修改问答文件备注", description = "只改 remark 一列")
     @ApiOperationLog(description = "修改问答文件备注")
     public Response<Boolean> updateRemark(@RequestBody @Valid MdRemarkReqVO req) {
@@ -148,11 +153,17 @@ public class AiCustomerServiceController {
      * <p>事件协议和项目里其它对话接口一致:正文 {@code event: message}、
      * 思考链 {@code event: thinking}、错误 {@code event: error}。
      *
+     * <p>⚠️ <b>两个路径都留着</b>:{@code /chat} 是本项目自己的命名,
+     * {@code /chat/completion} 是教程里的路径 —— 入参字段名也一样认
+     * (教程叫 {@code message},本项目叫 {@code question},两个都收,见
+     * {@link CustomerChatReqVO})。
+     *
      * @param req 提问
      * @return SSE 流
      */
-    @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping(value = {"/chat", "/chat/completion"}, produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @Operation(summary = "AI 客服问答", description = "检索知识库后作答,SSE 流式返回")
+    @ApiOperationLog(description = "AI 客服问答")
     public SseEmitter chat(@RequestBody @Valid CustomerChatReqVO req) {
         return customerChatService.chat(req);
     }
