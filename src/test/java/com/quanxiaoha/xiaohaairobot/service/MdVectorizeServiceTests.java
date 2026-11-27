@@ -174,7 +174,6 @@ class MdVectorizeServiceTests {
             assertEquals("stub-model", record.getEmbeddingModel());
             assertNull(record.getErrorMsg(), "成功了就别留错误信息");
 
-            // 向量确实入库了
             assertEquals(2L, VectorStoreTestSupport.countVectors(id), "向量表里应该有两条");
         }
     }

@@ -95,6 +95,6 @@ public final class PromptSupport {
                         "AI 上一轮的回复。把它一起带上,模型才知道上文说了什么,多轮对话才连贯。"),
                 new RoleDoc(MessageType.TOOL.getValue(), MessageType.TOOL.name(), "工具角色",
                         "外部工具(查天气、查数据库等)的调用结果回填给模型。"
-                                + "本项目暂未接入函数调用,这里只作概念说明。"));
+                                + "本项目已在 /v2/ai/** 上接入工具调用(?tools= 指定),但这条说明书路径不带工具,这里只作概念说明。"));
     }
 }

@@ -56,7 +56,6 @@ class ChatServiceTests {
     /** 本轮测试造出来的会话 uuid(用完清掉) */
     private String testUuid;
 
-    /** 记忆仓库的测试替身 —— 不连 Cassandra,只记录「谁被清过」 */
     private final StubMemoryRepository memoryRepository = new StubMemoryRepository();
 
     @BeforeAll

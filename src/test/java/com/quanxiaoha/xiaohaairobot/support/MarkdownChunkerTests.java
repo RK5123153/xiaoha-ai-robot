@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>切块质量直接决定检索质量,这块的逻辑必须单独钉住:
  * 一个标题切一块、标题路径对不对、太长的节拆开时有没有重叠。
  *
- * <p>⚠️ 解析用的是 Spring AI 的 {@link MarkdownDocumentReader}(commonmark),
+ * <p>⚠️ 解析用的是 Spring AI 的 {@code MarkdownDocumentReader}(commonmark),
  * 所以这里连着 reader 一起测 —— 切块器吃的就是它的小节。
  */
 class MarkdownChunkerTests {

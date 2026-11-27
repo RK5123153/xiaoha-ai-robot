@@ -29,7 +29,6 @@ public class RagHitVO {
     /** 该切片在原文中的序号 */
     private Integer chunkIndex;
 
-    /** 切片正文 */
     private String content;
 
     /** 附加信息(JSON 文本):文件名 / 章节等 */

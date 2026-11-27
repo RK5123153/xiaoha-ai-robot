@@ -93,7 +93,7 @@ public class McpToolGroups {
     /**
      * Spring 用的构造器。
      *
-     * <p>⚠️ 必须显式标 {@code @Autowired}:本类还有两个包内构造器(给单测用),
+     * <p>⚠️ 必须显式标 {@code @Autowired}:本类还有三个包内构造器(给单测用),
      * 多个构造器并存时 Spring 不知道该用哪个,会去找默认构造器然后失败。
      */
     @Autowired

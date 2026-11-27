@@ -100,8 +100,8 @@ public class AiCustomerServiceController {
      * 改备注 —— 运营给文件加个说明。
      *
      * <p>⚠️ <b>两个路径都留着</b>:{@code /md/remark} 是本项目自己的命名,
-     * {@code /md/update} 是教程里的路径(入参 VO 叫 {@code UpdateMarkdownFileReqVO},
-     * 字段就是 {@code id + remark})。两个路径指向同一个方法 —— 教程的接口定义不用改,
+     * {@code /md/update} 是教程里的路径(教程那版的入参 VO 叫 {@code UpdateMarkdownFileReqVO},
+     * 本项目对应的是 {@link MdRemarkReqVO},字段同样是 {@code id + remark})。两个路径指向同一个方法 —— 教程的接口定义不用改,
      * 本项目的命名也不用为了兼容而改掉。
      *
      * @param req 文件 ID + 新备注

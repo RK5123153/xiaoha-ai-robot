@@ -78,8 +78,8 @@ public class ChatClientController {
             @RequestParam(value = "tools", defaultValue = "") String tools) {
         List<Message> history = chatSupport.history(chatId);
 
-        // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens),
-        // 这种情况下直接报错说清楚(前端只能看到空气泡)。
+        // 正文为空(多半是思考链把 max_tokens 吃光了)时 requireAnswer 直接抛异常,
+        // 不返回空串 —— 前端拿到空串只会看到一个空气泡。
         // 记忆回写(Cassandra)+ 归档(PostgreSQL)由 call() 内部统一做,这里不用再 remember 一次。
         return chatSupport.call(chatId, history, system, message, toolRegistry.resolve(tools));
     }

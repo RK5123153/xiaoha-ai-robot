@@ -9,7 +9,7 @@ import java.util.List;
 /**
  * 多模态(看图说话)的配置 —— 对应 {@code app.multimodal.*}。
  *
- * <p>不用 {@code @Value}:它绑不了 YAML 数组(占位符只能取标量,列表会解析成空串,白名单悄悄失效)。
+ * <p>不用 {@code @Value}:它绑不了 YAML 数组(占位符只能取标量,列表会解析成空串,白名单悄悄失效)—— 同 {@link McpProperties}。
  */
 @Component
 @ConfigurationProperties(prefix = "app.multimodal")

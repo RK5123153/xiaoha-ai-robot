@@ -22,7 +22,6 @@ import java.time.Instant;
 @AllArgsConstructor
 public class MdFileVO {
 
-    /** 记录 ID */
     private Long id;
 
     /** 原始文件名 */

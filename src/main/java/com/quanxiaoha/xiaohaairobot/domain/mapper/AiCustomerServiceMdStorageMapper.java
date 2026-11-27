@@ -14,7 +14,7 @@ import java.util.List;
  * Markdown 问答文件 Mapper —— 对应表 {@code t_ai_customer_service_md_storage}。
  *
  * <p>继承 {@link BaseMapper} 拿通用的 insert / selectById / updateById / deleteById,
- * 下面那个是这张表特有的查询。
+ * 下面那些是这张表特有的查询(判重、领取任务、回写状态、分页列表等)。
  */
 public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerServiceMdStorageDO> {
 
@@ -172,9 +172,8 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
     /**
      * 文件还在不在 —— 处理期间可能被人删掉了。
      *
-     * <p>⚠️ <b>必须带 {@code flushCache = TRUE}</b>:MyBatis 默认开着一级缓存
-     * ({@code localCacheScope=SESSION}),同一个 SqlSession 里「参数完全相同」的第二次查询
-     * 会直接返回缓存里的结果,<b>SQL 根本不会再执行一次</b>。向量化要跑几十秒,
+     * <p>⚠️ <b>必须带 {@code flushCache = TRUE}</b>:MyBatis 的一级缓存(见 {@link #claimPending})
+     * 会让「参数完全相同」的第二次查询直接返回缓存结果、<b>SQL 根本不再执行</b>。向量化要跑几十秒,
      * 这中间文件完全可能被人删掉 —— 缓存会把这个事实藏起来,于是代码以为文件还在,
      * 往向量表里插了一份属于「已删文件」的向量。
      *

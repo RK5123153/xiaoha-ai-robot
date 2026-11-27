@@ -37,7 +37,6 @@ public class ChatMessageDO {
     /** 所属会话的外键(= t_chat.uuid) */
     private String chatUuid;
 
-    /** 消息正文 */
     private String content;
 
     /** 角色:user / assistant / system */

@@ -24,7 +24,6 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class RollbackTurnRspVO {
 
-    /** 会话 UUID */
     private String uuid;
 
     /** 从记忆窗口(Cassandra)里删掉了几条消息(0 = 记忆窗口里没有这一轮,没动过) */

@@ -143,9 +143,9 @@ public class ApiExceptionHandler {
     /**
      * 上传文件超过容器的大小上限 —— {@code spring.servlet.multipart.max-file-size}。
      *
-     * <p>⚠️ <b>单独接住它,不然会掉进兜底 handler 变成 500</b>:
-     * {@code MaxUploadSizeExceededException} 不是 {@code ErrorResponse},兜底那层只给一句
-     * 「服务器内部错误」—— 可这明明是客户端的文件太大了,400 才说得通。
+     * <p>⚠️ <b>单独接住它</b>:它实现了 {@code ErrorResponse}(兜底 handler 会按 413 返回),
+     * 但兜底给的是英文 detail、没有业务错误码 —— 这里换成 400 + 中文提示 + errorCode,
+     * 前端才能照着改。
      *
      * <p>⚠️ 应用层还有一道更严的检查({@code app.customer-service.max-file-size}),
      * 容器这层的上限刻意留得更大,就是为了让用户看到「文件超过 10MB 上限」这种能照着改的提示,

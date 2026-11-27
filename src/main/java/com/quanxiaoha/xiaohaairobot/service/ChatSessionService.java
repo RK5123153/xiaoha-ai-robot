@@ -30,19 +30,24 @@ import java.util.List;
  *
  * <p>⚠️ <b>失败不能影响对话</b>:数据库挂了只该丢归档,不该让用户的对话报 500。
  * 所以本类的方法<b>不吞异常</b>(事务要能回滚,半截的一轮不能留),
- * 由调用方(ChatSupport)兜住异常并记 WARN。
+ * 由调用方({@code ChatTurnRecorder#record})兜住异常并记 WARN。
  */
 @Service
 public class ChatSessionService {
 
-    /** 角色:用户提问(数据库 CHECK 约束只允许这三个值) */
+    /** 角色:用户提问 */
     public static final String ROLE_USER = "user";
     /** 角色:助手回答 */
     public static final String ROLE_ASSISTANT = "assistant";
 
     /** 会话场景:普通聊天 —— 侧边栏「历史对话」列的就是这一类 */
     public static final String SCENE_CHAT = "chat";
-    /** 会话场景:AI 客服(表上的取值约定,目前后端还没用到) */
+    /**
+     * 会话场景:AI 客服 —— 表上预留的取值。
+     *
+     * <p>客服问答那条路径是无状态的(不归档到 {@code t_chat},见 {@code CustomerChatService}),
+     * 所以这个值目前只有测试在用。
+     */
     public static final String SCENE_CUSTOMER_SERVICE = "customer_service";
 
     /** 状态:本轮正常完成 */
@@ -55,7 +60,7 @@ public class ChatSessionService {
     /**
      * 摘要最长多少字 —— 别调大:{@code t_chat.summary} 是 {@code varchar(60)},超了插入会报错。
      *
-     * <p>而归档失败是<b>静默</b>的(见 {@code ChatSupport#archive}:只记一条 WARN),
+     * <p>而归档失败是<b>静默</b>的(见 {@code ChatTurnRecorder#record}:只记一条 WARN),
      * 结果是首条提问一长,整轮对话都不进归档。
      */
     public static final int SUMMARY_MAX_LENGTH = 60;
@@ -264,8 +269,7 @@ public class ChatSessionService {
      * @param limit      最多取多少条
      */
     public List<ChatMessageDO> listMessagesBefore(String chatUuid, Instant cursorTime, long cursorId, int limit) {
-        // ⚠️ 用 OffsetDateTime 而不是 Instant 传给 JDBC:pgjdbc 对 Instant 的处理各版本不一,
-        //    OffsetDateTime 明确映射成 timestamptz,不做任何时区转换。
+        // 同上:用 OffsetDateTime 传给 JDBC(理由见 listChatsBefore)
         OffsetDateTime cursor = cursorTime.atOffset(ZoneOffset.UTC);
         return messageMapper.listBefore(chatUuid, cursor, cursorId, limit);
     }
@@ -290,7 +294,7 @@ public class ChatSessionService {
     /**
      * 这个会话是否存在<b>且没有被软删</b> —— 用来区分「没有这个会话」和「会话在、但还没发过问」。
      *
-     * <p>⚠️ <b>软删的会话算「不存在」</b>:会话列表({@code /v13/chats})本来就不显示软删的会话,
+     * <p>⚠️ <b>软删的会话算「不存在」</b>:会话列表({@code POST /chat/list})本来就不显示软删的会话,
      * 详情/历史接口也得跟它一致 —— 否则前端从列表点进去是好的,直接拿旧链接访问却能读到内容。
      * 消息本身还留在库里(软删只标记会话头),但接口不往外露。
      *

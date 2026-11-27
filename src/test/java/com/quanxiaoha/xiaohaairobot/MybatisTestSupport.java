@@ -69,7 +69,7 @@ public final class MybatisTestSupport {
     }
 
     /**
-     * 会话工厂 —— 注册五个 Mapper 接口。
+     * 会话工厂 —— 注册四个 Mapper 接口。
      *
      * <p>{@code mapUnderscoreToCamelCase} 打开:Java 字段驼峰 ↔ 数据库列下划线(chatUuid ↔ chat_uuid)。
      */

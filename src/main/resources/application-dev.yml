@@ -3,7 +3,8 @@
 
 spring:
   # ── PostgreSQL(MyBatis Plus 持久层)──
-  # 会话完整留档(t_chat / t_chat_message)+ 模型清单(t_ai_model)。
+  # 会话完整留档(t_chat / t_chat_message)+ 模型清单(t_ai_model)+ 客服问答文件(t_ai_customer_service_md_storage);
+  # 向量表 t_vector_store 由 Spring AI 的 PgVectorStore 自己建(见 application.yml 的 spring.ai.vectorstore)。
   # ⚠️ 密码写的是默认值,方便克隆下来就能跑;换环境用环境变量覆盖:
   #    export POSTGRES_URL=jdbc:postgresql://host:5432/robot
   datasource:

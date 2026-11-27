@@ -54,7 +54,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>验的是「上传一个 Markdown 问答文件」这件事的完整效果:文件落盘、记录入库、状态是「待处理」,
  * 以及各种该拒的场景真的拒了(拒了之后磁盘上也不能留下孤儿文件)。
  *
- * <p>⚠️ 每个用例结束都把造的记录删掉(外键级联把向量一起带走),不污染库里的存量数据。
+ * <p>⚠️ 每个用例结束都把造的记录删掉,不污染库里的存量数据。
+ * (向量没有外键级联,得应用侧自己清 —— 见 {@code AiCustomerServiceMdStorageDO} 的说明。)
  */
 class CustomerServiceTests {
 

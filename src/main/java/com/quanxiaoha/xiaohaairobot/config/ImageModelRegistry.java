@@ -88,7 +88,7 @@ public class ImageModelRegistry {
             return null;
         }
         log.info("[image-registry] 动态构建图片模型: provider='{}' model='{}'", providerName, modelId);
-        // ⚠️ 用 computeIfAbsent 而不是 put:并发下两个线程会各建一个模型对象,
+        // ⚠️ 用 computeIfAbsent 而不是 put(理由同 {@code ChatModelRegistry}):并发下两个线程会各建一个模型对象,
         //    后写的覆盖先写的,先拿到返回值的那一方手里的对象不在 map 里。
         return imageModels.computeIfAbsent(keyOf(providerName, modelId),
                 k -> build(providerName, modelId, cfg, img));

@@ -145,7 +145,6 @@ public class PromptTemplateController {
         ChatModel chatModel = router.chatModelOf(r);
 
         ChatResponse response = chatModel.call(buildPrompt(rendered, system));
-        // 把完整回答打进日志(直连 ChatModel 的路径没有 advisor 链,只能在这里打)
         StreamAnswerLogger.logComplete(response);
         // ⚠️ 取正文要取最后一个 Generation(见 ChatContentSupport),getResult() 拿到的是思考草稿
         String answer = ChatContentSupport.requireAnswer(response);

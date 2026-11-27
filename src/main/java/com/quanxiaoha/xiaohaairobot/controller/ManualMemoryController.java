@@ -83,7 +83,6 @@ public class ManualMemoryController {
         Prompt prompt = buildPrompt(chatId, message, system);
         ChatResponse response = chatModel.call(prompt);
 
-        // 把完整回答打进日志(直连 ChatModel 的路径没有 advisor 链,只能在这里打)
         StreamAnswerLogger.logComplete(response);
 
         // ⚠️ 取正文要用「最后一个 Generation」,不是 getResult()(那是思考草稿)
@@ -180,7 +179,7 @@ public class ManualMemoryController {
 
     /**
      * 清空某个会话(释放内存)—— 内存版没有持久化,删了就是真没了;
-     * 需要保留历史的业务请用 /v2/ai/**(落盘版)。
+     * 需要保留历史的业务请用 /v2/ai/**(Cassandra 版,重启不丢)。
      */
     @DeleteMapping("/chats/{chatId}")
     public Map<String, Object> clearChat(@PathVariable String chatId) {

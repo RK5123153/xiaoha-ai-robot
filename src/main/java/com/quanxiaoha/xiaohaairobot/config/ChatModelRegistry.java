@@ -59,11 +59,9 @@ public class ChatModelRegistry {
     /**
      * key = "providerName" → 该 provider 动态构建(passthrough)的模型数。
      *
-     * <p>⚠️ <b>为什么要数</b>:每建一个 ChatModel,厂商 SDK 都会建<b>自己的一整套 HTTP 客户端</b>
-     * (Anthropic:同步 + 异步各一个;OpenAI:同样两个),每个客户端带着连接池和线程池。
-     * 而模型名是<b>调用方给的</b>({@code ?model=} / 请求体里的 modelName),什么都能传 ——
-     * 一串乱传的模型名就能让服务不停建新客户端,连接和线程跟着涨。
-     * 所以「临时试新模型」这条路必须设个上限。
+     * <p>⚠️ <b>为什么要数</b>:见 {@link #MAX_DYNAMIC_MODELS} —— 每建一个 ChatModel,厂商 SDK 都会建
+     * 自己的一整套 HTTP 客户端,而模型名是<b>调用方给的</b>({@code ?model=} / 请求体里的 modelName),
+     * 什么都能传,所以「临时试新模型」这条路必须按 provider 设上限。
      */
     private final Map<String, AtomicInteger> dynamicCounts = new ConcurrentHashMap<>();
 

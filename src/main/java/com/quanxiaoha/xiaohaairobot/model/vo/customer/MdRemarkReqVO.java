@@ -16,7 +16,6 @@ import lombok.Data;
 @Data
 public class MdRemarkReqVO {
 
-    /** 文件 ID */
     @NotNull(message = "文件 ID 不能为空")
     private Long id;
 

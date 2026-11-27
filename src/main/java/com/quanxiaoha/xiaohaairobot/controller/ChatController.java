@@ -71,13 +71,11 @@ public class ChatController {
         log.info("[sync] provider={} model={} message='{}'", r.provider(), r.model(), LogSupport.abbr(message));
         ChatModel chatModel = router.chatModelOf(r);
         ChatResponse response = chatModel.call(buildPrompt(message));
-        // 把完整回答打进日志(直连 ChatModel 的路径没有 advisor 链,只能在这里打)
         StreamAnswerLogger.logComplete(response);
-        // 正文取 getResults() 的最后一个(Anthropic 非流式下思考 Generation 排在前面)
+        // 正文取 getResults() 的最后一个(Anthropic 非流式下思考 Generation 排在前面);
+        // 正文为空(多半是思考链把 max_tokens 吃光了)时 requireAnswer 直接抛异常,
+        // 不返回空串 —— 前端拿到空串只会看到一个空气泡。
         String answer = ChatContentSupport.requireAnswer(response);
-
-        // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens)。
-        // 这种情况下返回空串前端只能看到空气泡,不如直接报错说清楚。
         return answer;
     }
 
@@ -93,7 +91,7 @@ public class ChatController {
         Resolved r = router.resolve(model);
         log.info("[stream] provider={} model={} message='{}'", r.provider(), r.model(), LogSupport.abbr(message));
 
-        // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
+        // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
         ChatModel chatModel = router.chatModelOf(r);
 
         // 事件分流(正文 / thinking / error)由 SseChatSupport 统一处理,三条路径行为一致

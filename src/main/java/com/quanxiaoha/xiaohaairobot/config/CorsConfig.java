@@ -7,8 +7,8 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 /**
  * 跨域(CORS)配置 —— 让浏览器前端能跨源调用本服务。
  *
- * <p>⚠️ 生产环境别写 {@code *}:等于把接口暴露给任意站点;且 originPatterns 用 {@code *} 时,
- * 响应里不会带 Access-Control-Allow-Credentials。
+ * <p>⚠️ originPatterns 用 {@code *} 时,响应里不会带 Access-Control-Allow-Credentials
+ * (生产环境别写 {@code *} 的理由见 {@link CorsProperties})。
  */
 @Configuration
 public class CorsConfig implements WebMvcConfigurer {

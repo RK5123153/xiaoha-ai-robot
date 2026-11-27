@@ -38,11 +38,11 @@ public class ToolResultGuard {
     /**
      * 探测单个地址的超时。
      *
-     * <p>⚠️ 不能给太短:国内 CDN 冷连接(DNS + TCP + TLS)实测要 1~8 秒,给 2 秒会把「能用的地址」也判死。
+     * <p>⚠️ 不能给太短:国内 CDN 冷连接(DNS + TCP + TLS)实测要 1~8 秒,这里取 6 秒做折中;给 2 秒会把「能用的地址」也判死。
      */
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(6);
 
-    /** 探测结果的缓存时长(分钟)—— 同一个地址不用反复探 */
+    /** 探测结果的缓存时长(毫秒,10 分钟)—— 同一个地址不用反复探 */
     private static final long PROBE_CACHE_MILLIS = 10 * 60 * 1000L;
 
     /** 嵌套 JSON 的最大处理层数(MCP 的返回值是双层 JSON) */

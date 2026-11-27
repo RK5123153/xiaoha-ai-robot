@@ -97,7 +97,6 @@ public class ChatServiceImpl implements ChatService {
                 ? sessionService.listLatestMessages(chatId, limit)
                 : sessionService.listMessagesBefore(chatId, anchor.sortKey(), anchor.id(), limit);
 
-        // 还有更早的消息吗
         boolean hasMore = rows.size() > size;
         if (hasMore) {
             rows = rows.subList(0, size);
@@ -108,7 +107,6 @@ public class ChatServiceImpl implements ChatService {
         List<ChatMessageDO> ordered = new ArrayList<>(rows);
         Collections.reverse(ordered);
 
-        // DO 转 VO
         List<FindChatHistoryMessageRspVO> vos = ordered.stream()
                 .map(FindChatHistoryMessageRspVO::of)
                 .toList();
@@ -167,7 +165,7 @@ public class ChatServiceImpl implements ChatService {
         int size = query.sizeOrDefault();
         CursorUtil.Anchor anchor = decodeCursor(query.getCursor());
 
-        // ⚠️ 多取一条:多出来的那条说明「还有更早的」,不用再查一次 COUNT
+        // 同上:多取一条,多出来的那条说明「还有更早的」,不用再查一次 COUNT
         int limit = size + 1;
         List<ChatDO> chats = (anchor == null)
                 ? sessionService.listChats(limit)

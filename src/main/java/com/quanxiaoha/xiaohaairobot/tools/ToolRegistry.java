@@ -178,7 +178,7 @@ public class ToolRegistry {
      * @param name             短名,发请求时用它({@code ?tools=datetime,amap})
      * @param label            中文标签,前端做按钮标签用
      * @param description      说明(模型的 {@code @Tool(description)} 和这个不是一回事,这个是给人看的)
-     * @param impl             实现类(本地工具)/ "MCP(高德地图)"(MCP 工具)—— 排查时用
+     * @param impl             实现类(本地工具,如 DateTimeTools)/ "MCP(<连接名>)"(MCP 工具,如 "MCP(amap)")—— 排查时用
      * @param defaultEnabled   默认是不是开着(前端据此预先勾选)
      * @param available        现在能不能用 —— 不可用的前端要显示成灰色、不能勾
      * @param unavailableReason 不可用的原因(可用时是 null)—— 前端拿它当提示文案

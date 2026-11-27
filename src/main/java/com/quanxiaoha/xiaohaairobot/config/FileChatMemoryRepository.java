@@ -112,10 +112,7 @@ public class FileChatMemoryRepository implements ChatMemoryRepository {
     }
 
     /**
-     * 回滚最后一轮对话(删掉最后一条 assistant 和它前面那条 user)—— 前端「重新生成」按钮用。
-     *
-     * <p>最后一条不是 assistant(比如上一轮流被中断)→ 只删它自己;窗口里只剩一条被中断的 user → 一并删掉,
-     * 否则「重新生成」重发同一个提问后模型会看到重复的问题。
+     * 回滚最后一轮对话 —— 规则见 {@link ChatMemoryOperations#deleteLastTurn}(本类是旧版实现,只作迁移数据源)。
      *
      * @param conversationId 对话 ID
      * @return 被删掉的消息条数(0 = 本来就没有可删的)

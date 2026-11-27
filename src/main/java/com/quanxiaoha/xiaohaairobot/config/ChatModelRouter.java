@@ -85,10 +85,8 @@ public class ChatModelRouter {
         }
 
         // (4) 命中数据库模型清单(t_ai_model)—— 前端模型选择器给的就是它
-        //     ⚠️ code 和 name 都要认:前端展示给用户看的是 name(比如「DeepSeek-V3」),
-        //     真正要调的是 code(比如「deepseek-chat」)。用户照着界面手输展示名、
-        //     或者从别处抄了个模型名,只会给 name —— 只认 code 的话,这种请求会一路兜底到
-        //     默认 provider,最后被厂商一句「unknown model」怼回来,排查起来很绕。
+        //     ⚠️ code 和 name 都要认(理由见类注释):只认 code 的话,用户照着界面手输展示名
+        //     会一路兜底到默认 provider,最后被厂商一句「unknown model」怼回来,排查起来很绕。
         for (Function<AiModelDO, String> field : List.<Function<AiModelDO, String>>of(
                 AiModelDO::getCode, AiModelDO::getName)) {
             Optional<Resolved> hit = findInCatalog(input, field).flatMap(this::resolveCatalog);

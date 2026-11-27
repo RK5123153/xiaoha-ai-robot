@@ -3,7 +3,7 @@
 
 spring:
   # ── PostgreSQL(MyBatis Plus 持久层)──
-  # ⚠️ 没有独立的测试库 —— 三张表只建在 robot 库的 public schema 下,所以测试环境连的是同一个库。
+  # ⚠️ 没有独立的测试库 —— 这些表只建在 robot 库的 public schema 下,所以测试环境连的是同一个库。
   #    测试里请用带前缀的 chatId(比如 test-xxx),别和开发数据混在一起;断言前先清掉自己写的那几行。
   datasource:
     # 同 dev:测试环境也用 p6spy 代理驱动,方便看实际执行的 SQL
@@ -14,7 +14,7 @@ spring:
     password: ${POSTGRES_PASSWORD:postgres}
 
   # ── Cassandra(聊天记忆存储)──
-  # 测试环境连同一台 Cassandra,但用<b>独立的键空间</b>,不碰开发环境的存量数据。
+  # 测试环境连同一台 Cassandra,但用独立的键空间,不碰开发环境的存量数据。
   cassandra:
     contact-points: ${CASSANDRA_CONTACT_POINTS:192.168.100.101}
     port: ${CASSANDRA_PORT:9042}

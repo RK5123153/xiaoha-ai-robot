@@ -40,7 +40,6 @@ public class FindChatHistoryMessageRspVO {
     /** 所属对话的 ID(= t_chat.uuid = 前端的 chatId) */
     private String chatId;
 
-    /** 消息正文 */
     private String content;
 
     /** 消息类型:user / assistant / system */

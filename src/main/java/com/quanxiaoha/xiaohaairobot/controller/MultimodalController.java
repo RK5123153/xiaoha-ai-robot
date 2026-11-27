@@ -151,7 +151,6 @@ public class MultimodalController {
                 r.provider(), r.model(), describe(image, media), LogSupport.abbr(message));
 
         ChatResponse response = chatModel.call(buildPrompt(chatModel, r, message, system, media, temperature, maxTokens));
-        // 把完整回答打进日志(直连 ChatModel 的路径没有 advisor 链,只能在这里打)
         StreamAnswerLogger.logComplete(response);
         String answer = ChatContentSupport.requireAnswer(response);
         return answer;

@@ -32,7 +32,7 @@ public interface EmbeddingClient extends EmbeddingModel {
      * 而厂商对单请求的条数有硬上限(百炼实测 10 条,11 条直接 400)。
      * 实现方必须自己按上限切成几批(见 {@link MaxItemsBatchingStrategy})。
      *
-     * @param texts 要向量化的文本(不能为空;空串会被过滤掉)
+     * @param texts 要向量化的文本(不能为空;空串<b>不会</b>被过滤 —— 返回的向量和入参一一对应)
      * @return 和入参<b>一一对应</b>的向量(顺序不变)
      * @throws EmbeddingException 调用失败(网络 / 鉴权 / 厂商报错)
      */

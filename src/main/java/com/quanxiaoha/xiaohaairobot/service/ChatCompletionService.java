@@ -107,8 +107,8 @@ public class ChatCompletionService {
                 chatId, resolved.provider(), resolved.model(), webSearch, temperature, LogSupport.abbr(message));
 
         // ── 2. 本次请求生效中的采样参数 + 联网搜索开关 ──
-        //    ⚠️ 必须从模型默认选项 mutate 一份再改(见 PromptOptionsSupport 的说明):
-        //    new 一个空 ChatOptions 会把 model / api_key / max_tokens 全丢掉,请求直接废掉。
+        //    ⚠️ 必须从模型默认选项 mutate 一份再改
+        //    (new 一个空 ChatOptions 会把 model / api_key / max_tokens 全丢掉,见 PromptOptionsSupport)。
         ChatOptions options = PromptOptionsSupport.merge(chatModel,
                 router.thinkingBudgetOf(resolved.provider()), temperature, null);
         options = WebSearchSupport.apply(options, catalog.getModels().get(resolved.provider()),
@@ -126,10 +126,6 @@ public class ChatCompletionService {
         // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
         SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
 
-        // ⚠️ token 计数只在最后一个 chunk 才填全,中间 chunk 的 usage 全是 0 ——
-        //    这里只保留「最后一个带 usage 的 chunk」的元信息,流结束时一次性用掉。
-        //    ⚠️ 不能无脑覆盖:后面某一帧没带 usage 就把前面记下的 token 数抹成 null 了
-        //    (工具调用会跑多轮模型,后面那轮的中间帧就是没有 usage 的)。
         AtomicReference<TurnMeta> metaRef = new AtomicReference<>();
         Flux<ChatResponse> flux = spec.stream().chatResponse()
                 .doOnNext(cr -> metaRef.set(

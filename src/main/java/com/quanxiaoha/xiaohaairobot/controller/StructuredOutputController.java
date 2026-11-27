@@ -199,7 +199,6 @@ public class StructuredOutputController {
                 converter.getClass().getSimpleName());
 
         ChatResponse response = chatModel.call(prompt);
-        // 把完整回答打进日志(直连 ChatModel 的路径没有 advisor 链,只能在这里打)
         StreamAnswerLogger.logComplete(response);
         // ⚠️ 取最后一个 Generation:开着思考链时,第一个是思考草稿,拿去 parse JSON 必然失败
         String raw = ChatContentSupport.extractAnswer(response);

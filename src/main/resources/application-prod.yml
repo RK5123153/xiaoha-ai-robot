@@ -1,5 +1,8 @@
 # 生产环境 —— 启动:java -jar app.jar --spring.profiles.active=prod
-# ⚠️ 必须提供的环境变量(缺一个就启动失败,fail fast 好过线上才发现):MINIMAX_API_KEY(聊天 + TTS 用)、CORS_ALLOWED_ORIGINS(前端域名,逗号分隔)、CASSANDRA_CONTACT_POINTS(Cassandra 节点地址)
+# ⚠️ 必须提供的环境变量(缺一个就启动失败,fail fast 好过线上才发现):
+#    POSTGRES_URL / POSTGRES_USERNAME / POSTGRES_PASSWORD(PostgreSQL 连接串和账号,这里没有默认值)、
+#    CASSANDRA_CONTACT_POINTS(Cassandra 节点地址)、MINIMAX_API_KEY(聊天 + TTS 用)、
+#    CORS_ALLOWED_ORIGINS(前端域名,逗号分隔)
 
 server:
   # 云上通常由平台注入 PORT
@@ -20,7 +23,8 @@ spring:
 
   # ── PostgreSQL(MyBatis Plus 持久层)──
   # 没有默认值:生产必须显式给连接串(填错 IP 会直接起不来,不会悄悄把会话写进别处的库)。
-  # 必须是已有 t_chat / t_chat_message / t_ai_model 三张表的库。
+  # 必须是已有 t_chat / t_chat_message / t_ai_model / t_ai_customer_service_md_storage 四张表的库
+  # (t_vector_store 由框架自己建,前提是账号有 CREATE EXTENSION vector 的权限)。
   datasource:
     # ⚠️ 生产用真实驱动,不要 p6spy —— p6spy 每次查询都有额外开销,线上扛不住。
     #    (开发/测试环境才用 com.p6spy.engine.spy.P6SpyDriver + jdbc:p6spy: 前缀,见 application-dev.yml)

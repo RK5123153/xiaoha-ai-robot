@@ -48,7 +48,6 @@ public class FindChatListRspVO {
     /** 消息条数 —— <b>实时数出来的</b>,不是 t_chat.message_count 那一列(那列对老数据不准) */
     private Integer messageCount;
 
-    /** 创建时间 */
     private LocalDateTime createTime;
 
     /** 更新时间(排序键) */

@@ -143,8 +143,7 @@ public class MdVectorizeService {
      *
      * <p>⚠️ <b>轮询是「事件」的兜底,不是并列的第二条路</b>:上传成功后事件会立刻触发一次向量化
      * (见 {@link #vectorizeById}),把「等下一轮轮询」的十几秒压到几乎为零。
-     * 但事件会丢(进程正好在那个瞬间重启、线程池满了被拒),所以轮询必须一直在:
-     * <b>库里停在「待处理」的文件,下一轮自然会被领走</b>。
+     * 但事件会丢(进程正好在那个瞬间重启、线程池满了被拒),所以轮询必须一直在。
      */
     @Scheduled(fixedDelayString = "${app.customer-service.vectorize.poll-interval-ms:15000}",
             initialDelayString = "${app.customer-service.vectorize.poll-interval-ms:15000}")

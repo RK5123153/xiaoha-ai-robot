@@ -28,7 +28,6 @@ public class Response<T> implements Serializable {
     /** 异常码(失败时才有) */
     private String errorCode;
 
-    /** 响应数据 */
     private T data;
 
     /** 成功,带数据 */

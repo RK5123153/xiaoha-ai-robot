@@ -120,7 +120,6 @@ class MybatisPlusTests {
                     .messageCount(0).totalTokens(0).webSearch(false).build());
             session.commit();
 
-            // 场景读得回来
             assertEquals(ChatSessionService.SCENE_CHAT, chatMapper.selectByUuid(chatUuid).getScene());
             assertEquals(ChatSessionService.SCENE_CUSTOMER_SERVICE, chatMapper.selectByUuid(csUuid).getScene());
 

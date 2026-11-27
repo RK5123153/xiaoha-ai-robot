@@ -116,8 +116,8 @@ public class CustomerChatService {
                 resolved.provider(), resolved.model(), req.getKbId(), temperature, LogSupport.abbr(question));
 
         // ── 2. 本次请求生效中的采样参数 ──
-        //    ⚠️ 必须从模型默认选项 mutate 一份再改(见 PromptOptionsSupport 的说明):
-        //    new 一个空 ChatOptions 会把 model / api_key / max_tokens 全丢掉,请求直接废掉。
+        //    ⚠️ 必须从模型默认选项 mutate 一份再改
+        //    (new 一个空 ChatOptions 会把 model / api_key / max_tokens 全丢掉,见 PromptOptionsSupport)。
         ChatOptions options = PromptOptionsSupport.merge(chatModel,
                 router.thinkingBudgetOf(resolved.provider()), temperature, null);
 
@@ -146,8 +146,9 @@ public class CustomerChatService {
     /**
      * 取(并缓存)这个模型对应的 ChatClient。
      *
-     * <p>advisor 链和系统提示词跟默认那个 ChatClient 完全一致(共用 {@code ChatClientConfig} 里的同一份),
-     * 免得「同一个问题,走这个接口和走 /v2/ai 的日志格式不一样」。
+     * <p>advisor 链跟默认那个 ChatClient 一致(共用 {@code ChatClientConfig#defaultAdvisors}),
+     * 但<b>系统提示词不一样</b>:用 {@code composeSystem(CUSTOMER_ROLE)} 把身份换成客服角色、只保留共用的格式规则,
+     * 免得「同一个问题,走这个接口和走 /v2/ai 的输出格式不一样」。
      */
     private ChatClient clientOf(Resolved resolved, ChatModel chatModel) {
         return clients.computeIfAbsent(resolved.provider() + ":" + resolved.model(),

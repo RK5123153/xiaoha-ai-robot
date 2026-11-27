@@ -37,7 +37,7 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      * 按 uuid 查<b>未删除</b>的会话 —— 走唯一索引 {@code uk_chat_uuid}。
      *
      * <p>和 {@link #selectByUuid} 的区别只在一个 {@code deleted = false}:
-     * 详情/历史接口用它,会话列表({@code listRecent})也不显示软删的会话 —— 两边口径一致。
+     * 详情/历史接口用它,会话列表({@code listLatestChats})也不显示软删的会话 —— 两边口径一致。
      *
      * @param uuid 会话 uuid
      * @return 查不到(或已软删)返回 null
@@ -59,8 +59,8 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      *
      * <p>⚠️ <b>按 scene 过滤</b>:侧边栏「历史对话」只列普通聊天({@code chat}),
      * AI 客服的会话({@code customer_service})不该混进来。
-     * 现在所有会话都是 {@code chat},所以这一条暂时看不出差别 ——
-     * 等 AI 客服那部分落地、开始往 t_chat 里写别的场景,它就是必需的隔离了。
+     * 现在所有会话都是 {@code chat}(客服问答那条路径是无状态的、不写 t_chat),
+     * 所以这一条暂时看不出差别 —— 等开始往 t_chat 里写别的场景,它就是必需的隔离了。
      *
      * <p>⚠️ <b>配套索引</b>(新环境建表时带上):
      * <pre>

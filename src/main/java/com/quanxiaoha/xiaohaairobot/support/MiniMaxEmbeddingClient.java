@@ -162,7 +162,7 @@ public class MiniMaxEmbeddingClient implements EmbeddingClient {
         if (texts == null || texts.isEmpty()) {
             return List.of();
         }
-        // 空串送过去没意义(厂商会算出一堆垃圾向量),直接过滤掉
+        // 空串也照样送过去(条数必须和入参一一对应,否则下面的维度校验会错位);要滤请在调用方做
         List<String> payloadTexts = new ArrayList<>(texts.size());
         for (String text : texts) {
             payloadTexts.add((text == null) ? "" : text);

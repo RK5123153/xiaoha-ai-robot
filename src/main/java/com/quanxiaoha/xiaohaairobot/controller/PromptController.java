@@ -79,7 +79,8 @@ public class PromptController {
     }
 
     /**
-     * MessageType 四种角色的说明书 —— {@code tool}(工具角色)本项目还没接函数调用,这里只作概念说明。
+     * MessageType 四种角色的说明书 —— {@code tool}(工具角色)本项目在 {@code /v2/ai/**} 上已接入
+     * ({@code ?tools=datetime,weather}),但这条说明书路径不带工具,这里只作概念说明。
      */
     @GetMapping("/roles")
     public List<PromptSupport.RoleDoc> roles() {
@@ -101,13 +102,11 @@ public class PromptController {
         ChatModel chatModel = router.chatModelOf(r);
 
         ChatResponse response = chatModel.call(buildPrompt(chatModel, r, message, system, temperature, maxTokens));
-        // 把完整回答打进日志(直连 ChatModel 的路径没有 advisor 链,只能在这里打)
         StreamAnswerLogger.logComplete(response);
-        // 正文取 getResults() 的最后一个(Anthropic 非流式下思考 Generation 排在前面)
+        // 正文取 getResults() 的最后一个(Anthropic 非流式下思考 Generation 排在前面);
+        // 正文为空(多半是思考链把 max_tokens 吃光了)时 requireAnswer 直接抛异常,
+        // 不返回空串 —— 前端拿到空串只会看到一个空气泡。
         String answer = ChatContentSupport.requireAnswer(response);
-
-        // 正文为空 = 思考链把 max_tokens 吃光了(stop_reason=max_tokens)。
-        // 这种情况下返回空串前端只能看到空气泡,不如直接报错说清楚。
         return answer;
     }
 

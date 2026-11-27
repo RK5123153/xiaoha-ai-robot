@@ -130,7 +130,7 @@ public final class ChatContentSupport {
     /**
      * 取正文;正文为空时直接抛异常。
      *
-     * <p>⚠️ 分层取舍:support 层抛 HTTP 异常。本项目所有控制器的错误出口都是 {@code ResponseStatusException},统一在这里抛,错误形状才一致。
+     * <p>⚠️ 分层取舍:support 层抛 HTTP 异常。模型调用这条链路的错误出口统一是 {@code ResponseStatusException}(全局 advice 会把 {@code BizException} 也转成同一种形状),统一在这里抛,错误形状才一致。
      *
      * @param cr 模型响应
      * @return 正文(非空)

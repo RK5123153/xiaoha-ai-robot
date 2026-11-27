@@ -19,7 +19,6 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class RenameChatRspVO {
 
-    /** 会话 ID */
     private Long id;
 
     /** 实际入库的摘要(已被截断到列宽以内) */

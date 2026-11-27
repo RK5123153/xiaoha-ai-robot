@@ -106,8 +106,6 @@ public class CustomerServiceProperties {
          *
          * <p>⚠️ <b>换 provider 就得换数据库列的维度</b>:
          * 百炼 {@code text-embedding-v3} 是 1024 维,MiniMax {@code embo-01} 是 1536 维(还不支持降维)。
-         * 应用启动时会拿库里的真实维度和 {@link #dimensions} 核对,对不上直接启动失败
-         * (见 {@code VectorStoreDimensionCheck})。
          *
          * <p>⚠️ <b>两个 provider 不能同时用</b>:向量维度不一样,混着写进同一列会炸。
          */
@@ -277,7 +275,6 @@ public class CustomerServiceProperties {
          * 问得对的那块 0.13~0.24、同一问题里问不着的块 0.43~0.56、
          * 完全无关的问题 0.58 起 —— 0.4 正好落在中间的缝隙里。
          * 换模型或换语料风格都要重新量一遍。
-         * ⚠️ 换 embedding 模型或知识库内容风格变了,这个值得重新调。
          */
         private double maxDistance = 0.4D;
 

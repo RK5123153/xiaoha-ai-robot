@@ -173,11 +173,9 @@ public class ChatSupport {
      * @param chatId 会话 ID(流结束后把正文写回它的记忆)
      */
     public SseEmitter stream(List<Message> history, String system, String message, List<Object> tools, String chatId) {
-        // 整条流的总时限(app.sse-timeout-ms,默认 5 分钟)
+        // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
         SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
 
-        // ⚠️ token 计数只在最后一个 chunk 才填全,中间 chunk 的 usage 全是 0 ——
-        //    这里只保留「最后一个带 usage 的 chunk」的元信息,流结束时一次性用掉。
         AtomicReference<TurnMeta> metaRef = new AtomicReference<>();
         Flux<ChatResponse> flux = spec(history, system, message, tools).stream().chatResponse()
                 .doOnNext(cr -> metaRef.set(keepUsage(metaRef.get(), metaOf(cr))));

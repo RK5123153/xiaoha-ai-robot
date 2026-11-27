@@ -1,7 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
 /**
- * 日志小工具 —— 长文本截断,统一 6 个控制器各自一份的 {@code abbr()} 实现。
+ * 日志小工具 —— 长文本截断,统一各处重复的 {@code abbr()} 实现(以前是各控制器各写一份)。
  */
 public final class LogSupport {
 

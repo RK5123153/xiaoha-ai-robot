@@ -16,8 +16,9 @@ import com.quanxiaoha.xiaohaairobot.utils.CursorResponse;
 /**
  * 对话业务 —— 「会话生命周期」的入口(新建对话等)。
  *
- * <p>⚠️ 和 {@link ChatSessionService} 的分工:那个管<b>归档</b>(每轮对话结束后写 PostgreSQL),
- * 本接口管<b>建会话</b>(前端点「开启新对话」时先建会话头)。
+ * <p>⚠️ 和 {@link ChatSessionService} 的分工:那个管<b>归档本身</b>(每轮对话结束后写 PostgreSQL,
+ * 以及归档侧的查询和回滚),本接口管<b>会话生命周期</b>(建会话 + 查历史 + 列表 + 重命名 + 删除 + 回滚),
+ * 读写归档都走它。
  */
 public interface ChatService {
 

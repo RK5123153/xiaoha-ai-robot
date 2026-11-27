@@ -68,7 +68,7 @@ public class TokenUsageAdvisor implements CallAdvisor, StreamAdvisor {
 
     @Override
     public int getOrder() {
-        // 0 = 最早执行,放在所有其他 advisor 之前 —— 单纯记录,不改内容
+        // 0 = 默认档位:比 StreamAnswerAdvisor(99)靠外,但比 CustomerServiceAdvisor(HIGHEST_PRECEDENCE + 100)靠内 —— 单纯记录,不改内容
         return 0;
     }
 

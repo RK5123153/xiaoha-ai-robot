@@ -68,8 +68,7 @@ public class PromptTemplateRegistry {
             if (filename == null) {
                 continue;
             }
-            // 只认 .st / .txt 两种纯文本模板
-            if (!filename.endsWith(".st") && !filename.endsWith(".txt")) {
+                if (!filename.endsWith(".st") && !filename.endsWith(".txt")) {
                 continue;
             }
             String name = filename.substring(0, filename.lastIndexOf('.'));
@@ -189,8 +188,7 @@ public class PromptTemplateRegistry {
     /**
      * 把定界符写法翻译成「起始符 + 结束符」两个字符(具名预设 curly / angle / square / hash,或任意两个不同的字符)。
      *
-     * <p>⚠️ 起始符和结束符不能是同一个字符:StringTemplate 不支持 {@code @@lang@@} 这种写法,
-     * 会直接抛「template string is not valid」。
+     * <p>⚠️ 起始符和结束符不能是同一个字符(理由见类注释)。
      */
     static char[] resolveDelimiters(String spec) {
         return switch (spec) {

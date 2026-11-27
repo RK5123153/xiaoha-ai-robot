@@ -100,7 +100,7 @@ public class AiModelCatalogService implements ModelCatalog {
     }
 
     /**
-     * 按模型 ID(code)找一行 —— 供 {@code ?model=} 路由用。
+     * 按模型 ID(code)找一行 —— 目前没有调用方({@code ?model=} 的路由走 {@code ChatModelRouter} 自己的清单查找)。
      *
      * <p>只认「启用」的模型:停用的模型不该还能被调起来。
      *

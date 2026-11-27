@@ -44,7 +44,7 @@ public class ChatMemoryOperations {
      * 读某个会话的记忆窗口,并转成「人能看懂」的形状(role + content)。
      *
      * <p>这是<b>模型这一轮实际看到的上下文</b>(滑动窗口里最近的那些消息)——
-     * 和 {@code GET /v2/ai/chats/{uuid}} 返回的 PostgreSQL 完整归档不是一回事:
+     * 和 {@code GET /v13/chats/{uuid}} 返回的 PostgreSQL 完整归档不是一回事:
      * 归档是全量历史,记忆窗口只留最近 N 条。
      *
      * @param conversationId 会话 ID

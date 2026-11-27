@@ -141,7 +141,7 @@ class ChatSessionServiceTests {
             ChatSessionService service = service(session);
 
             // ⚠️ t_chat.summary 是 varchar(60):不截断就会插入失败,而归档失败是静默的
-            //    (见 ChatSupport#archive,只记一条 WARN)—— 整轮对话会悄悄丢掉
+            //    (见 ChatTurnRecorder#record,只记一条 WARN)—— 整轮对话会悄悄丢掉
             String longMessage = "讲个很长的故事吧".repeat(50);
             service.record(testUuid, longMessage, "好",
                     new TurnMeta("deepseek-chat", 10), ChatSessionService.STATUS_COMPLETED);

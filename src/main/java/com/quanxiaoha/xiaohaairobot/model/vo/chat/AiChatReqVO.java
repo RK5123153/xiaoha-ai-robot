@@ -50,8 +50,8 @@ public class AiChatReqVO {
      * <p>取值规则和别处的 {@code ?model=} 一致(见 {@code ChatModelRouter}):provider 名 / 别名 /
      * 数据库模型清单({@code t_ai_model})里的 code / 完整的模型 ID 都认。
      *
-     * <p>⚠️ 不传 = 走默认 provider 的默认模型,<b>不是报错</b> —— 前端模型选择器还没接上时,
-     * 这个接口照样能用(教程里写的是 {@code @NotBlank},这里放宽成「可空」更贴合本项目的路由规则)。
+     * <p>⚠️ 不传 = 走默认 provider 的默认模型,<b>不是报错</b> —— 前端不传 model 这个接口照样能用
+     * (教程里写的是 {@code @NotBlank},这里放宽成「可空」更贴合本项目的路由规则)。
      */
     private String modelName;
 
