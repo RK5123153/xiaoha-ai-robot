@@ -45,6 +45,17 @@ public class ChatDO {
     /** 用户 ID(本项目还没接鉴权,一律留 null) */
     private Long userId;
 
+    /**
+     * 会话场景 —— {@code chat}=普通聊天,{@code customer_service}=AI 客服。
+     *
+     * <p>⚠️ <b>列是 {@code NOT NULL DEFAULT 'chat'},但应用侧一律显式写</b>:
+     * 靠数据库默认值兜底的话,哪天默认值改了或者插错了列,场景就悄悄变了,
+     * 而场景变了会话列表就串了(AI 客服的会话混进普通聊天的侧边栏)。
+     *
+     * <p>取值见 {@code ChatSessionService#SCENE_CHAT} / {@code SCENE_CUSTOMER_SERVICE}。
+     */
+    private String scene;
+
     /** 会话摘要(默认取首条提问的前若干字) */
     private String summary;
 

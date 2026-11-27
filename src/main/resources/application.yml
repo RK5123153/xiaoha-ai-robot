@@ -17,6 +17,16 @@ spring:
     import:
       - classpath:application-models.yml
 
+  # 文件上传(Markdown 问答文件等)
+  servlet:
+    multipart:
+      # ⚠️ 容器这一层要比 app.customer-service.max-file-size(10MB)大一点:
+      #    留出的余量让应用层的检查先命中,用户拿到的是「文件超过 10MB 上限」,
+      #    而不是容器抛的 MaxUploadSizeExceededException(那个提示笼统,用户不知道怎么改)。
+      max-file-size: 12MB
+      # 请求整体上限:比单文件大,给 multipart 边界和其它字段留点空间
+      max-request-size: 16MB
+
   # 关闭 Spring AI 各 capability 的自动装配(空串 ≠ 任何 provider 值 → 不激活)。
   ai:
     model:
@@ -157,6 +167,54 @@ app:
   # 点赞/点踩的落盘路径(JSONL,一行一条)
   feedback:
     storage-path: ./data/feedback/feedback.jsonl
+
+  # AI 智能客服 —— 知识库问答文件的上传
+  customer-service:
+    # Markdown 问答文件的存储根目录(相对路径按进程工作目录解析)
+    # ⚠️ 库里存的是<b>相对这个目录</b>的路径 —— 换机器、换部署目录时只要改这一处,库里的记录不用动。
+    md-storage-path: ./data/customer-service/md
+    # 单个文件大小上限(字节,10MB)
+    # ⚠️ 这个值要<b>比</b> spring.servlet.multipart.max-file-size 小:
+    #    容器先拦下来的话,用户只看到一句笼统的「上传失败」;留点余量让应用层的检查先命中,
+    #    提示才是「文件超过 10MB 上限」这种能照着改的。
+    max-file-size: 10485760
+
+    # ─── 向量化(embedding)───
+    # ⚠️ dimensions 必须和数据库 t_vector_store.embedding 列的真实维度一致,
+    #    对不上插入向量会报 "expected N dimensions, not M"。
+    #    应用启动时会核对一次,对不上直接启动失败(见 VectorStoreDimensionCheck)。
+    #    当前用的是 MiniMax embo-01 —— 实测固定 1536 维,不支持降维。
+    embedding:
+      # ⚠️ 和 chat 模型的 base-url 不是一回事:chat 走 /anthropic 兼容端点,embedding 走原生 /v1/embeddings
+      base-url: https://api.minimaxi.com
+      api-key: ${MINIMAX_API_KEY:}
+      model: embo-01
+      dimensions: 1536
+      # 一次最多送多少条文本
+      batch-size: 32
+      timeout-seconds: 60
+
+    # ─── 切分 + 异步向量化 ───
+    vectorize:
+      # ⚠️ embedding 按量计费,而且每个文件都要等它跑完才进得了检索 —— 按需打开
+      enabled: true
+      # 多久去领一次待处理的文件
+      poll-interval-ms: 15000
+      # 一轮最多领几个任务
+      task-batch-size: 2
+      # 单个块的最大字符数(中文按字符算)
+      chunk-chars: 500
+      # 相邻块的重叠字符数 —— 别设成 0:用户的问句常落在两块之间,重叠能明显提高召回
+      chunk-overlap-chars: 80
+      # 小于这个字符数的块会并到下一块(避免碎块)
+      min-chunk-chars: 50
+      # 检索时取几条
+      top-k: 5
+      # 余弦距离阈值 —— 超过它的命中直接丢掉,不喂给模型。
+      # ⚠️ 向量检索永远会返回 top-k,哪怕一条都不相关;不相关的块塞进提示词,
+      #    模型会拿它当依据编答案 —— 那种带「据知识库」样子的胡话比老实说「没查到」危险得多。
+      # 相关的知识块一般在 0.2~0.7,无关的在 0.9 以上。换了 embedding 模型值得重新调。
+      max-distance: 0.85
 
   # MCP 客户端的补充配置
   mcp:

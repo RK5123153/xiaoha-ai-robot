@@ -40,6 +40,11 @@ public class ChatSessionService {
     /** 角色:助手回答 */
     public static final String ROLE_ASSISTANT = "assistant";
 
+    /** 会话场景:普通聊天 —— 侧边栏「历史对话」列的就是这一类 */
+    public static final String SCENE_CHAT = "chat";
+    /** 会话场景:AI 客服(表上的取值约定,目前后端还没用到) */
+    public static final String SCENE_CUSTOMER_SERVICE = "customer_service";
+
     /** 状态:本轮正常完成 */
     public static final String STATUS_COMPLETED = "completed";
     /** 状态:模型没吐出正文(思考链吃光 max_tokens,或流被掐断) */
@@ -186,6 +191,8 @@ public class ChatSessionService {
     private void insertChatRow(String uuid, String summary, String model) {
         chatMapper.insert(ChatDO.builder()
                 .uuid(uuid)
+                // ⚠️ scene 显式写,不靠数据库默认值兜底:场景错了会话列表就串了
+                .scene(SCENE_CHAT)
                 .summary(summary)
                 .model(model)
                 .webSearch(false)
@@ -204,10 +211,12 @@ public class ChatSessionService {
     /**
      * 列出最近更新的会话(未删除)—— 会话列表的第一页。
      *
+     * <p>只列<b>普通聊天</b>(scene=chat)的会话:AI 客服那些是另一个场景,不该混在侧边栏里。
+     *
      * @param limit 最多返回多少条
      */
     public List<ChatDO> listChats(int limit) {
-        return chatMapper.listLatestChats(limit);
+        return chatMapper.listLatestChats(SCENE_CHAT, limit);
     }
 
     /**
@@ -221,7 +230,7 @@ public class ChatSessionService {
         // ⚠️ 用 OffsetDateTime 而不是 Instant 传给 JDBC:pgjdbc 对 Instant 的处理各版本不一,
         //    OffsetDateTime 明确映射成 timestamptz,不做任何时区转换。
         OffsetDateTime cursor = cursorTime.atOffset(ZoneOffset.UTC);
-        return chatMapper.listChatsBefore(cursor, cursorId, limit);
+        return chatMapper.listChatsBefore(SCENE_CHAT, cursor, cursorId, limit);
     }
 
     /**

@@ -1,0 +1,204 @@
+package com.quanxiaoha.xiaohaairobot.service;
+
+import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.util.StrUtil;
+import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
+import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
+import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
+import com.quanxiaoha.xiaohaairobot.exception.BizException;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
+import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
+import com.quanxiaoha.xiaohaairobot.utils.Response;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.util.List;
+
+/**
+ * AI 智能客服业务实现 —— Markdown 问答文件的上传。
+ *
+ * <p>处理链路:校验 → 落盘(顺带算 hash、判二进制)→ 判重 → 入库。
+ *
+ * <p>⚠️ <b>落盘和入库之间有回滚</b>:入库失败要把刚写的文件删掉,反之亦然。
+ * 两边对不上(有文件没记录 / 有记录没文件)都是「谁也管不着」的孤儿数据 ——
+ * 前者会在磁盘上越攒越多,后者会让向量化线程拿着一个不存在的文件去干活。
+ */
+@Service
+@Slf4j
+public class CustomerServiceImpl implements CustomerService {
+
+    /** 允许的扩展名(小写,不含点)—— 只认 Markdown */
+    private static final String MARKDOWN_EXTENSION = "md";
+
+    /** 问答文件 Mapper */
+    private final AiCustomerServiceMdStorageMapper mapper;
+
+    /** 文件落盘仓库 */
+    private final MarkdownFileStore fileStore;
+
+    /** 单文件大小上限(字节) */
+    private final long maxFileSize;
+
+    public CustomerServiceImpl(AiCustomerServiceMdStorageMapper mapper,
+                               MarkdownFileStore fileStore,
+                               CustomerServiceProperties properties) {
+        this.mapper = mapper;
+        this.fileStore = fileStore;
+        this.maxFileSize = properties.getMaxFileSize();
+    }
+
+    @Override
+    public Response<MdUploadRspVO> uploadMarkdownFile(MultipartFile file) {
+        // ── 1. 校验 ──────────────────────────────────────────────
+        if (file == null || file.isEmpty()) {
+            throw new BizException(ResponseCodeEnum.UPLOAD_FILE_EMPTY);
+        }
+        // 原始文件名:去掉首尾空白;空的话当「没传文件」
+        String originalFileName = StrUtil.trim(file.getOriginalFilename());
+        if (StrUtil.isBlank(originalFileName)) {
+            throw new BizException(ResponseCodeEnum.UPLOAD_FILE_EMPTY);
+        }
+        if (!isMarkdown(originalFileName)) {
+            throw new BizException(ResponseCodeEnum.ONLY_SUPPORT_MARKDOWN);
+        }
+        long fileSize = file.getSize();
+        if (fileSize > maxFileSize) {
+            throw new BizException(ResponseCodeEnum.UPLOAD_FILE_TOO_LARGE);
+        }
+
+        // ── 2. 落盘(一次读盘:算 SHA-256 + 判二进制 + 写文件)────────
+        MarkdownFileStore.StoredMarkdown stored;
+        try {
+            stored = fileStore.store(file);
+        } catch (IOException e) {
+            log.error("[customer-service] Markdown 文件落盘失败:{}", originalFileName, e);
+            throw new BizException(ResponseCodeEnum.UPLOAD_FILE_FAILED);
+        }
+
+        // ⚠️ 内容不是文本(把二进制改了个 .md 后缀传上来的)—— 刚写的文件得删掉,
+        //    不然知识库目录里躺着一个谁也用不了的二进制文件。
+        if (!stored.textLike()) {
+            fileStore.delete(stored.relativePath());
+            throw new BizException(ResponseCodeEnum.MD_FILE_NOT_TEXT);
+        }
+
+        // ── 3. 判重(按内容 hash,不是按文件名)────────────────────
+        //    ⚠️ 判重放在落盘之后:为了算 hash 得先把内容过一遍,而 MultipartFile 的流
+        //    读两遍不一定都安全(取决于容器怎么存临时文件)。先落盘再查库,
+        //    只用一遍流,代价是重复上传会白写一次文件 —— 重复是少数情况,这个取舍划算。
+        AiCustomerServiceMdStorageDO duplicated = mapper.selectByFileHash(stored.sha256());
+        if (duplicated != null) {
+            fileStore.delete(stored.relativePath());
+            log.warn("[customer-service] Markdown 文件重复上传,已拒:{} (已有记录 id={})",
+                    originalFileName, duplicated.getId());
+            throw new BizException(ResponseCodeEnum.MD_FILE_DUPLICATED);
+        }
+
+        // ── 4. 入库 ──────────────────────────────────────────────
+        //    ⚠️ create_time / update_time 不填:表上有 DEFAULT CURRENT_TIMESTAMP,
+        //    update_time 还有触发器自动维护。自己填反而可能填错(时区、精度)。
+        AiCustomerServiceMdStorageDO record = AiCustomerServiceMdStorageDO.builder()
+                .originalFileName(originalFileName)
+                .newFileName(stored.newFileName())
+                // 存相对路径:根目录配在 yml 里,换机器只要改配置
+                .filePath(stored.relativePath())
+                .fileSize(stored.size())
+                .fileHash(stored.sha256())
+                // 只到「待处理」为止 —— 切分和向量化是异步线程的活
+                .status(AiCustomerServiceMdStatusEnum.PENDING.getCode())
+                // 所属知识库留 null = 默认知识库(表上 kb_id 可空,FK 是 ON DELETE SET NULL)
+                .kbId(null)
+                // 上传人留 null:本项目还没接鉴权
+                .userId(null)
+                .deleted(false)
+                .build();
+        try {
+            mapper.insert(record);
+        } catch (RuntimeException e) {
+            // ⚠️ 入库失败 → 把刚写的文件删掉,别留孤儿文件
+            fileStore.delete(stored.relativePath());
+            log.error("[customer-service] Markdown 文件入库失败:{}", originalFileName, e);
+            throw new BizException(ResponseCodeEnum.UPLOAD_FILE_FAILED);
+        }
+
+        log.info("[customer-service] Markdown 问答文件上传成功:{} -> {} ({} 字节, id={})",
+                originalFileName, stored.relativePath(), stored.size(), record.getId());
+        return Response.success(MdUploadRspVO.of(record));
+    }
+
+    @Override
+    public Response<MdFileListRspVO> listFiles(MdFileListReqVO req) {
+        MdFileListReqVO query = (req == null) ? new MdFileListReqVO() : req;
+        int page = query.pageOrDefault();
+        int size = query.sizeOrDefault();
+        int offset = (page - 1) * size;
+
+        List<AiCustomerServiceMdStorageDO> rows =
+                mapper.listFiles(query.getKbId(), query.getStatus(), size, offset);
+        long total = mapper.countFiles(query.getKbId(), query.getStatus());
+
+        List<MdFileVO> files = rows.stream().map(MdFileVO::of).toList();
+        log.info("[customer-service] 文件列表 page={} size={} 返回 {} 条(共 {} 条)", page, size, files.size(), total);
+        return Response.success(MdFileListRspVO.builder()
+                .files(files)
+                .total(total)
+                .page(page)
+                .size(size)
+                .build());
+    }
+
+    @Override
+    public Response<Boolean> updateRemark(MdRemarkReqVO req) {
+        // ⚠️ 只改 remark 一列:别用 updateById —— 它按实体里非 null 的字段拼 SET,
+        //    哪天有人顺手多填一个字段,没打算改的值也一起被覆盖了。
+        int affected = mapper.updateRemark(req.getId(), req.getRemark());
+        if (affected == 0) {
+            throw new BizException(ResponseCodeEnum.MD_FILE_NOT_FOUND);
+        }
+        log.info("[customer-service] 改备注 id={}", req.getId());
+        return Response.success(Boolean.TRUE);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Response<Boolean> deleteFile(MdDeleteReqVO req) {
+        AiCustomerServiceMdStorageDO record = mapper.selectById(req.getId());
+        if (record == null) {
+            throw new BizException(ResponseCodeEnum.MD_FILE_NOT_FOUND);
+        }
+        // ⚠️ 删文件行:它下面的向量靠外键 ON DELETE CASCADE 一起清掉
+        int affected = mapper.deleteById(req.getId());
+        if (affected == 0) {
+            throw new BizException(ResponseCodeEnum.MD_FILE_NOT_FOUND);
+        }
+        // ⚠️ 磁盘上的文件是应用侧删的(数据库管不了文件系统)。
+        //    删不掉也不能让整个请求失败 —— 库里已经没这行了,磁盘上留个文件只是占地方,
+        //    记一条 WARN 就行。
+        if (record.getFilePath() != null) {
+            fileStore.delete(record.getFilePath());
+        }
+        log.info("[customer-service] 删除问答文件 id={} name={}", req.getId(), record.getOriginalFileName());
+        return Response.success(Boolean.TRUE);
+    }
+
+    /**
+     * 是不是 Markdown 文件 —— 只看扩展名。
+     *
+     * <p>⚠️ <b>不看 Content-Type</b>:浏览器对 {@code .md} 的 MIME 类型五花八门
+     * ({@code text/markdown}、{@code text/plain}、{@code application/octet-stream} 都见过),
+     * 拿它当判据会把正常的上传拦下来。是不是二进制由 {@link MarkdownFileStore} 按内容判定。
+     */
+    private static boolean isMarkdown(String fileName) {
+        return MARKDOWN_EXTENSION.equalsIgnoreCase(FileUtil.extName(fileName));
+    }
+}

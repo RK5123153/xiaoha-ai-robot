@@ -70,6 +70,7 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
      * @param chatUuid 会话 uuid
      * @param limit    最多取多少条
      * @return 消息列表(<b>新的在前</b>);调用方要「先问后答」得自己把这一页倒过来
+     * @see #listBefore 配套索引(降序复合索引)的说明
      */
     @Select("""
             SELECT id, chat_uuid, content, role, model, web_search, reasoning, status, token_count, create_time
@@ -92,8 +93,12 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
      * <p>⚠️ <b>配套索引</b>(新环境建表时带上):
      * <pre>
      * CREATE INDEX IF NOT EXISTS idx_chat_message_chat_create_id
-     *     ON t_chat_message (chat_uuid, create_time, id);
+     *     ON t_chat_message (chat_uuid, create_time DESC, id DESC);
      * </pre>
+     * ⚠️ <b>列顺序必须带 DESC</b>:排序是 {@code create_time DESC, id DESC},
+     * 降序索引正着扫就是这个顺序,规划器会直接选它 → 行值比较成了索引边界(Index Cond),
+     * 一次扫描出结果。写成升序的话只能反向扫,规划器算出的成本偏高、常常输给
+     * {@code idx_chat_message_create_time},行值比较又退化成 Filter + 排序。
      *
      * @param chatUuid   会话 uuid
      * @param cursorTime 游标的时间锚点(消息的发布时间)

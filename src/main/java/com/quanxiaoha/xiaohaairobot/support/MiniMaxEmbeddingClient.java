@@ -1,0 +1,181 @@
+package com.quanxiaoha.xiaohaairobot.support;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
+import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * MiniMax 原生 embedding 客户端 —— 走 {@code POST {base-url}/v1/embeddings}。
+ *
+ * <p>⚠️ <b>MiniMax 的 embedding 接口不是 OpenAI 兼容的</b>,两个地方都不一样:
+ * <ul>
+ *   <li><b>请求</b>:正文叫 {@code texts}(数组),不是 OpenAI 的 {@code input};
+ *       传 {@code input} 会报 {@code status_code=2013 invalid params, binding: expr_path=texts,
+ *       cause=missing required parameter}(实测)。</li>
+ *   <li><b>响应</b>:向量在 {@code vectors}(二维数组)里,不是 OpenAI 的 {@code data[].embedding}。</li>
+ * </ul>
+ * 所以 Spring AI 的 {@code OpenAiEmbeddingModel} 用不了,只能自己写客户端
+ * (和项目里 {@code TtsClient} / {@code VideoClient} 一个套路)。
+ *
+ * <p>⚠️ <b>HTTP 200 ≠ 成功</b>:业务失败在 {@code base_resp.status_code} 里(0 才算成功),
+ * 和 MiniMax 的其它接口一个毛病。
+ *
+ * <p>⚠️ <b>{@code embo-01} 固定 1536 维,不支持降维</b>(实测传 {@code dimensions=1024} 还是 1536),
+ * 而且厂商只有这一个 embedding 模型 —— 换模型 = 换维度 = 改数据库列。
+ */
+@Component
+public class MiniMaxEmbeddingClient implements EmbeddingClient {
+
+    private static final Logger log = LoggerFactory.getLogger(MiniMaxEmbeddingClient.class);
+
+    /** 复用的 HTTP 客户端(每次调用新建一个 = 每次新建一个连接池) */
+    private final RestClient restClient;
+
+    /** 配置 */
+    private final CustomerServiceProperties.Embedding props;
+
+    /** 实际用的 key(可能是 embedding 自己配的,也可能是借 provider 的) */
+    private final String apiKey;
+
+    public MiniMaxEmbeddingClient(CustomerServiceProperties properties, ModelCatalogProperties catalog) {
+        this.props = properties.getEmbedding();
+        // ⚠️ 没单独配 embedding 的 key → 借 app.models.<provider>.api-key
+        //    (MiniMax 的聊天和 embedding 是同一把 key,别在两个地方维护同一个值)
+        String apiKey = this.props.getApiKey();
+        if ((apiKey == null || apiKey.isBlank()) && catalog != null) {
+            ModelCatalogProperties.ProviderConfig cfg = catalog.getModels().get(this.props.getProvider());
+            if (cfg != null && cfg.getApiKey() != null && !cfg.getApiKey().isBlank()) {
+                apiKey = cfg.getApiKey();
+            }
+        }
+        this.apiKey = apiKey;
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(Duration.ofSeconds(props.getTimeoutSeconds()));
+        this.restClient = RestClient.builder()
+                .baseUrl(props.getBaseUrl())
+                .defaultHeader("Authorization", "Bearer " + apiKey)
+                .requestFactory(factory)
+                .build();
+    }
+
+    @Override
+    public List<float[]> embed(List<String> texts) {
+        return embed(texts, "db");
+    }
+
+    @Override
+    public List<float[]> embedQuery(String question) {
+        // ⚠️ type=query:厂商对「用户查询」和「入库文档」用不同的编码方式
+        return embed((question == null) ? List.of() : List.of(question), "query");
+    }
+
+    /**
+     * @param texts 要向量化的文本
+     * @param type  {@code db}=入库文档 / {@code query}=用户查询
+     */
+    private List<float[]> embed(List<String> texts, String type) {
+        if (texts == null || texts.isEmpty()) {
+            return List.of();
+        }
+        // 空串送过去没意义(厂商会算出一堆垃圾向量),直接过滤掉
+        List<String> payloadTexts = new ArrayList<>(texts.size());
+        for (String text : texts) {
+            payloadTexts.add((text == null) ? "" : text);
+        }
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", props.getModel());
+        // ⚠️ 是 texts 不是 input
+        payload.put("texts", payloadTexts);
+        payload.put("type", type);
+
+        String raw;
+        try {
+            raw = restClient.post()
+                    .uri("/v1/embeddings")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .body(String.class);
+        }
+        catch (RuntimeException e) {
+            throw new EmbeddingException("调用 MiniMax embedding 失败:" + e.getMessage(), null, e);
+        }
+        if (raw == null || raw.isBlank()) {
+            throw new EmbeddingException("MiniMax embedding 返回空响应");
+        }
+
+        JsonNode resp = JsonSupport.readTree(raw);
+        if (resp == null) {
+            throw new EmbeddingException("MiniMax embedding 响应不是合法 JSON");
+        }
+
+        // ⚠️ HTTP 200 不代表成功 —— 业务失败在 base_resp.status_code 里
+        JsonNode baseResp = resp.path("base_resp");
+        int statusCode = baseResp.path("status_code").asInt(-1);
+        if (statusCode != 0) {
+            String msg = baseResp.path("status_msg").asText("");
+            log.warn("[embedding] 上游返回失败 statusCode={} msg={} model={}", statusCode, msg, props.getModel());
+            throw new EmbeddingException("MiniMax embedding 失败(status=" + statusCode + "):" + msg, statusCode);
+        }
+
+        JsonNode vectors = resp.path("vectors");
+        if (!vectors.isArray() || vectors.size() != payloadTexts.size()) {
+            throw new EmbeddingException("MiniMax embedding 返回的向量条数不对(要 "
+                    + payloadTexts.size() + " 条,实际 " + vectors.size() + " 条)");
+        }
+
+        List<float[]> result = new ArrayList<>(vectors.size());
+        for (JsonNode node : vectors) {
+            float[] vector = toFloatArray(node);
+            if (vector.length != props.getDimensions()) {
+                // ⚠️ 维度对不上就别往下走了:插进数据库会报 "expected N dimensions, not M",
+                //    在这儿报错至少能说清楚是模型换了还是配置没跟上。
+                throw new EmbeddingException("向量维度对不上:配置 " + props.getDimensions()
+                        + " 维,上游实际返回 " + vector.length + " 维"
+                        + "(换了 embedding 模型的话,数据库的 t_vector_store.embedding 列也得改维度)");
+            }
+            result.add(vector);
+        }
+        log.info("[embedding] 向量化完成 {} 条,model={},维度={}", result.size(), props.getModel(), props.getDimensions());
+        return result;
+    }
+
+    @Override
+    public int dimensions() {
+        return props.getDimensions();
+    }
+
+    @Override
+    public String model() {
+        return props.getModel();
+    }
+
+    /** JSON 数字数组 → float[] */
+    private static float[] toFloatArray(JsonNode node) {
+        if (!node.isArray()) {
+            throw new EmbeddingException("向量不是数组");
+        }
+        float[] vector = new float[node.size()];
+        for (int i = 0; i < vector.length; i++) {
+            vector[i] = (float) node.get(i).asDouble();
+        }
+        return vector;
+    }
+}

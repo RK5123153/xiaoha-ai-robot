@@ -15,6 +15,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
@@ -137,6 +138,27 @@ public class ApiExceptionHandler {
                                                                        HttpServletRequest request) {
         log.warn("[api] {} {} -> 400: {}", request.getMethod(), request.getRequestURI(), ex.getMessage());
         return json(HttpStatus.BAD_REQUEST, body(HttpStatus.BAD_REQUEST, ex.getMessage(), request));
+    }
+
+    /**
+     * 上传文件超过容器的大小上限 —— {@code spring.servlet.multipart.max-file-size}。
+     *
+     * <p>⚠️ <b>单独接住它,不然会掉进兜底 handler 变成 500</b>:
+     * {@code MaxUploadSizeExceededException} 不是 {@code ErrorResponse},兜底那层只给一句
+     * 「服务器内部错误」—— 可这明明是客户端的文件太大了,400 才说得通。
+     *
+     * <p>⚠️ 应用层还有一道更严的检查({@code app.customer-service.max-file-size}),
+     * 容器这层的上限刻意留得更大,就是为了让用户看到「文件超过 10MB 上限」这种能照着改的提示,
+     * 而不是笼统的「上传失败」。
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleMaxUploadSize(MaxUploadSizeExceededException ex,
+                                                                   HttpServletRequest request) {
+        log.warn("[api] {} {} -> 400(上传文件超过大小上限): {}", request.getMethod(), request.getRequestURI(),
+                ex.getMessage());
+        return json(HttpStatus.BAD_REQUEST,
+                withErrorCode(body(HttpStatus.BAD_REQUEST, "上传文件超过大小上限", request),
+                        ResponseCodeEnum.UPLOAD_FILE_TOO_LARGE.getErrorCode()));
     }
 
     /**

@@ -172,7 +172,7 @@ class ChatServiceTests {
             testUuid = rsp.getUuid();
             session.commit();
 
-            assertTrue(session.getMapper(ChatMapper.class).listLatestChats(50).stream()
+            assertTrue(session.getMapper(ChatMapper.class).listLatestChats(ChatSessionService.SCENE_CHAT, 50).stream()
                             .anyMatch(c -> testUuid.equals(c.getUuid())),
                     "新会话应该出现在最近列表里");
         }

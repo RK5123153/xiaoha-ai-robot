@@ -1,0 +1,416 @@
+package com.quanxiaoha.xiaohaairobot.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.quanxiaoha.xiaohaairobot.MybatisTestSupport;
+import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
+import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
+import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
+import com.quanxiaoha.xiaohaairobot.exception.BizException;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
+import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
+import com.quanxiaoha.xiaohaairobot.utils.Response;
+import org.apache.ibatis.session.SqlSession;
+import org.apache.ibatis.session.SqlSessionFactory;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.mock.web.MockMultipartFile;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * {@link CustomerServiceImpl} 的集成测试 —— 连的是真 PostgreSQL,文件落在临时目录。
+ *
+ * <p>验的是「上传一个 Markdown 问答文件」这件事的完整效果:文件落盘、记录入库、状态是「待处理」,
+ * 以及各种该拒的场景真的拒了(拒了之后磁盘上也不能留下孤儿文件)。
+ *
+ * <p>⚠️ 每个用例结束都把造的记录删掉(外键级联把向量一起带走),不污染库里的存量数据。
+ */
+class CustomerServiceTests {
+
+    private static SqlSessionFactory factory;
+
+    /** 文件存储的临时根目录 */
+    @TempDir
+    static Path tempDir;
+
+    /** 本次测试造出来的记录 id(每个用例单独清) */
+    private final List<Long> createdIds = new java.util.ArrayList<>();
+
+    @BeforeAll
+    static void setUp() throws Exception {
+        factory = MybatisTestSupport.sessionFactory();
+    }
+
+    @BeforeEach
+    void resetIds() {
+        createdIds.clear();
+    }
+
+    @AfterEach
+    void cleanUp() {
+        if (createdIds.isEmpty()) {
+            return;
+        }
+        try (SqlSession session = factory.openSession()) {
+            session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .delete(new LambdaQueryWrapper<AiCustomerServiceMdStorageDO>()
+                            .in(AiCustomerServiceMdStorageDO::getId, createdIds));
+            session.commit();
+        } finally {
+            createdIds.clear();
+        }
+    }
+
+    /** 用真 Mapper 搭一个 service(不依赖 Spring 代理,事务由测试自己 commit) */
+    private CustomerService service(SqlSession session, long maxFileSize) {
+        CustomerServiceProperties properties = new CustomerServiceProperties();
+        properties.setMdStoragePath(tempDir.toString());
+        properties.setMaxFileSize(maxFileSize);
+        return new CustomerServiceImpl(
+                session.getMapper(AiCustomerServiceMdStorageMapper.class),
+                new MarkdownFileStore(properties),
+                properties);
+    }
+
+    private static MockMultipartFile mdFile(String name, String content) {
+        return new MockMultipartFile("file", name, "text/markdown",
+                content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("上传 Markdown → 文件落盘 + 记录入库,状态是「待处理」")
+    void uploadSuccess() throws IOException {
+        String content = "# 常见问题\n\n## 实战专栏是视频讲解的吗？\n\n是的。\n";
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+
+            Response<MdUploadRspVO> resp = service.uploadMarkdownFile(mdFile("常见问题.md", content));
+            session.commit();
+
+            MdUploadRspVO vo = resp.getData();
+            assertNotNull(vo, "出参里要带回落库那条记录");
+            assertNotNull(vo.getId(), "主键要回填");
+            assertEquals("常见问题.md", vo.getOriginalFileName());
+            assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), vo.getStatus());
+            assertEquals("待处理", vo.getStatusDesc());
+            assertEquals((long) content.getBytes(StandardCharsets.UTF_8).length, vo.getFileSize());
+            createdIds.add(vo.getId());
+
+            // 库里那一行
+            AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(vo.getId());
+            assertNotNull(record, "记录应该真的入库了");
+            assertEquals("常见问题.md", record.getOriginalFileName());
+            assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), record.getStatus());
+            assertEquals(Boolean.FALSE, record.getDeleted());
+            // ⚠️ create_time / update_time 是数据库默认值填的,应用侧没管
+            assertNotNull(record.getCreateTime(), "create_time 应该有数据库默认值");
+            assertNotNull(record.getUpdateTime(), "update_time 应该有数据库默认值");
+            // kb_id 留 null = 默认知识库
+            assertEquals(null, record.getKbId());
+
+            // 磁盘上那个文件
+            Path stored = tempDir.resolve(record.getFilePath()).normalize();
+            assertTrue(Files.isRegularFile(stored), "文件应该落在 " + record.getFilePath());
+            assertEquals(content, Files.readString(stored, StandardCharsets.UTF_8), "落盘的内容要和上传的一致");
+            // ⚠️ 落盘名是服务端生成的 UUID,不含原始文件名 —— 原始文件名是用户可控的
+            assertFalse(record.getNewFileName().contains("常见问题"), "落盘名不该带用户输入的原始文件名");
+        }
+    }
+
+    @Test
+    @DisplayName("上传同一个文件两次 → 第二次拒掉(按内容 hash 判重),磁盘上不多出文件")
+    void duplicateRejected() throws IOException {
+        String content = "# 重复内容\n\n这是一份已经传过的文件。\n";
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+
+            Response<MdUploadRspVO> first = service.uploadMarkdownFile(mdFile("常见问题.md", content));
+            session.commit();
+            createdIds.add(first.getData().getId());
+
+            long filesBefore = countFiles();
+
+            BizException e = assertThrows(BizException.class,
+                    () -> service.uploadMarkdownFile(mdFile("换个名字.md", content)));
+            assertEquals(ResponseCodeEnum.MD_FILE_DUPLICATED.getErrorCode(), e.getErrorCode());
+            session.commit();
+
+            assertEquals(filesBefore, countFiles(), "被拒的重复上传不该在磁盘上留下文件");
+        }
+    }
+
+    @Test
+    @DisplayName("上传空文件 / 没传文件 → 拒掉")
+    void emptyRejected() {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+
+            BizException e1 = assertThrows(BizException.class,
+                    () -> service.uploadMarkdownFile(new MockMultipartFile("file", "空.md", "text/markdown", new byte[0])));
+            assertEquals(ResponseCodeEnum.UPLOAD_FILE_EMPTY.getErrorCode(), e1.getErrorCode());
+
+            BizException e2 = assertThrows(BizException.class, () -> service.uploadMarkdownFile(null));
+            assertEquals(ResponseCodeEnum.UPLOAD_FILE_EMPTY.getErrorCode(), e2.getErrorCode());
+        }
+    }
+
+    @Test
+    @DisplayName("上传非 .md 文件 → 拒掉")
+    void nonMarkdownRejected() {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+
+            BizException e = assertThrows(BizException.class,
+                    () -> service.uploadMarkdownFile(mdFile("漏洞.pdf", "%PDF-1.4 binary")));
+            assertEquals(ResponseCodeEnum.ONLY_SUPPORT_MARKDOWN.getErrorCode(), e.getErrorCode());
+        }
+    }
+
+    @Test
+    @DisplayName("二进制内容改个 .md 后缀传上来 → 拒掉,而且刚写的文件要被删掉")
+    void binaryContentRejected() throws IOException {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+
+            // ⚠️ 临时目录是 static 的,整个测试类共用一个 —— 别的用例留下的文件也在里面,
+            //    所以只能比「上传前后」的差值,不能断言目录里一个文件都没有。
+            long filesBefore = countFiles();
+
+            // ① 整个文件里有 NUL 字节 —— 典型的二进制
+            byte[] withNul = new byte[]{0x50, 0x4B, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00};
+            BizException e1 = assertThrows(BizException.class,
+                    () -> service.uploadMarkdownFile(
+                            new MockMultipartFile("file", "假的.md", "text/markdown", withNul)));
+            assertEquals(ResponseCodeEnum.MD_FILE_NOT_TEXT.getErrorCode(), e1.getErrorCode());
+
+            // ② ⚠️ 一个 NUL 都没有、但控制字符占满的文件 ——
+            //    只看「文件头」的实现会把这个放过去(小随机文件里没有 NUL 的概率很高),
+            //    靠的是「控制字符占比」这条判据。
+            byte[] allControl = new byte[256];
+            java.util.Arrays.fill(allControl, (byte) 0x01);
+            BizException e2 = assertThrows(BizException.class,
+                    () -> service.uploadMarkdownFile(
+                            new MockMultipartFile("file", "还是假的.md", "text/markdown", allControl)));
+            assertEquals(ResponseCodeEnum.MD_FILE_NOT_TEXT.getErrorCode(), e2.getErrorCode());
+
+            // ③ 混合型:大部分是可打印字符,但控制字符占 10% —— 真实二进制文件的长相
+            byte[] mixed = new byte[1000];
+            java.util.Arrays.fill(mixed, (byte) 'A');
+            for (int i = 0; i < 100; i++) {
+                mixed[i * 10] = 0x01;
+            }
+            BizException e3 = assertThrows(BizException.class,
+                    () -> service.uploadMarkdownFile(
+                            new MockMultipartFile("file", "混合的.md", "text/markdown", mixed)));
+            assertEquals(ResponseCodeEnum.MD_FILE_NOT_TEXT.getErrorCode(), e3.getErrorCode());
+
+            assertEquals(filesBefore, countFiles(), "被拒的二进制上传不该在磁盘上留下文件");
+        }
+    }
+
+    @Test
+    @DisplayName("带少量控制字符的正常文本 → 别误伤(2% 的阈值是给正常文件留的余量)")
+    void textWithFewControlCharsAccepted() throws IOException {
+        // 1000 字节,里面 5 个控制字符(0.5%,远低于 2% 的阈值)
+        byte[] content = new byte[1000];
+        java.util.Arrays.fill(content, (byte) 'A');
+        content[10] = 0x01;
+        content[200] = 0x02;
+        content[400] = 0x03;
+        content[600] = 0x04;
+        content[800] = 0x05;
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            Response<MdUploadRspVO> resp = service.uploadMarkdownFile(
+                    new MockMultipartFile("file", "正常.md", "text/markdown", content));
+            session.commit();
+            createdIds.add(resp.getData().getId());
+            assertEquals(1000, resp.getData().getFileSize());
+        }
+    }
+
+    @Test
+    @DisplayName("文件超过大小上限 → 拒掉")
+    void tooLargeRejected() throws IOException {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 16);
+
+            long filesBefore = countFiles();
+
+            BizException e = assertThrows(BizException.class,
+                    () -> service.uploadMarkdownFile(mdFile("大文件.md", "这".repeat(100))));
+            assertEquals(ResponseCodeEnum.UPLOAD_FILE_TOO_LARGE.getErrorCode(), e.getErrorCode());
+            assertEquals(filesBefore, countFiles(), "超限的文件不该落盘");
+        }
+    }
+
+    @Test
+    @DisplayName("文件名带路径穿越 → 照样能上传,但落盘位置在根目录里(不跳出去)")
+    void pathTraversalContained() throws IOException {
+        String content = "# 穿越测试\n";
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+
+            Response<MdUploadRspVO> resp = service.uploadMarkdownFile(
+                    mdFile("../../../../evil.md", content));
+            session.commit();
+            createdIds.add(resp.getData().getId());
+
+            AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(resp.getData().getId());
+            Path stored = tempDir.resolve(record.getFilePath()).normalize();
+            assertTrue(stored.startsWith(tempDir.normalize()), "落盘路径必须留在存储根目录里,不能被 ../ 带出去");
+            assertTrue(Files.isRegularFile(stored), "文件应该确实落在根目录里");
+        }
+    }
+
+    /** 统计存储目录里的文件数(递归) */
+    private long countFiles() throws IOException {
+        if (!Files.exists(tempDir)) {
+            return 0;
+        }
+        try (var stream = Files.walk(tempDir)) {
+            return stream.filter(Files::isRegularFile).count();
+        }
+    }
+
+    @Test
+    @DisplayName("文件列表 → 能查到刚上传的文件,带处理状态")
+    void listFiles() {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("常见问题.md", """
+                # 常见问题
+                
+                内容
+                """));
+            session.commit();
+            createdIds.add(uploaded.getData().getId());
+
+            MdFileListReqVO req = new MdFileListReqVO();
+            req.setSize(100);
+            Response<MdFileListRspVO> listed = service.listFiles(req);
+            session.commit();
+
+            MdFileListRspVO page = listed.getData();
+            assertNotNull(page);
+            assertTrue(page.getTotal() >= 1, "总数至少 1");
+            assertTrue(page.getFiles().stream()
+                            .anyMatch(f -> uploaded.getData().getId().equals(f.getId())),
+                    "刚上传的文件应该在列表里");
+            // 状态要带上,前端不用再单独查一次
+            MdFileVO found = page.getFiles().stream()
+                    .filter(f -> uploaded.getData().getId().equals(f.getId()))
+                    .findFirst().orElseThrow();
+            assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), found.getStatus());
+            assertEquals("待处理", found.getStatusDesc());
+        }
+    }
+
+    @Test
+    @DisplayName("改备注 → remark 真的改了")
+    void updateRemark() {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("常见问题.md", """
+                # 常见问题
+                
+                内容
+                """));
+            session.commit();
+            createdIds.add(uploaded.getData().getId());
+
+            MdRemarkReqVO req = new MdRemarkReqVO();
+            req.setId(uploaded.getData().getId());
+            req.setRemark("课程咨询常见问题");
+            assertEquals(Boolean.TRUE, service.updateRemark(req).getData());
+            session.commit();
+
+            MdFileListReqVO listReq = new MdFileListReqVO();
+            listReq.setSize(100);
+            MdFileVO found = service.listFiles(listReq).getData().getFiles().stream()
+                    .filter(f -> uploaded.getData().getId().equals(f.getId()))
+                    .findFirst().orElseThrow();
+            assertEquals("课程咨询常见问题", found.getRemark());
+        }
+    }
+
+    @Test
+    @DisplayName("改不存在的文件 → 报错(业务异常码 20009)")
+    void updateRemarkNotFound() {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            MdRemarkReqVO req = new MdRemarkReqVO();
+            req.setId(999999999L);
+            req.setRemark("x");
+            BizException e = assertThrows(BizException.class, () -> service.updateRemark(req));
+            assertEquals(ResponseCodeEnum.MD_FILE_NOT_FOUND.getErrorCode(), e.getErrorCode());
+        }
+    }
+
+    @Test
+    @DisplayName("删除文件 → 库里的行没了,磁盘上的文件也没了")
+    void deleteFile() throws IOException {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("待删除.md", """
+                # 待删除
+                
+                内容
+                """));
+            session.commit();
+            Long id = uploaded.getData().getId();
+
+            // 记下磁盘路径,删完要确认文件真没了
+            AiCustomerServiceMdStorageDO before = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(id);
+            Path onDisk = tempDir.resolve(before.getFilePath());
+            assertTrue(Files.isRegularFile(onDisk), "上传后磁盘上应该有文件");
+
+            MdDeleteReqVO req = new MdDeleteReqVO();
+            req.setId(id);
+            assertEquals(Boolean.TRUE, service.deleteFile(req).getData());
+            session.commit();
+
+            assertNull(session.getMapper(AiCustomerServiceMdStorageMapper.class).selectById(id),
+                    "库里的行应该没了");
+            assertFalse(Files.exists(onDisk), "磁盘上的文件也该没了");
+        }
+    }
+
+    @Test
+    @DisplayName("删除不存在的文件 → 报错")
+    void deleteFileNotFound() {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            MdDeleteReqVO req = new MdDeleteReqVO();
+            req.setId(999999999L);
+            BizException e = assertThrows(BizException.class, () -> service.deleteFile(req));
+            assertEquals(ResponseCodeEnum.MD_FILE_NOT_FOUND.getErrorCode(), e.getErrorCode());
+        }
+    }
+}

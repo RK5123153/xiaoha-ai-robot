@@ -57,23 +57,30 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      * 那一列对老数据不准(实测有会话记 0、实际有 2 条消息)。子查询按 chat_uuid 走索引,
      * 而且只有返回的那几行会算,代价可以忽略。
      *
+     * <p>⚠️ <b>按 scene 过滤</b>:侧边栏「历史对话」只列普通聊天({@code chat}),
+     * AI 客服的会话({@code customer_service})不该混进来。
+     * 现在所有会话都是 {@code chat},所以这一条暂时看不出差别 ——
+     * 等 AI 客服那部分落地、开始往 t_chat 里写别的场景,它就是必需的隔离了。
+     *
      * <p>⚠️ <b>配套索引</b>(新环境建表时带上):
      * <pre>
      * CREATE INDEX IF NOT EXISTS idx_chat_update_id
      *     ON t_chat (update_time DESC, id DESC) WHERE deleted = false;
      * </pre>
      *
+     * @param scene 场景(见 {@code ChatSessionService#SCENE_CHAT})
      * @param limit 最多返回多少条
      */
     @Select("""
-            SELECT c.id, c.uuid, c.summary, c.model, c.web_search, c.create_time, c.update_time,
+            SELECT c.id, c.uuid, c.scene, c.summary, c.model, c.web_search, c.create_time, c.update_time,
                    (SELECT count(*) FROM t_chat_message m WHERE m.chat_uuid = c.uuid) AS message_count
               FROM t_chat c
              WHERE c.deleted = false
+               AND c.scene = #{scene}
              ORDER BY c.update_time DESC, c.id DESC
              LIMIT #{limit}
             """)
-    List<ChatDO> listLatestChats(@Param("limit") int limit);
+    List<ChatDO> listLatestChats(@Param("scene") String scene, @Param("limit") int limit);
 
     /**
      * 列出<b>比游标更早更新</b>的会话 —— 会话列表的下一页。
@@ -82,20 +89,23 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      * PostgreSQL 能把它当成复合索引的<b>边界条件</b>(Index Cond),整个查询是一次
      * {@code Index Scan Backward},不用排序。写成 OR 展开就会退化成 {@code BitmapOr + Sort}。
      *
+     * @param scene      场景(见 {@code ChatSessionService#SCENE_CHAT})
      * @param cursorTime 游标的时间锚点(会话的更新时间)
      * @param cursorId   游标的次序锚点(会话 ID)
      * @param limit      最多返回多少条
      */
     @Select("""
-            SELECT c.id, c.uuid, c.summary, c.model, c.web_search, c.create_time, c.update_time,
+            SELECT c.id, c.uuid, c.scene, c.summary, c.model, c.web_search, c.create_time, c.update_time,
                    (SELECT count(*) FROM t_chat_message m WHERE m.chat_uuid = c.uuid) AS message_count
               FROM t_chat c
              WHERE c.deleted = false
+               AND c.scene = #{scene}
                AND (c.update_time, c.id) < (CAST(#{cursorTime} AS timestamptz), #{cursorId})
              ORDER BY c.update_time DESC, c.id DESC
              LIMIT #{limit}
             """)
-    List<ChatDO> listChatsBefore(@Param("cursorTime") OffsetDateTime cursorTime,
+    List<ChatDO> listChatsBefore(@Param("scene") String scene,
+                                  @Param("cursorTime") OffsetDateTime cursorTime,
                                   @Param("cursorId") long cursorId,
                                   @Param("limit") int limit);
 

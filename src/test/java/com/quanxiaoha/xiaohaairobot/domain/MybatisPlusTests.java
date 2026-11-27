@@ -8,6 +8,7 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.ChatMessageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiModelMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
+import com.quanxiaoha.xiaohaairobot.service.ChatSessionService;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterEach;
@@ -101,6 +102,47 @@ class MybatisPlusTests {
     }
 
     @Test
+    @DisplayName("会话场景 → 列表只列普通聊天,AI 客服的会话不混进侧边栏")
+    void sceneFiltering() {
+        String chatUuid = newUuid();
+        String csUuid = "it-test-" + UUID.randomUUID();
+        try (SqlSession session = factory.openSession()) {
+            ChatMapper chatMapper = session.getMapper(ChatMapper.class);
+
+            chatMapper.insert(ChatDO.builder()
+                    .uuid(chatUuid).scene(ChatSessionService.SCENE_CHAT)
+                    .summary("普通聊天").deleted(false)
+                    .messageCount(0).totalTokens(0).webSearch(false).build());
+            // AI 客服场景的会话
+            chatMapper.insert(ChatDO.builder()
+                    .uuid(csUuid).scene(ChatSessionService.SCENE_CUSTOMER_SERVICE)
+                    .summary("AI 客服会话").deleted(false)
+                    .messageCount(0).totalTokens(0).webSearch(false).build());
+            session.commit();
+
+            // 场景读得回来
+            assertEquals(ChatSessionService.SCENE_CHAT, chatMapper.selectByUuid(chatUuid).getScene());
+            assertEquals(ChatSessionService.SCENE_CUSTOMER_SERVICE, chatMapper.selectByUuid(csUuid).getScene());
+
+            // ⚠️ 列表只列 scene='chat' 的:AI 客服的会话不该出现在普通聊天的侧边栏里
+            List<ChatDO> list = chatMapper.listLatestChats(ChatSessionService.SCENE_CHAT, 100);
+            assertTrue(list.stream().anyMatch(c -> chatUuid.equals(c.getUuid())), "普通会话应该在列表里");
+            assertFalse(list.stream().anyMatch(c -> csUuid.equals(c.getUuid())), "AI 客服的会话不该混进列表");
+
+            // 按另一个场景查,拿到的就是另一批
+            List<ChatDO> csList = chatMapper.listLatestChats(ChatSessionService.SCENE_CUSTOMER_SERVICE, 100);
+            assertTrue(csList.stream().anyMatch(c -> csUuid.equals(c.getUuid())), "换个场景查就该查到它");
+        } finally {
+            // 把 AI 客服那行也清掉(cleanUp 只清 testUuid)
+            try (SqlSession session = factory.openSession()) {
+                session.getMapper(ChatMapper.class)
+                        .delete(new LambdaQueryWrapper<ChatDO>().eq(ChatDO::getUuid, csUuid));
+                session.commit();
+            }
+        }
+    }
+
+    @Test
     @DisplayName("插入消息 → 按 chat_uuid 查出来,顺序和字段都对")
     void insertAndListMessages() {
         String uuid = newUuid();
@@ -170,20 +212,20 @@ class MybatisPlusTests {
                     .messageCount(0).totalTokens(0).webSearch(false).build());
             session.commit();
 
-            assertTrue(chatMapper.listLatestChats(50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
+            assertTrue(chatMapper.listLatestChats(ChatSessionService.SCENE_CHAT, 50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
                     "刚建的会话应该在最近列表里");
 
             assertEquals(1, chatMapper.softDeleteByUuid(uuid));
             session.commit();
 
-            assertFalse(chatMapper.listLatestChats(50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
+            assertFalse(chatMapper.listLatestChats(ChatSessionService.SCENE_CHAT, 50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
                     "软删之后不该再出现在最近列表里");
             // 再删一次没有行可改
             assertEquals(0, chatMapper.softDeleteByUuid(uuid));
 
             assertEquals(1, chatMapper.reviveByUuid(uuid));
             session.commit();
-            assertTrue(chatMapper.listLatestChats(50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
+            assertTrue(chatMapper.listLatestChats(ChatSessionService.SCENE_CHAT, 50).stream().anyMatch(c -> uuid.equals(c.getUuid())),
                     "复活之后应该重新出现在最近列表里");
         }
     }

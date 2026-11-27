@@ -8,6 +8,7 @@ import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.annotation.Pointcut;
 import org.aspectj.lang.reflect.MethodSignature;
 import org.springframework.stereotype.Component;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.lang.reflect.Method;
 import java.util.Arrays;
@@ -102,6 +103,15 @@ public class ApiOperationLogAspect {
     private String safeToJson(Object obj) {
         if (obj == null) {
             return "null";
+        }
+        // ⚠️ MultipartFile 单独处理:交给 Jackson 会把 getBytes() 整个序列化成 base64 ——
+        //    一个 10MB 的文件就是 13MB 的字符串,而且截断是在序列化<b>之后</b>才做的,救不了。
+        //    文件上传接口的入参必须走这条分支。
+        if (obj instanceof MultipartFile file) {
+            return "MultipartFile{name=" + file.getName()
+                    + ", originalFilename=" + file.getOriginalFilename()
+                    + ", size=" + file.getSize()
+                    + ", contentType=" + file.getContentType() + "}";
         }
         try {
             return truncate(JsonUtil.toJsonString(obj));

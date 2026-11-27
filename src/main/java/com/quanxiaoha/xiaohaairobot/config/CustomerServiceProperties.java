@@ -1,0 +1,311 @@
+package com.quanxiaoha.xiaohaairobot.config;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+/**
+ * AI 智能客服的配置 —— 对应 {@code app.customer-service.*}。
+ *
+ * <p>⚠️ 用 {@code @ConfigurationProperties} 而不是 {@code @Value}:这里有一堆值要配,
+ * {@code @Value} 得在每个用到的地方都写一遍 {@code ${...}} 占位符,漏一个就是启动时报错
+ * (占位符没配会原样留在字符串里,更难查)。
+ */
+@Component
+@ConfigurationProperties(prefix = "app.customer-service")
+public class CustomerServiceProperties {
+
+    /**
+     * Markdown 问答文件的存储根目录。
+     *
+     * <p>相对路径按<b>进程工作目录</b>解析(和项目里其它落盘路径一个规矩,
+     * 见 {@code app.media.storage-path} / {@code app.feedback.storage-path})。
+     *
+     * <p>⚠️ 库里存的是<b>相对这个根目录</b>的路径,换机器、换部署目录时只要改这一处配置,
+     * 库里那些记录不用动。
+     */
+    private String mdStoragePath = "./data/customer-service/md";
+
+    /**
+     * 单个文件的大小上限(字节)—— 默认 10MB。
+     *
+     * <p>⚠️ 这个上限要<b>比</b> {@code spring.servlet.multipart.max-file-size} 小:
+     * 容器先拦下来的话抛的是 {@code MaxUploadSizeExceededException},用户只看到一句笼统的
+     * 「上传失败」;留一点余量,让应用层这层的检查先命中,给出「文件超过 10MB 上限」这种
+     * 能照着改的提示。
+     */
+    private long maxFileSize = 10L * 1024 * 1024;
+
+    /** 向量化(embedding)的配置 */
+    private Embedding embedding = new Embedding();
+
+    /** 切分 + 异步向量化的配置 */
+    private Vectorize vectorize = new Vectorize();
+
+    public String getMdStoragePath() {
+        return mdStoragePath;
+    }
+
+    public void setMdStoragePath(String mdStoragePath) {
+        this.mdStoragePath = mdStoragePath;
+    }
+
+    public long getMaxFileSize() {
+        return maxFileSize;
+    }
+
+    public void setMaxFileSize(long maxFileSize) {
+        this.maxFileSize = maxFileSize;
+    }
+
+    public Embedding getEmbedding() {
+        return embedding;
+    }
+
+    public void setEmbedding(Embedding embedding) {
+        this.embedding = embedding;
+    }
+
+    public Vectorize getVectorize() {
+        return vectorize;
+    }
+
+    public void setVectorize(Vectorize vectorize) {
+        this.vectorize = vectorize;
+    }
+
+    /**
+     * 向量化服务(embedding)的配置 —— 对应 {@code app.customer-service.embedding.*}。
+     *
+     * <p>⚠️ <b>{@code dimensions} 必须和 {@code t_vector_store.embedding} 列的真实维度一致</b>:
+     * 对不上时插入向量会直接报 "expected N dimensions, not M"。
+     * 应用启动时会拿库里的真实维度核对一遍,对不上直接启动失败(见 {@code VectorStoreDimensionCheck})——
+     * 总比等到第一份文件向量化时才炸出来强。
+     */
+    public static class Embedding {
+
+        /**
+         * 用哪个 provider 的密钥 —— 没单独配 {@code api-key} 时,
+         * 自动借用 {@code app.models.<provider>.api-key} 的那个。
+         *
+         * <p>⚠️ 这么做的原因:MiniMax 的聊天和 embedding 用的是<b>同一把 key</b>,
+         * 而聊天那把 key 开发环境本来就配了默认值(零配置可跑)。
+         * 要在这儿再抄一遍密钥,就得在两个地方维护同一个值 —— 换 key 时漏改一处,
+         * embedding 就开始 401 了,而聊天还是好的,很难联想到是同一件事。
+         */
+        private String provider = "minimax";
+
+        /**
+         * embedding 服务的根地址。
+         *
+         * <p>⚠️ 和 chat 模型的 base-url <b>不是一回事</b>:chat 走 {@code /anthropic} 兼容端点,
+         * embedding 走 MiniMax 原生的 {@code /v1/embeddings}。
+         */
+        private String baseUrl = "https://api.minimaxi.com";
+
+        /** API key */
+        private String apiKey = "";
+
+        /** 模型 ID(实测 MiniMax 只有 embo-01 一个,固定 1536 维,不支持降维) */
+        private String model = "embo-01";
+
+        /** 向量维度 —— 必须和数据库列一致 */
+        private int dimensions = 1536;
+
+        /** 一次最多送多少条文本(实测厂商有批量上限,分批送更稳) */
+        private int batchSize = 32;
+
+        /** 调用超时(秒)—— embedding 比 chat 快,但厂商偶尔会慢 */
+        private int timeoutSeconds = 60;
+
+        public String getProvider() {
+            return provider;
+        }
+
+        public void setProvider(String provider) {
+            this.provider = provider;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+
+        public String getModel() {
+            return model;
+        }
+
+        public void setModel(String model) {
+            this.model = model;
+        }
+
+        public int getDimensions() {
+            return dimensions;
+        }
+
+        public void setDimensions(int dimensions) {
+            this.dimensions = dimensions;
+        }
+
+        public int getBatchSize() {
+            return batchSize;
+        }
+
+        public void setBatchSize(int batchSize) {
+            this.batchSize = batchSize;
+        }
+
+        public int getTimeoutSeconds() {
+            return timeoutSeconds;
+        }
+
+        public void setTimeoutSeconds(int timeoutSeconds) {
+            this.timeoutSeconds = timeoutSeconds;
+        }
+    }
+
+    /**
+     * 切分 + 异步向量化的配置 —— 对应 {@code app.customer-service.vectorize.*}。
+     */
+    public static class Vectorize {
+
+        /**
+         * 开关。关掉时上传的文件一直停在「待处理」,不会有向量入库。
+         *
+         * <p>⚠️ 生产环境建议<b>按需打开</b>:embedding 是<b>按量计费</b>的,
+         * 而且每个文件都要等它跑完才进得了检索。
+         */
+        private boolean enabled = true;
+
+        /** 轮询间隔(毫秒)—— 多久去领一次待处理的文件 */
+        private long pollIntervalMs = 15_000L;
+
+        /** 一轮最多领几个任务(领太多会占着线程池) */
+        private int taskBatchSize = 2;
+
+        /**
+         * 「向量化中」卡多久算超时(秒)—— 超时的会被放回待处理重新排队。
+         *
+         * <p>⚠️ <b>进程在处理中被杀掉</b>(发版 / 重启 / OOM)时,这一行会永远卡在「向量化中」:
+         * 轮询只挑「待处理」的,谁也不会再碰它 —— 文件永远进不了检索,
+         * 前端只看到一句「向量化中」,没人知道它已经卡死了。
+         *
+         * <p>取值要<b>大于正常处理一个文件的最长时间</b>,不然会抢走别的实例正在处理的任务。
+         * 默认 5 分钟:切分 + 向量化一个几 MB 的文件,正常是几秒到几十秒。
+         */
+        private long staleTaskSeconds = 300L;
+
+        /** 单个 chunk 的最大字符数(中文按字符算) */
+        private int chunkChars = 500;
+
+        /**
+         * 相邻 chunk 的重叠字符数。
+         *
+         * <p>⚠️ <b>别设成 0</b>:用户的问句常落在两块之间(比如「那退款呢」正好接在上一段的末尾),
+         * 不重叠就有一半的概率检索不到那段。重叠一小段(几十到一百字)能显著提高召回。
+         */
+        private int chunkOverlapChars = 80;
+
+        /** 小于这个字符数的 chunk 会被并到下一块(避免碎块) */
+        private int minChunkChars = 50;
+
+        /** 检索时取几条 */
+        private int topK = 5;
+
+        /**
+         * 余弦距离阈值 —— 超过这个值的命中<b>直接丢掉</b>,不喂给模型。
+         *
+         * <p>⚠️ <b>为什么要有阈值</b>:向量检索<b>永远</b>会返回 top-k,哪怕一条都不相关
+         * (「北京今天天气怎么样」在只有 4 条知识的库里也会返回 4 条,距离 0.98~1.01)。
+         * 把这些不相关的块塞进提示词,模型会拿它们当答案依据 —— 编出来的答案还带着
+         * 「据知识库」的样子,比老实说「没查到」危险得多。
+         *
+         * <p>余弦距离越小越像(0 = 完全相同)。0.85 是个经验值:
+         * 相关的知识块一般在 0.2~0.7,无关的在 0.9 以上。
+         * ⚠️ 换 embedding 模型或知识库内容风格变了,这个值得重新调。
+         */
+        private double maxDistance = 0.85D;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public long getPollIntervalMs() {
+            return pollIntervalMs;
+        }
+
+        public void setPollIntervalMs(long pollIntervalMs) {
+            this.pollIntervalMs = pollIntervalMs;
+        }
+
+        public int getTaskBatchSize() {
+            return taskBatchSize;
+        }
+
+        public long getStaleTaskSeconds() {
+            return staleTaskSeconds;
+        }
+
+        public void setStaleTaskSeconds(long staleTaskSeconds) {
+            this.staleTaskSeconds = staleTaskSeconds;
+        }
+
+        public void setTaskBatchSize(int taskBatchSize) {
+            this.taskBatchSize = taskBatchSize;
+        }
+
+        public int getChunkChars() {
+            return chunkChars;
+        }
+
+        public void setChunkChars(int chunkChars) {
+            this.chunkChars = chunkChars;
+        }
+
+        public int getChunkOverlapChars() {
+            return chunkOverlapChars;
+        }
+
+        public void setChunkOverlapChars(int chunkOverlapChars) {
+            this.chunkOverlapChars = chunkOverlapChars;
+        }
+
+        public int getMinChunkChars() {
+            return minChunkChars;
+        }
+
+        public void setMinChunkChars(int minChunkChars) {
+            this.minChunkChars = minChunkChars;
+        }
+
+        public int getTopK() {
+            return topK;
+        }
+
+        public double getMaxDistance() {
+            return maxDistance;
+        }
+
+        public void setMaxDistance(double maxDistance) {
+            this.maxDistance = maxDistance;
+        }
+
+        public void setTopK(int topK) {
+            this.topK = topK;
+        }
+    }
+}
