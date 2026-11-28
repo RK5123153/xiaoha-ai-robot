@@ -41,6 +41,46 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
     AiCustomerServiceMdStorageDO selectByFileHash(@Param("fileHash") String fileHash);
 
     /**
+     * 按内容 MD5 查<b>未删除</b>的记录 —— 「文件检查」接口判秒传用。
+     *
+     * <p>⚠️ <b>为什么不按知识库过滤</b>:内容判重({@link #selectByFileHash})本来就是全局的
+     * —— 同一份内容在库里已经有了一份,再传一遍就是重复(而且会被那条老路直接拒掉)。
+     * 秒传的答案必须和它一致,否则前端被告知「秒传成功」,合并时却又撞上「文件重复」。
+     * 至于文件挂在哪个知识库,是另一回事(前端可以在文件列表里看)。
+     *
+     * <p>⚠️ <b>老的整文件上传记录这一列可能是空的</b>:没记 MD5 的老数据匹配不上,
+     * 享受不到秒传 —— 这是「查不到就当没传过」的保守做法,不会把没传过的文件误判成传过。
+     *
+     * @param fileMd5 文件内容的 MD5(小写十六进制)
+     * @return 查不到返回 null
+     */
+    @Select("""
+            SELECT * FROM t_ai_customer_service_md_storage
+             WHERE file_md5 = #{fileMd5} AND deleted = false
+             ORDER BY id DESC
+             LIMIT 1
+            """)
+    AiCustomerServiceMdStorageDO selectByMd5(@Param("fileMd5") String fileMd5);
+
+    /**
+     * 补记文件的 MD5 —— 老数据(整文件上传时代)这一列是空的,补上之后才能享受秒传。
+     *
+     * <p>⚠️ <b>只在「这一列本来就是空的」时才写</b>:已经有值就原样保留 ——
+     * 免得后到的那个把先记的那个覆盖掉(理论上 MD5 都指向同一份内容,值是一样的,
+     * 但多一次判断就不多一次意外)。
+     *
+     * @param id      文件 ID
+     * @param fileMd5 文件 MD5
+     * @return 影响行数
+     */
+    @Update("""
+            UPDATE t_ai_customer_service_md_storage
+               SET file_md5 = #{fileMd5}
+             WHERE id = #{id} AND file_md5 IS NULL
+            """)
+    int fillMd5(@Param("id") long id, @Param("fileMd5") String fileMd5);
+
+    /**
      * 领取待处理的任务:把「待处理」的文件改成「向量化中」,返回它们的 ID。
      *
      * <p>⚠️ <b>{@code FOR UPDATE SKIP LOCKED} 是多实例部署的关键</b>:

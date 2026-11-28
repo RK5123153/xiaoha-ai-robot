@@ -4,7 +4,9 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.quanxiaoha.xiaohaairobot.MybatisTestSupport;
 import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdUploadedEvent;
@@ -14,6 +16,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
+import com.quanxiaoha.xiaohaairobot.support.FileChunkStore;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
 import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
@@ -118,9 +121,13 @@ class CustomerServiceTests {
     private CustomerService service(SqlSession session, long maxFileSize, VectorStore vectorStore) {
         CustomerServiceProperties properties = new CustomerServiceProperties();
         properties.setMdStoragePath(tempDir.toString());
+        properties.setChunkStoragePath(tempDir.resolve("chunks").toString());
         properties.setMaxFileSize(maxFileSize);
         return new CustomerServiceImpl(
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
+                session.getMapper(AiCustomerServiceFileStorageMapper.class),
+                session.getMapper(FileChunkInfoMapper.class),
+                new FileChunkStore(properties),
                 new MarkdownFileStore(properties),
                 // ⚠️ 向量库用真的(PGvector):删文件时要靠它把这个文件的向量清掉
                 vectorStore,

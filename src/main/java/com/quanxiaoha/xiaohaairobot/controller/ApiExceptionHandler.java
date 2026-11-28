@@ -4,6 +4,7 @@ import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.TypeMismatchException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -110,6 +111,25 @@ public class ApiExceptionHandler {
                 .collect(Collectors.joining("; "));
         log.warn("[api] {} {} -> 400 ({}): {}", request.getMethod(), request.getRequestURI(),
                 ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode(), message);
+        return json(HttpStatus.BAD_REQUEST,
+                withErrorCode(body(HttpStatus.BAD_REQUEST, message, request),
+                        ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode()));
+    }
+
+    /**
+     * 参数类型对不上 —— 比如 {@code chunkNumber=abc}(本该是数字)。
+     *
+     * <p>⚠️ <b>得单独接住它</b>:Spring 自己的 {@code DefaultHandlerExceptionResolver}
+     * 会把它转成 400,但项目里有兜底的 {@code @ExceptionHandler(Exception.class)},
+     * 那个 advice 先跑 —— 结果一个「参数写错了」变成了 500「服务器内部错误」,
+     * 前端完全看不出是自己传错了参数。
+     */
+    @ExceptionHandler(TypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> handleTypeMismatch(TypeMismatchException ex,
+                                                                    HttpServletRequest request) {
+        String message = "参数格式不对:" + ex.getPropertyName();
+        log.warn("[api] {} {} -> 400(参数类型不匹配): {}", request.getMethod(), request.getRequestURI(),
+                ex.getMessage());
         return json(HttpStatus.BAD_REQUEST,
                 withErrorCode(body(HttpStatus.BAD_REQUEST, message, request),
                         ResponseCodeEnum.PARAM_NOT_VALID.getErrorCode()));

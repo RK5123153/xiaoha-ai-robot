@@ -35,6 +35,9 @@ public class MdUploadRspVO {
     /** 内容 SHA-256 —— 判重用,前端可以拿它显示「这个文件之前传过」 */
     private String fileHash;
 
+    /** 内容 MD5 —— 以后走分片上传时,前端可以拿它直接去问「文件检查」(秒传/断点续传) */
+    private String fileMd5;
+
     /** 处理状态码:0待处理 1向量化中 2已完成 3失败 */
     private Integer status;
 
@@ -55,6 +58,7 @@ public class MdUploadRspVO {
                 .newFileName(record.getNewFileName())
                 .fileSize(record.getFileSize())
                 .fileHash(record.getFileHash())
+                .fileMd5(record.getFileMd5())
                 .status(record.getStatus())
                 .statusDesc((status != null) ? status.getDescription() : null)
                 .build();

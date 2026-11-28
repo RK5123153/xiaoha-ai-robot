@@ -1,0 +1,578 @@
+package com.quanxiaoha.xiaohaairobot.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.quanxiaoha.xiaohaairobot.MybatisTestSupport;
+import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
+import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceFileStorageDO;
+import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
+import com.quanxiaoha.xiaohaairobot.domain.dos.FileChunkInfoDO;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
+import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceFileStatusEnum;
+import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
+import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
+import com.quanxiaoha.xiaohaairobot.exception.BizException;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.CheckFileReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.CheckFileRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.ChunkUploadReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.ChunkUploadRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileRspVO;
+import com.quanxiaoha.xiaohaairobot.support.FileChunkStore;
+import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
+import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
+import com.quanxiaoha.xiaohaairobot.utils.Response;
+import org.apache.ibatis.session.SqlSession;
+import org.apache.ibatis.session.SqlSessionFactory;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.mock.web.MockMultipartFile;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 大文件分片上传(上传 → 合并)的集成测试 —— 连的是真 PostgreSQL,文件落在临时目录。
+ *
+ * <p>验的是整条链路:切好的片一片片传上来 → 合并 → 登记进知识库 → 触发向量化,
+ * 以及那些「必须挡住」的场景(片没传完就合并、内容对不上、分片参数不合法)。
+ *
+ * <p>⚠️ 每个用例结束都把自己造的记录删掉,不污染库里的存量数据。
+ */
+class FileChunkTests {
+
+    private static SqlSessionFactory factory;
+
+    @TempDir
+    static Path tempDir;
+
+    /** 本次测试造出来的上传会话 id */
+    private final List<Long> createdSessionIds = new ArrayList<>();
+
+    /** 本次测试造出来的知识库文件 id */
+    private final List<Long> createdMdIds = new ArrayList<>();
+
+    @BeforeAll
+    static void setUp() throws Exception {
+        factory = MybatisTestSupport.sessionFactory();
+    }
+
+    @AfterEach
+    void cleanUp() {
+        try (SqlSession session = factory.openSession()) {
+            if (!createdSessionIds.isEmpty()) {
+                session.getMapper(FileChunkInfoMapper.class)
+                        .delete(new LambdaQueryWrapper<FileChunkInfoDO>()
+                                .in(FileChunkInfoDO::getFileId, createdSessionIds));
+                session.getMapper(AiCustomerServiceFileStorageMapper.class)
+                        .delete(new LambdaQueryWrapper<AiCustomerServiceFileStorageDO>()
+                                .in(AiCustomerServiceFileStorageDO::getId, createdSessionIds));
+            }
+            if (!createdMdIds.isEmpty()) {
+                session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                        .delete(new LambdaQueryWrapper<AiCustomerServiceMdStorageDO>()
+                                .in(AiCustomerServiceMdStorageDO::getId, createdMdIds));
+            }
+            session.commit();
+        }
+        createdSessionIds.clear();
+        createdMdIds.clear();
+    }
+
+    /** 用真 Mapper 搭一个 service(不依赖 Spring 代理,事务由测试自己 commit) */
+    private CustomerService service(SqlSession session) {
+        CustomerServiceProperties properties = new CustomerServiceProperties();
+        properties.setMdStoragePath(tempDir.resolve("md").toString());
+        properties.setChunkStoragePath(tempDir.resolve("chunks").toString());
+        return new CustomerServiceImpl(
+                session.getMapper(AiCustomerServiceMdStorageMapper.class),
+                session.getMapper(AiCustomerServiceFileStorageMapper.class),
+                session.getMapper(FileChunkInfoMapper.class),
+                new FileChunkStore(properties),
+                new MarkdownFileStore(properties),
+                VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),
+                // ⚠️ 事件发布器用桩:合并完会发「上传完成」事件,真跑起来会去调 embedding 接口
+                event -> {
+                },
+                properties);
+    }
+
+    /** 文件内容的 MD5(和前端算的是同一个) */
+    private static String md5(byte[] content) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(content));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** 把内容切成若干片 */
+    private static List<byte[]> split(byte[] content, int chunkSize) {
+        List<byte[]> chunks = new ArrayList<>();
+        for (int from = 0; from < content.length; from += chunkSize) {
+            chunks.add(java.util.Arrays.copyOfRange(content, from, Math.min(content.length, from + chunkSize)));
+        }
+        return chunks;
+    }
+
+    /** 造一个「要上传的文件」—— 够大,能切成好几片 */
+    private static byte[] content(String seed) {
+        return ("# " + seed + "\n\n## 常见问题\n\n" + seed.repeat(60) + "\n").getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** 传一片 */
+    private ChunkUploadRspVO uploadChunk(CustomerService service, String md5, byte[] content,
+                                          int chunkNumber, int totalChunks, int chunkSize, String fileName) {
+        ChunkUploadReqVO req = ChunkUploadReqVO.builder()
+                .fileMd5(md5)
+                .chunkNumber(chunkNumber)
+                .totalChunks(totalChunks)
+                .fileSize((long) content.length)
+                .chunkSize((long) chunkSize)
+                .fileName(fileName)
+                .kbId(null)
+                .build();
+        byte[] piece = java.util.Arrays.copyOfRange(content,
+                chunkNumber * chunkSize, Math.min(content.length, (chunkNumber + 1) * chunkSize));
+        Response<ChunkUploadRspVO> resp = service.uploadChunk(req,
+                new MockMultipartFile("file", "chunk", "application/octet-stream", piece));
+        return resp.getData();
+    }
+
+    @Test
+    @DisplayName("传齐分片 → 合并 → 文件进了知识库,内容分毫不差,分片被清掉")
+    void uploadAndMerge() throws Exception {
+        byte[] content = content("完整链路");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+
+            // 逐片上传(乱序传,后端得自己排好序)
+            for (int i = pieces.size() - 1; i >= 0; i--) {
+                ChunkUploadRspVO rsp = uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "完整链路.md");
+                assertNotNull(rsp.getUploadId());
+                assertEquals(pieces.size(), rsp.getTotalChunks());
+            }
+            session.commit();
+
+            // 合并
+            MergeFileReqVO mergeReq = MergeFileReqVO.builder().fileMd5(md5).build();
+            Response<MergeFileRspVO> merged = service.mergeFile(mergeReq);
+            session.commit();
+
+            MergeFileRspVO vo = merged.getData();
+            assertNotNull(vo.getMdStorageId(), "合并后要有知识库文件 id");
+            assertFalse(vo.getDuplicated(), "库里本来没有这份文件,不该算命中已有");
+            assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), vo.getStatus());
+            createdMdIds.add(vo.getMdStorageId());
+
+            // 库里的记录
+            AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(vo.getMdStorageId());
+            assertNotNull(record);
+            assertEquals(md5, record.getFileMd5(), "⚠️ MD5 必须记下来 —— 不记的话以后秒传认不出它");
+            assertEquals((long) content.length, record.getFileSize());
+            assertEquals("完整链路.md", record.getOriginalFileName());
+
+            // 磁盘上的文件 = 原始内容
+            Path stored = tempDir.resolve("md").resolve(record.getFilePath()).normalize();
+            assertTrue(Files.isRegularFile(stored), "合并后的文件应该落盘了");
+            assertEquals(new String(content, StandardCharsets.UTF_8),
+                    Files.readString(stored, StandardCharsets.UTF_8), "拼出来的内容要和原文件一字不差");
+
+            // 会话推进到「已完成」
+            AiCustomerServiceFileStorageDO sessionDO = session.getMapper(AiCustomerServiceFileStorageMapper.class)
+                    .selectActiveByMd5(md5, null);
+            assertNull(sessionDO, "合并完成后不该再有活跃会话(否则前端会拿它去续传)");
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            // 分片清掉了
+            assertEquals(0L, session.getMapper(FileChunkInfoMapper.class)
+                    .countByFileId(createdSessionIds.get(createdSessionIds.size() - 1)));
+            assertFalse(Files.exists(tempDir.resolve("chunks").resolve(session.getMapper(
+                    AiCustomerServiceFileStorageMapper.class).selectListByMd5(md5).get(0).getUploadId())),
+                    "分片目录应该被清掉了");
+        }
+    }
+
+    @Test
+    @DisplayName("分片没传完就合并 → 报错(别拼出半截文件)")
+    void mergeIncompleteRejected() {
+        byte[] content = content("没传完");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        int total = split(content, chunkSize).size();
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            // 只传一半
+            uploadChunk(service, md5, content, 0, total, chunkSize, "没传完.md");
+            session.commit();
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            MergeFileReqVO req = MergeFileReqVO.builder().fileMd5(md5).build();
+            BizException e = assertThrows(BizException.class, () -> service.mergeFile(req));
+            assertEquals(ResponseCodeEnum.CHUNK_INCOMPLETE.getErrorCode(), e.getErrorCode());
+            session.commit();
+
+            // 知识库里不能有半截文件
+            assertNull(session.getMapper(AiCustomerServiceMdStorageMapper.class).selectByMd5(md5));
+        }
+    }
+
+    @Test
+    @DisplayName("合并两次 → 幂等(还是那一条记录,不会拼出第二个文件)")
+    void mergeIsIdempotent() {
+        byte[] content = content("幂等");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            for (int i = 0; i < pieces.size(); i++) {
+                uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "幂等.md");
+            }
+            session.commit();
+
+            MergeFileReqVO req = MergeFileReqVO.builder().fileMd5(md5).build();
+            MergeFileRspVO first = service.mergeFile(req).getData();
+            session.commit();
+            createdMdIds.add(first.getMdStorageId());
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            // 再合并一次 —— 前端重试、用户手滑点两下
+            MergeFileRspVO second = service.mergeFile(req).getData();
+            session.commit();
+            assertEquals(first.getMdStorageId(), second.getMdStorageId(), "重复合并不该产生第二条记录");
+            assertTrue(second.getDuplicated(), "重复合并要标出「命中已有」");
+        }
+    }
+
+    @Test
+    @DisplayName("分片内容对不上 → 合并报错,知识库里不留下垃圾文件")
+    void mergeChecksumMismatchRejected() {
+        byte[] content = content("校验");
+        // ⚠️ 前端报的 MD5 和实际传的内容对不上(比如前端算错了、或者传的不是同一个文件)
+        String claimedMd5 = md5(content("另一个文件"));
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            // 片传齐了,但 MD5 报的是另一个文件 → 合并后校验对不上
+            for (int i = 0; i < pieces.size(); i++) {
+                ChunkUploadReqVO req = ChunkUploadReqVO.builder()
+                        .fileMd5(claimedMd5)
+                        .chunkNumber(i)
+                        .totalChunks(pieces.size())
+                        .fileSize((long) content.length)
+                        .chunkSize((long) chunkSize)
+                        .fileName("校验.md")
+                        .build();
+                service.uploadChunk(req, new MockMultipartFile("file", "chunk", "application/octet-stream", pieces.get(i)));
+            }
+            session.commit();
+            createdSessionIds.addAll(sessionIdsByMd5(session, claimedMd5));
+
+            MergeFileReqVO mergeReq = MergeFileReqVO.builder().fileMd5(claimedMd5).build();
+            BizException e = assertThrows(BizException.class, () -> service.mergeFile(mergeReq));
+            assertEquals(ResponseCodeEnum.CHUNK_CHECKSUM_MISMATCH.getErrorCode(), e.getErrorCode());
+            session.commit();
+
+            // 知识库里不能有这条记录
+            assertNull(session.getMapper(AiCustomerServiceMdStorageMapper.class).selectByMd5(claimedMd5));
+        }
+    }
+
+    @Test
+    @DisplayName("分片参数不合法(序号越界 / 总片数为 0)→ 拒掉")
+    void invalidChunkParamsRejected() {
+        byte[] content = content("参数");
+        String md5 = md5(content);
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+
+            // 序号 >= 总片数(内容切成 6 片,却报「一共 3 片」)
+            BizException e1 = assertThrows(BizException.class,
+                    () -> uploadChunk(service, md5, content, 5, 3, 64, "参数.md"));
+            assertEquals(ResponseCodeEnum.CHUNK_PARAM_INVALID.getErrorCode(), e1.getErrorCode());
+
+            // 总片数为 0
+            ChunkUploadReqVO bad = ChunkUploadReqVO.builder()
+                    .fileMd5(md5).chunkNumber(0).totalChunks(0)
+                    .fileSize((long) content.length).chunkSize(64L).fileName("参数.md").build();
+            BizException e2 = assertThrows(BizException.class,
+                    () -> service.uploadChunk(bad, new MockMultipartFile("file", "c", "application/octet-stream", content)));
+            assertEquals(ResponseCodeEnum.CHUNK_PARAM_INVALID.getErrorCode(), e2.getErrorCode());
+            session.commit();
+        }
+    }
+
+    @Test
+    @DisplayName("断点续传 → 中断后补传缺的那片,合并照样成功")
+    void resumeAfterInterrupt() {
+        byte[] content = content("断点续传");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            // 先传前两片就「断了」
+            uploadChunk(service, md5, content, 0, pieces.size(), chunkSize, "断点续传.md");
+            uploadChunk(service, md5, content, 1, pieces.size(), chunkSize, "断点续传.md");
+            session.commit();
+
+            // 「文件检查」告诉前端:这两片传过了
+            CheckFileReqVO checkReq = CheckFileReqVO.builder().fileMd5(md5).build();
+            CheckFileRspVO checked = service.checkFile(checkReq).getData();
+            assertTrue(checked.getNeedUpload(), "还有片没传,得接着传");
+            assertEquals(List.of(0, 1), checked.getUploadedChunks());
+            assertEquals(pieces.size(), checked.getTotalChunks());
+
+            // 前端只补传缺的那几片
+            for (int i = 2; i < pieces.size(); i++) {
+                uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "断点续传.md");
+            }
+            session.commit();
+
+            CheckFileRspVO afterAll = service.checkFile(checkReq).getData();
+            assertFalse(afterAll.getNeedUpload(), "片齐了,不用再传");
+            assertEquals(pieces.size(), afterAll.getUploadedChunks().size());
+
+            MergeFileReqVO mergeReq = MergeFileReqVO.builder().fileMd5(md5).build();
+            MergeFileRspVO merged = service.mergeFile(mergeReq).getData();
+            session.commit();
+            createdMdIds.add(merged.getMdStorageId());
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+            assertNotNull(merged.getMdStorageId());
+        }
+    }
+
+    @Test
+    @DisplayName("同一片重传 → 覆盖(不报错),计数不变")
+    void reuploadSameChunk() {
+        byte[] content = content("重传");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            ChunkUploadRspVO first = uploadChunk(service, md5, content, 0, pieces.size(), chunkSize, "重传.md");
+            assertEquals(1, first.getUploadedChunks());
+
+            // 同一片再传一次
+            ChunkUploadRspVO again = uploadChunk(service, md5, content, 0, pieces.size(), chunkSize, "重传.md");
+            session.commit();
+            assertEquals(1, again.getUploadedChunks(), "同一片重传,已传片数不该变");
+            assertEquals(first.getUploadId(), again.getUploadId(), "重传还是同一条会话");
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+        }
+    }
+
+    @Test
+    @DisplayName("合并时命中库里已有的同一份文件 → 复用,不重复入库、不重复向量化")
+    void mergeReusesExistingFile() {
+        byte[] content = content("已有文件");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            // 先造一条「库里已经有」的记录(模拟之前用整文件上传传过)
+            AiCustomerServiceMdStorageDO existing = AiCustomerServiceMdStorageDO.builder()
+                    .originalFileName("已有文件.md")
+                    .newFileName("existing.md")
+                    .filePath("2026/11/existing.md")
+                    .fileSize((long) content.length)
+                    .fileHash(sha256(content))
+                    .fileMd5(md5)
+                    .status(AiCustomerServiceMdStatusEnum.COMPLETED.getCode())
+                    .deleted(false)
+                    .build();
+            session.getMapper(AiCustomerServiceMdStorageMapper.class).insert(existing);
+            session.commit();
+            createdMdIds.add(existing.getId());
+
+            CustomerService service = service(session);
+            for (int i = 0; i < pieces.size(); i++) {
+                uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "已有文件.md");
+            }
+            session.commit();
+
+            MergeFileReqVO req = MergeFileReqVO.builder().fileMd5(md5).build();
+            MergeFileRspVO merged = service.mergeFile(req).getData();
+            session.commit();
+
+            assertTrue(merged.getDuplicated(), "该标出命中了已有文件");
+            assertEquals(existing.getId(), merged.getMdStorageId(), "要复用那一条,不能再建一条");
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            // 库里只有一条
+            long count = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectList(new LambdaQueryWrapper<AiCustomerServiceMdStorageDO>()
+                            .eq(AiCustomerServiceMdStorageDO::getFileMd5, md5)).size();
+            assertEquals(1L, count, "不该多出第二条记录");
+        }
+    }
+
+    @Test
+    @DisplayName("过期会话 → 清理任务把它连同分片一起回收")
+    void expiredSessionIsCleanedUp() {
+        byte[] content = content("清理");
+        String md5 = md5(content);
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            uploadChunk(service, md5, content, 0, 3, 64, "清理.md");
+            session.commit();
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            // 把过期时间往前拨
+            session.getMapper(AiCustomerServiceFileStorageMapper.class).update(null,
+                    Wrappers.<AiCustomerServiceFileStorageDO>lambdaUpdate()
+                            .eq(AiCustomerServiceFileStorageDO::getFileMd5, md5)
+                            .set(AiCustomerServiceFileStorageDO::getExpireTime,
+                                    java.time.Instant.now().minusSeconds(3600)));
+            session.commit();
+
+            FileChunkCleanupService cleanup = new FileChunkCleanupService(
+                    session.getMapper(AiCustomerServiceFileStorageMapper.class),
+                    session.getMapper(FileChunkInfoMapper.class),
+                    new FileChunkStore(properties()),
+                    properties());
+            int cleaned = cleanup.cleanupExpired(10);
+            session.commit();
+            assertEquals(1, cleaned, "过期会话该被清掉");
+
+            assertTrue(session.getMapper(AiCustomerServiceFileStorageMapper.class)
+                            .selectListByMd5(md5).isEmpty(),
+                    "会话行该没了 —— 不清理的话它会一直占着唯一索引,同一份文件再也传不了");
+        }
+    }
+
+    /** 测试用的配置(分片目录指到临时目录) */
+    private static CustomerServiceProperties properties() {
+        CustomerServiceProperties properties = new CustomerServiceProperties();
+        properties.setMdStoragePath(tempDir.resolve("md").toString());
+        properties.setChunkStoragePath(tempDir.resolve("chunks").toString());
+        return properties;
+    }
+
+    @Test
+    @DisplayName("孤儿分片目录(库里没背书)→ 扫目录清理把它删掉")
+    void orphanChunkDirIsRemoved() throws Exception {
+        Path chunkRoot = tempDir.resolve("chunks");
+        // 造一个「磁盘上有、库里没有」的目录:会话行被删了 / 事务回滚了,都会留下这种
+        String orphanId = "orphan-" + UUID.randomUUID();
+        Path orphanDir = chunkRoot.resolve(orphanId);
+        Files.createDirectories(orphanDir);
+        Files.writeString(orphanDir.resolve("0.part"), "没人要的碎片");
+        // 目录很久没动过了(超过宽限期)
+        Files.setLastModifiedTime(orphanDir, java.nio.file.attribute.FileTime.from(
+                java.time.Instant.now().minus(3, java.time.temporal.ChronoUnit.HOURS)));
+
+        try (SqlSession session = factory.openSession()) {
+            FileChunkCleanupService cleanup = new FileChunkCleanupService(
+                    session.getMapper(AiCustomerServiceFileStorageMapper.class),
+                    session.getMapper(FileChunkInfoMapper.class),
+                    new FileChunkStore(properties()),
+                    properties());
+            int removed = cleanup.cleanupOrphanDirs(60 * 60 * 1000L);
+            session.commit();
+            // ⚠️ 临时目录是 static 的,同一个测试类里别的用例留下的孤儿目录也会被这一趟清掉 ——
+            //    所以只断言「我这个孤儿目录没了」,不去数总数。
+            assertTrue(removed >= 1, "没人背书的目录该被清掉");
+            assertFalse(Files.exists(orphanDir), "孤儿目录应该没了 —— 不清的话磁盘会一直攒垃圾");
+        }
+    }
+
+    @Test
+    @DisplayName("正在上传的会话 → 它的分片目录不能被误删")
+    void liveChunkDirIsKept() throws Exception {
+        byte[] content = content("正在上传");
+        String md5 = md5(content);
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            ChunkUploadRspVO uploaded = uploadChunk(service, md5, content, 0, 3, 64, "正在上传.md");
+            session.commit();
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            Path liveDir = tempDir.resolve("chunks").resolve(uploaded.getUploadId());
+            assertTrue(Files.isDirectory(liveDir), "分片目录应该在那儿");
+
+            FileChunkCleanupService cleanup = new FileChunkCleanupService(
+                    session.getMapper(AiCustomerServiceFileStorageMapper.class),
+                    session.getMapper(FileChunkInfoMapper.class),
+                    new FileChunkStore(properties()),
+                    properties());
+            // 宽限期给 0 —— 最狠的情况下也不该删掉还有会话背书的目录
+            cleanup.cleanupOrphanDirs(0);
+            session.commit();
+            assertTrue(Files.isDirectory(liveDir), "正在上传的分片目录必须留着");
+            assertTrue(new FileChunkStore(properties()).listSessionIds().contains(uploaded.getUploadId()),
+                    "有活着的会话背书,这个目录不该被当成孤儿");
+        }
+    }
+
+    @Test
+    @DisplayName("刚建出来的孤儿目录(宽限期内)→ 先放过,别把正在进行的上传误删")
+    void freshOrphanDirIsKept() throws Exception {
+        Path chunkRoot = tempDir.resolve("chunks");
+        String freshId = "fresh-" + UUID.randomUUID();
+        Path freshDir = chunkRoot.resolve(freshId);
+        Files.createDirectories(freshDir);
+        Files.writeString(freshDir.resolve("0.part"), "正在传的碎片");
+
+        try (SqlSession session = factory.openSession()) {
+            FileChunkCleanupService cleanup = new FileChunkCleanupService(
+                    session.getMapper(AiCustomerServiceFileStorageMapper.class),
+                    session.getMapper(FileChunkInfoMapper.class),
+                    new FileChunkStore(properties()),
+                    properties());
+            // 宽限期一小时 —— 刚建的目录在宽限期内
+            int removed = cleanup.cleanupOrphanDirs(60 * 60 * 1000L);
+            session.commit();
+            assertEquals(0, removed, "宽限期内不该删");
+            assertTrue(Files.isDirectory(freshDir), "刚建出来的目录要留着(可能是会话行还没提交)");
+        }
+    }
+
+    /** 内容 SHA-256 */
+    private static String sha256(byte[] content) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** 按 MD5 找出这次测试造出来的会话 id */
+    private static List<Long> sessionIdsByMd5(SqlSession session, String md5) {
+        return session.getMapper(AiCustomerServiceFileStorageMapper.class).selectListByMd5(md5)
+                .stream().map(AiCustomerServiceFileStorageDO::getId).toList();
+    }
+}

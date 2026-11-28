@@ -1,10 +1,16 @@
 package com.quanxiaoha.xiaohaairobot.service;
 
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.CheckFileReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.CheckFileRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.ChunkUploadReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.ChunkUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileRspVO;
 import com.quanxiaoha.xiaohaairobot.utils.PageResponse;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import org.springframework.web.multipart.MultipartFile;
@@ -26,6 +32,54 @@ public interface CustomerService {
      * @return 刚落库那条记录的信息(id / 文件名 / 大小 / hash / 状态)
      */
     Response<MdUploadRspVO> uploadMarkdownFile(MultipartFile file);
+
+    /**
+     * 文件检查 —— <b>秒传 / 断点续传</b>的前置查询。
+     *
+     * <p>前端把大文件切成片之前,先拿文件 MD5 来问一句「这个文件是不是已经传过了」:
+     * <ul>
+     *   <li>内容已经在知识库里 → <b>秒传</b>:一个字节都不用再传;</li>
+     *   <li>有个上传会话传到一半 → <b>断点续传</b>:只补传缺的那几片;</li>
+     *   <li>什么都没有 → 从头传。</li>
+     * </ul>
+     *
+     * <p>⚠️ 这是个<b>只读</b>接口:不建会话、不写库(建会话是「分片上传」接口的事)。
+     *
+     * @param req 文件 MD5(+ 知识库)
+     * @return 要不要传、已经传了哪几片
+     */
+    Response<CheckFileRspVO> checkFile(CheckFileReqVO req);
+
+    /**
+     * 分片上传 —— 传一片文件。
+     *
+     * <p>第一次传某片时会<b>顺手建一条上传会话</b>(同一份内容 + 同一个知识库,只会有一条);
+     * 之后每一片都挂在这条会话上。断点续传时,前端只要补传
+     * {@code checkFile} 告诉它缺的那几片。
+     *
+     * <p>⚠️ <b>分片可以并行传</b>:后端不指望它们按顺序到达 ——
+     * 合并时会按分片序号排好序再拼。
+     *
+     * @param req  分片的元信息(文件 MD5 / 分片序号 / 总片数 / 文件名……)
+     * @param file 这一片的二进制内容
+     * @return 会话 ID + 当前进度
+     */
+    Response<ChunkUploadRspVO> uploadChunk(ChunkUploadReqVO req, MultipartFile file);
+
+    /**
+     * 分片合并 —— 把传齐的分片拼成一个完整的文件,登记进知识库。
+     *
+     * <p>⚠️ <b>幂等</b>:同一个文件合并两次,第二次直接返回第一次的结果 ——
+     * 前端重试、用户手滑点两下,都不该拼出两个文件、向量化两遍
+     * (embedding 接口照收钱,向量表里还会多出一份重复的向量)。
+     *
+     * <p>⚠️ <b>合并后会校验 MD5 和文件大小</b>:和前端一开始给的值对不上,
+     * 说明分片传漏了或传错了 —— 直接报错,别把一份残缺的文件塞进知识库。
+     *
+     * @param req 文件 MD5(+ 知识库)
+     * @return 合并后的知识库文件信息
+     */
+    Response<MergeFileRspVO> mergeFile(MergeFileReqVO req);
 
     /**
      * 文件管理列表 —— 分页查。

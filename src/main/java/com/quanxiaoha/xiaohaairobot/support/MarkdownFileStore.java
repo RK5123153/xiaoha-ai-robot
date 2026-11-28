@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.YearMonth;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -66,9 +67,11 @@ public class MarkdownFileStore {
      * @param relativePath 相对存储根目录的路径(库里 {@code file_path} 存的就是它)
      * @param size         文件字节数
      * @param sha256       内容 SHA-256(十六进制小写)
+     * @param md5          内容 MD5(十六进制小写)—— 秒传/断点续传要用
      * @param textLike     内容是不是像文本(false = 整个文件里有 NUL 字节,或控制字符占比超阈值 → 多半是二进制)
      */
-    public record StoredMarkdown(String newFileName, String relativePath, long size, String sha256, boolean textLike) {
+    public record StoredMarkdown(String newFileName, String relativePath, long size, String sha256,
+                                  String md5, boolean textLike) {
     }
 
     /**
@@ -89,38 +92,106 @@ public class MarkdownFileStore {
         Path target = resolve(relativePath);
         Files.createDirectories(target.getParent());
 
-        MessageDigest digest = sha256Digest();
+        Digesting digesting = new Digesting();
         byte[] buffer = new byte[BUFFER_SIZE];
-        long total = 0;
-        long controlCount = 0;
-        boolean hasNul = false;
-
         try (InputStream in = file.getInputStream();
              OutputStream out = Files.newOutputStream(target,
                      StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
             int read;
             while ((read = in.read(buffer)) > 0) {
-                // ⚠️ 边读边统计文本特征:字节本来就要过一遍,顺手判定不花额外的 IO
-                //    ⚠️ 必须按【无符号】比较(byte 是有符号的):中文 UTF-8 的字节都 >= 0x80,
-                //    按有符号比较是负数,会被当成控制字符 —— 整个中文 Markdown 都会被误判成二进制。
-                for (int i = 0; i < read; i++) {
-                    int v = buffer[i] & 0xFF;
-                    if (v == 0) {
-                        hasNul = true;
-                    } else if ((v < 0x20 && v != '\n' && v != '\r' && v != '\t') || v == 0x7F) {
-                        controlCount++;
-                    }
-                }
-                digest.update(buffer, 0, read);
+                digesting.update(buffer, read);
                 out.write(buffer, 0, read);
-                total += read;
             }
         }
+        return finish(digesting, newFileName, relativePath);
+    }
 
-        String sha256 = HexFormat.of().formatHex(digest.digest());
-        boolean textLike = isTextLike(hasNul, controlCount, total);
-        log.info("[md-store] 文件已落盘:{} ({} 字节, sha256={}, 文本={})", relativePath, total, sha256, textLike);
-        return new StoredMarkdown(newFileName, relativePath, total, sha256, textLike);
+    /**
+     * 把若干分片拼成一个完整文件落盘 —— 大文件分片上传的最后一步。
+     *
+     * <p>⚠️ <b>分片必须按顺序拼</b>(调用方负责排序):顺序错了,拼出来的是一份「每一段都对、
+     * 但整体是乱的」文件 —— 大小可能刚好对得上,MD5 却不匹配。
+     * 合并完的 MD5 会和前端一开始给的值对一下(见合并接口),对不上就说明传错了片。
+     *
+     * <p>⚠️ <b>同样是边读边算边写</b>:一个 100MB 的文件不会整个进内存,
+     * 内存占用就是一个 8KB 的缓冲区。
+     *
+     * @param chunkFiles 分片文件(按顺序)
+     * @return 落盘结果(SHA-256 / MD5 都是拼接后那个完整文件的)
+     * @throws IOException 读分片或写磁盘失败
+     */
+    public StoredMarkdown storeChunks(List<Path> chunkFiles) throws IOException {
+        String newFileName = UUID.randomUUID() + ".md";
+        String relativePath = monthDir() + "/" + newFileName;
+        Path target = resolve(relativePath);
+        Files.createDirectories(target.getParent());
+
+        Digesting digesting = new Digesting();
+        byte[] buffer = new byte[BUFFER_SIZE];
+        try (OutputStream out = Files.newOutputStream(target,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            for (Path chunk : chunkFiles) {
+                try (InputStream in = Files.newInputStream(chunk)) {
+                    int read;
+                    while ((read = in.read(buffer)) > 0) {
+                        digesting.update(buffer, read);
+                        out.write(buffer, 0, read);
+                    }
+                }
+            }
+        }
+        return finish(digesting, newFileName, relativePath);
+    }
+
+    /** 收尾:算摘要、判文本、记日志 */
+    private StoredMarkdown finish(Digesting digesting, String newFileName, String relativePath) {
+        String sha256 = HexFormat.of().formatHex(digesting.sha256.digest());
+        String md5 = HexFormat.of().formatHex(digesting.md5.digest());
+        boolean textLike = isTextLike(digesting.hasNul, digesting.controlCount, digesting.total);
+        log.info("[md-store] 文件已落盘:{} ({} 字节, sha256={}, md5={}, 文本={})",
+                relativePath, digesting.total, sha256, md5, textLike);
+        return new StoredMarkdown(newFileName, relativePath, digesting.total, sha256, md5, textLike);
+    }
+
+    /**
+     * 边读边算摘要 + 统计文本特征 —— 两个落盘入口共用。
+     *
+     * <p>⚠️ <b>文本特征统计必须按【无符号】比较</b>(byte 是有符号的):
+     * 中文 UTF-8 的字节都 &gt;= 0x80,按有符号比较是负数,会被当成控制字符 ——
+     * 整个中文 Markdown 都会被误判成二进制。
+     */
+    private static final class Digesting {
+
+        private final MessageDigest sha256 = sha256Digest();
+
+        /**
+         * ⚠️ 顺手把 MD5 也算出来:字节本来就要过一遍,多算一个摘要不花额外的 IO
+         * (再读一遍文件才算得出来 —— 那才是真浪费)。前端上传前算的也是 MD5,
+         * 两边对得上,这个文件以后就能享受秒传。
+         */
+        private final MessageDigest md5 = md5Digest();
+
+        /** 总字节数 */
+        private long total;
+        /** 控制字符个数 */
+        private long controlCount;
+        /** 有没有 NUL 字节 */
+        private boolean hasNul;
+
+        /** 把读到的这一段吃进去:算摘要 + 统计文本特征 */
+        void update(byte[] buffer, int length) {
+            for (int i = 0; i < length; i++) {
+                int v = buffer[i] & 0xFF;
+                if (v == 0) {
+                    hasNul = true;
+                } else if ((v < 0x20 && v != '\n' && v != '\r' && v != '\t') || v == 0x7F) {
+                    controlCount++;
+                }
+            }
+            sha256.update(buffer, 0, length);
+            md5.update(buffer, 0, length);
+            total += length;
+        }
     }
 
     /**
@@ -212,6 +283,16 @@ public class MarkdownFileStore {
         } catch (NoSuchAlgorithmException e) {
             // SHA-256 是 JDK 必须支持的算法,走不到这儿
             throw new IllegalStateException("当前 JDK 不支持 SHA-256", e);
+        }
+    }
+
+    /** MD5 摘要 —— 秒传/断点续传要用(和前端算的是同一个算法,同一个字节序列) */
+    private static MessageDigest md5Digest() {
+        try {
+            return MessageDigest.getInstance("MD5");
+        } catch (NoSuchAlgorithmException e) {
+            // MD5 是 JDK 必须支持的算法,走不到这儿
+            throw new IllegalStateException("当前 JDK 不支持 MD5", e);
         }
     }
 }

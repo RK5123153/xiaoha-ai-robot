@@ -1,7 +1,13 @@
 package com.quanxiaoha.xiaohaairobot.controller;
 
 import com.quanxiaoha.xiaohaairobot.aspect.ApiOperationLog;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.CheckFileReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.CheckFileRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.ChunkUploadReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.ChunkUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.CustomerChatReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
@@ -23,6 +29,7 @@ import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -69,6 +76,93 @@ public class AiCustomerServiceController {
     public Response<MdUploadRspVO> uploadMarkdownFile(
             @RequestPart(value = "file", required = false) MultipartFile file) {
         return customerService.uploadMarkdownFile(file);
+    }
+
+    /**
+     * 文件检查 —— 秒传 / 断点续传的前置查询。
+     *
+     * <p>前端把大文件切片之前,先拿文件 MD5 来问一句「这个内容是不是已经传过了」:
+     * <ul>
+     *   <li>{@code needUpload=false} → 秒传,一个字节都不用传;</li>
+     *   <li>{@code needUpload=true} 且 {@code uploadedChunks} 非空 → 断点续传,只补传缺的那几片;</li>
+     *   <li>{@code needUpload=true} 且 {@code uploadedChunks} 为空 → 从头传。</li>
+     * </ul>
+     *
+     * <p>⚠️ <b>只读接口</b>:不建会话、不写库(建会话是「分片上传」接口的事)。
+     *
+     * @param req 文件 MD5(+ 知识库)
+     * @return 要不要传、已经传了哪几片
+     */
+    @PostMapping("/file/check")
+    @Operation(summary = "文件检查（秒传/断点续传）", description = "按文件 MD5 判断:已入库=秒传,会话还在=断点续传(返回已上传分片序号)")
+    @ApiOperationLog(description = "文件检查（秒传）")
+    public Response<CheckFileRspVO> checkFile(@RequestBody @Valid CheckFileReqVO req) {
+        return customerService.checkFile(req);
+    }
+
+    /**
+     * 分片上传 —— 传一片文件。
+     *
+     * <p><b>表单提交</b>({@code multipart/form-data}):文件字段名是 {@code file},
+     * 其余元信息也是表单字段({@code fileMd5} / {@code chunkNumber} / {@code totalChunks} /
+     * {@code fileSize} / {@code chunkSize} / {@code fileName} / {@code kbId})。
+     *
+     * <p>⚠️ <b>分片可以并行传</b>:后端不指望它们按顺序到达,合并时会按分片序号排好序再拼。
+     * 同一批分片共用一个 {@code fileMd5} + {@code kbId} —— 后端靠这两个定位到同一次上传。
+     *
+     * <p>⚠️ <b>分片序号从 0 开始</b>:和前端切片的下标一致,差一位就会拼出坏文件。
+     *
+     * @param file        这一片的二进制内容
+     * @param fileMd5     文件 MD5(32 位十六进制)
+     * @param chunkNumber 分片序号(从 0 开始)
+     * @param totalChunks 总分片数
+     * @param fileSize    整个文件的大小(字节)
+     * @param chunkSize   每个分片的大小(字节)
+     * @param fileName    原始文件名(比如「常见问题.md」)
+     * @param kbId        所属知识库 ID;可以不传(默认知识库)
+     * @return 会话 ID + 当前进度(已传几片 / 共几片)
+     */
+    @PostMapping(value = "/file/chunk", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "分片上传", description = "multipart 表单:file=分片内容,其余是元信息;分片序号从 0 开始")
+    @ApiOperationLog(description = "分片上传")
+    public Response<ChunkUploadRspVO> uploadChunk(
+            @RequestPart(value = "file", required = false) MultipartFile file,
+            @RequestParam(value = "fileMd5", required = false) String fileMd5,
+            @RequestParam(value = "chunkNumber", required = false) Integer chunkNumber,
+            @RequestParam(value = "totalChunks", required = false) Integer totalChunks,
+            @RequestParam(value = "fileSize", required = false) Long fileSize,
+            @RequestParam(value = "chunkSize", required = false) Long chunkSize,
+            @RequestParam(value = "fileName", required = false) String fileName,
+            @RequestParam(value = "kbId", required = false) Long kbId) {
+        ChunkUploadReqVO req = ChunkUploadReqVO.builder()
+                .fileMd5(fileMd5)
+                .chunkNumber(chunkNumber)
+                .totalChunks(totalChunks)
+                .fileSize(fileSize)
+                .chunkSize(chunkSize)
+                .fileName(fileName)
+                .kbId(kbId)
+                .build();
+        return customerService.uploadChunk(req, file);
+    }
+
+    /**
+     * 分片合并 —— 把传齐的分片拼成一个完整的文件,登记进知识库。
+     *
+     * <p>⚠️ <b>幂等</b>:同一个文件合并两次,第二次直接返回第一次的结果 ——
+     * 前端重试、用户手滑点两下,都不该拼出两个文件、向量化两遍。
+     *
+     * <p>⚠️ <b>合并后会校验 MD5 和文件大小</b>:和前端一开始给的值对不上,
+     * 说明分片传漏了或传错了 —— 直接报错,别把一份残缺的文件塞进知识库。
+     *
+     * @param req 文件 MD5(+ 知识库)
+     * @return 合并后的知识库文件信息
+     */
+    @PostMapping("/file/merge")
+    @Operation(summary = "分片合并", description = "把传齐的分片拼成完整文件并登记进知识库;幂等;会校验 MD5")
+    @ApiOperationLog(description = "分片合并")
+    public Response<MergeFileRspVO> mergeFile(@RequestBody @Valid MergeFileReqVO req) {
+        return customerService.mergeFile(req);
     }
 
     /**

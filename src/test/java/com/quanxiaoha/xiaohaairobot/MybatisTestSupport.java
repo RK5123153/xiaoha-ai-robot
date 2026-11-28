@@ -3,10 +3,12 @@ package com.quanxiaoha.xiaohaairobot;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiModelMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -69,7 +71,7 @@ public final class MybatisTestSupport {
     }
 
     /**
-     * 会话工厂 —— 注册四个 Mapper 接口。
+     * 会话工厂 —— 注册各个 Mapper 接口。
      *
      * <p>{@code mapUnderscoreToCamelCase} 打开:Java 字段驼峰 ↔ 数据库列下划线(chatUuid ↔ chat_uuid)。
      */
@@ -82,6 +84,8 @@ public final class MybatisTestSupport {
         configuration.addMapper(ChatMapper.class);
         configuration.addMapper(ChatMessageMapper.class);
         configuration.addMapper(AiCustomerServiceMdStorageMapper.class);
+        configuration.addMapper(AiCustomerServiceFileStorageMapper.class);
+        configuration.addMapper(FileChunkInfoMapper.class);
         bean.setConfiguration(configuration);
         return bean.getObject();
     }

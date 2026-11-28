@@ -26,6 +26,43 @@ public class CustomerServiceProperties {
     private String mdStoragePath = "./data/customer-service/md";
 
     /**
+     * 分片文件的存储根目录 —— 大文件切出来的那些碎片存在这儿。
+     *
+     * <p>⚠️ <b>和 {@code mdStoragePath} 分开放</b>:合并好的知识文件是「长期资产」,
+     * 分片是「临时垃圾」(合并成功后立刻清掉)。混在一个目录里,清理时容易把知识文件也删了。
+     *
+     * <p>⚠️ 相对路径按<b>进程工作目录</b>解析(和项目里其它落盘路径一个规矩)。
+     */
+    private String chunkStoragePath = "./data/customer-service/chunks";
+
+    /**
+     * 分片上传会话的过期时间(小时)—— 超过这个时间没传完的会话会被清理任务回收。
+     *
+     * <p>⚠️ <b>别设太短</b>:用户可能切好片、排队等着传,中途离开电脑几个小时,
+     * 回来发现会话被清了 → 分片白传。默认 24 小时。
+     */
+    private int chunkExpireHours = 24;
+
+    /**
+     * 清理过期上传会话的间隔(毫秒)—— 多久扫一次。
+     *
+     * <p>⚠️ <b>不用太频繁</b>:清理只是删几个目录,十分钟一轮足够。
+     */
+    private long chunkCleanupIntervalMs = 600_000L;
+
+    /**
+     * 孤儿分片目录的宽限期(分钟)—— 最近这么长时间内被动过的目录不动。
+     *
+     * <p>⚠️ <b>为什么要有宽限期</b>:会话行是在事务里写的,分片文件是在事务提交<b>之前</b>落盘的 ——
+     * 那一刻目录已经存在、行还没提交,扫目录时查不到这行,会被误判成孤儿。
+     * 传一片就刷新一次目录的修改时间,所以「很久没动过」= 「真的没人管了」。
+     *
+     * <p>取值只要大于「一次分片上传请求」的耗时就行(分钟级足够);
+     * 但也别设成 0 —— 那样正在进行的上传会被误删。
+     */
+    private int chunkOrphanGraceMinutes = 60;
+
+    /**
      * 单个文件的大小上限(字节)—— 默认 10MB。
      *
      * <p>⚠️ 这个上限要<b>比</b> {@code spring.servlet.multipart.max-file-size} 小:
@@ -57,6 +94,38 @@ public class CustomerServiceProperties {
 
     public void setMdStoragePath(String mdStoragePath) {
         this.mdStoragePath = mdStoragePath;
+    }
+
+    public String getChunkStoragePath() {
+        return chunkStoragePath;
+    }
+
+    public void setChunkStoragePath(String chunkStoragePath) {
+        this.chunkStoragePath = chunkStoragePath;
+    }
+
+    public int getChunkExpireHours() {
+        return chunkExpireHours;
+    }
+
+    public void setChunkExpireHours(int chunkExpireHours) {
+        this.chunkExpireHours = chunkExpireHours;
+    }
+
+    public long getChunkCleanupIntervalMs() {
+        return chunkCleanupIntervalMs;
+    }
+
+    public void setChunkCleanupIntervalMs(long chunkCleanupIntervalMs) {
+        this.chunkCleanupIntervalMs = chunkCleanupIntervalMs;
+    }
+
+    public int getChunkOrphanGraceMinutes() {
+        return chunkOrphanGraceMinutes;
+    }
+
+    public void setChunkOrphanGraceMinutes(int chunkOrphanGraceMinutes) {
+        this.chunkOrphanGraceMinutes = chunkOrphanGraceMinutes;
     }
 
     public long getMaxFileSize() {

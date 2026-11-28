@@ -72,6 +72,18 @@ public class AiCustomerServiceMdStorageDO {
      */
     private String fileHash;
 
+    /**
+     * 文件内容的 MD5(十六进制,32 位)—— 秒传 / 断点续传用。
+     *
+     * <p>⚠️ <b>和 {@code fileHash} 是两码事,别混</b>:{@code fileHash} 是 SHA-256、
+     * 服务端算的、用来判重;{@code fileMd5} 是 MD5、<b>前端</b>算的、用来做「文件检查」
+     * (秒传/断点续传)。浏览器里算 MD5 比算 SHA-256 快得多,大文件更是差着好几倍。
+     *
+     * <p>⚠️ <b>老数据这一列可能是空的</b>:早期上传的文件没记 MD5,那就享受不到秒传
+     * (内容判重仍由 {@code fileHash} 那条老路负责)。
+     */
+    private String fileMd5;
+
     /** 处理状态:0待处理 1向量化中 2已完成 3失败(见 {@code AiCustomerServiceMdStatusEnum}) */
     private Integer status;
 
