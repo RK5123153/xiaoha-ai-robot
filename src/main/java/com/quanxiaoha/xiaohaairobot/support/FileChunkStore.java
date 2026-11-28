@@ -9,9 +9,11 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -52,8 +54,10 @@ public class FileChunkStore {
      * @param relativePath 相对存储根目录的路径(库里 {@code chunk_path} 存的就是它)
      * @param size         分片字节数
      * @param md5          分片自身的 MD5(十六进制小写)—— 用来核对这一片有没有传坏
+     * @param existed      落盘<b>之前</b>这个位置是不是已经有文件了
+     *                     (true = 这一片之前传过,这次是重传/覆盖)
      */
-    public record StoredChunk(String relativePath, long size, String md5) {
+    public record StoredChunk(String relativePath, long size, String md5, boolean existed) {
     }
 
     /**
@@ -61,6 +65,12 @@ public class FileChunkStore {
      *
      * <p>⚠️ <b>同名覆盖</b>:同一片重传(断点续传时前端可能重传某一片)直接覆盖旧的 ——
      * 「续传」本来就允许重传,旧的那片是残缺的,留着反而会拼出坏文件。
+     *
+     * <p>⚠️ <b>先写临时文件,再原子改名</b>:直接往目标文件写的话,
+     * 写一半的、内容残缺的文件就在那个路径上了 —— 而合并是<b>另一个请求</b>,
+     * 它随时可能来读这一片,读到的就是半截内容(拼出来的文件大小对得上、内容却是乱的)。
+     * 改成「写临时文件 → {@code ATOMIC_MOVE} 改名」之后,目标路径上要么是旧内容、要么是完整的新内容,
+     * <b>不会读到写了一半的文件</b>。
      *
      * @param uploadId    上传会话 ID(服务端生成的 UUID)
      * @param chunkNumber 分片序号(从 0 开始)
@@ -72,23 +82,62 @@ public class FileChunkStore {
         String relativePath = uploadId + "/" + chunkNumber + ".part";
         Path target = resolve(relativePath);
         Files.createDirectories(target.getParent());
+        // ⚠️ 先记下「这个位置之前有没有东西」:回滚时要不要删这个文件,取决于它是不是这次新建的
+        boolean existed = Files.exists(target);
 
+        // 临时文件放在同一个目录下 —— 跨目录的 move 拿不到原子性
+        Path tmp = Files.createTempFile(target.getParent(), chunkNumber + "-", ".part.tmp");
         MessageDigest digest = md5Digest();
         byte[] buffer = new byte[BUFFER_SIZE];
         long total = 0;
-        try (InputStream in = file.getInputStream();
-             OutputStream out = Files.newOutputStream(target,
-                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
-            int read;
-            while ((read = in.read(buffer)) > 0) {
-                digest.update(buffer, 0, read);
-                out.write(buffer, 0, read);
-                total += read;
+        try {
+            try (InputStream in = file.getInputStream();
+                 OutputStream out = Files.newOutputStream(tmp, StandardOpenOption.TRUNCATE_EXISTING)) {
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    digest.update(buffer, 0, read);
+                    out.write(buffer, 0, read);
+                    total += read;
+                }
             }
+            moveIntoPlace(tmp, target);
+        } catch (IOException | RuntimeException e) {
+            // ⚠️ 没改名成功就删掉临时文件 —— 它是个半截文件,留在目录里没人认领
+            deleteQuietly(tmp);
+            throw e;
         }
         String md5 = HexFormat.of().formatHex(digest.digest());
-        log.info("[chunk-store] 分片已落盘:{} ({} 字节, md5={})", relativePath, total, md5);
-        return new StoredChunk(relativePath, total, md5);
+        log.info("[chunk-store] 分片已落盘:{} ({} 字节, md5={}, 覆盖={})", relativePath, total, md5, existed);
+        return new StoredChunk(relativePath, total, md5, existed);
+    }
+
+    /**
+     * 把临时文件原子地挪到目标位置。
+     *
+     * <p>⚠️ <b>{@code ATOMIC_MOVE} 在少数文件系统上不支持</b>(比如某些网络盘),
+     * 那就退化成普通的「覆盖式改名」—— 退化成非原子之后,中间有一瞬间目标文件是「不存在」的,
+     * 但绝不会出现「写了一半的内容」(rename 本身在同一个文件系统内是原子的)。
+     *
+     * @param tmp    临时文件
+     * @param target 目标位置
+     * @throws IOException 改名失败
+     */
+    private static void moveIntoPlace(Path tmp, Path target) throws IOException {
+        try {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            log.warn("[chunk-store] 当前文件系统不支持原子改名,退化成普通改名:{}", target);
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /** 删文件 —— 删不掉只记一条 WARN(临时文件留着也只是占地方) */
+    private static void deleteQuietly(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException e) {
+            log.warn("[chunk-store] 临时文件删除失败:{} ({})", path, e.getMessage());
+        }
     }
 
     /**

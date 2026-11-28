@@ -134,6 +134,9 @@ class CustomerServiceTests {
                 // ⚠️ 事件发布器用桩:录下发了什么,好断言「上传完确实发了事件」。
                 //    真跑起来时,订阅方(AiCustomerServiceMdUploadedListener)会在自己的线程上向量化。
                 publishedEvents::add,
+                // ⚠️ 独立事务的那个 bean:单测里没有 Spring 代理,它的 @Transactional 不生效,
+                //    「标记失败」就落在测试自己这个 SqlSession 上(测试最后 commit,效果一样)。
+                new FileUploadTxService(session.getMapper(AiCustomerServiceFileStorageMapper.class)),
                 properties);
     }
 

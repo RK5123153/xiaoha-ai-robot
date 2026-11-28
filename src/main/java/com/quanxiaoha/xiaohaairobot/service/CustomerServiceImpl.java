@@ -95,6 +95,9 @@ public class CustomerServiceImpl implements CustomerService {
     /** 事件发布器 —— 上传完成后把「文件已入库」这个事实发出去 */
     private final ApplicationEventPublisher eventPublisher;
 
+    /** 独立事务的那几个写入(失败标记要在外层回滚之后依然留下) */
+    private final FileUploadTxService uploadTxService;
+
     /** 单文件大小上限(字节) */
     private final long maxFileSize;
 
@@ -108,6 +111,7 @@ public class CustomerServiceImpl implements CustomerService {
                                MarkdownFileStore fileStore,
                                VectorStore vectorStore,
                                ApplicationEventPublisher eventPublisher,
+                               FileUploadTxService uploadTxService,
                                CustomerServiceProperties properties) {
         this.mapper = mapper;
         this.fileStorageMapper = fileStorageMapper;
@@ -116,6 +120,7 @@ public class CustomerServiceImpl implements CustomerService {
         this.fileStore = fileStore;
         this.vectorStore = vectorStore;
         this.eventPublisher = eventPublisher;
+        this.uploadTxService = uploadTxService;
         this.maxFileSize = properties.getMaxFileSize();
         this.chunkExpireHours = properties.getChunkExpireHours();
     }
@@ -344,22 +349,31 @@ public class CustomerServiceImpl implements CustomerService {
             chunkInfoMapper.upsertChunk(session.getId(), session.getUploadId(), fileMd5,
                     chunkNumber, stored.relativePath(), stored.size(), stored.md5());
         } catch (RuntimeException e) {
-            // ⚠️ 入库失败 → 把刚落的分片删掉,别留孤儿文件(磁盘上有个谁也管不着的碎片)
-            chunkStore.delete(stored.relativePath());
+            // ⚠️ 入库失败 → 把刚落的分片删掉,别留孤儿文件(磁盘上有个谁也管不着的碎片)。
+            //    ⚠️ 但**只删「这次新建的」**:同一片可能之前已经传成功过(前端重传),
+            //    那条成功的记录还在库里、还指着这个文件 —— 把它删了,库里就成了
+            //    一条「指向不存在文件」的记录:「文件检查」告诉前端「这片传过了」,
+            //    合并时却读不到它 → <b>会话卡死,谁也救不回来</b>。
+            if (!stored.existed()) {
+                chunkStore.delete(stored.relativePath());
+            }
             log.error("[customer-service] 分片入库失败:md5={} 第 {} 片", fileMd5, chunkNumber, e);
             throw new BizException(ResponseCodeEnum.UPLOAD_FILE_FAILED);
         }
 
-        // ⚠️ 事务回滚了(提交失败、或者别的地方抛异常)→ 会话行没了,这片也就没人认领了。
-        //    在这儿挂个「回滚钩子」,回滚时顺手把文件删掉 —— 不用等清理任务来扫。
-        registerRollbackCleanup(stored.relativePath());
+        // ⚠️ <b>这里不挂「事务回滚就删文件」的钩子</b>:
+        //    钩子分不清「这次新建的文件」和「之前就传成功过的文件」——
+        //    后者被删掉的话,库里就成了一条「指向不存在文件」的记录,会话就此卡死。
+        //    留着它最坏只是多占一个分片大小的磁盘空间(路径是确定的,下次传同一片就覆盖掉了),
+        //    而会话合并成功 / 过期清理时整个目录都会被删掉 —— 划不来。
 
         // ── 5. 刷新进度 + 给会话续命 ─────────────────────────────
         //    ⚠️ 计数按分片表里实际有几片算(不是自己 +1):分片是并行传的,
         //    自己 +1 在并发下永远追不上真实进度。
-        fileStorageMapper.refreshUploadedChunks(session.getId());
+        //    ⚠️ 这一步顺带把新计数带回来了,不用再单独查一次。
+        Integer refreshed = fileStorageMapper.refreshUploadedChunks(session.getId());
         fileStorageMapper.extendExpire(session.getId(), chunkExpireHours);
-        long uploaded = chunkInfoMapper.countByFileId(session.getId());
+        long uploaded = (refreshed != null) ? refreshed : chunkInfoMapper.countByFileId(session.getId());
         log.info("[customer-service] 分片上传:md5={} 第 {}/{} 片(共传了 {} 片)",
                 fileMd5, chunkNumber, totalChunks, uploaded);
 
@@ -374,11 +388,17 @@ public class CustomerServiceImpl implements CustomerService {
     /**
      * 建一条上传会话 —— 第一次传某片时用。
      *
-     * <p>⚠️ <b>并发下可能撞唯一索引</b>:两个分片同时到达,都发现「没有会话」,都去建 ——
+     * <p>⚠️ <b>并发下会撞唯一索引</b>:两个分片同时到达,都发现「没有会话」,都去建 ——
      * 唯一索引 {@code uk_file_storage_active_md5}(同一 (内容, 知识库) 只允许一条活跃会话)
-     * 会挡住其中一个。这里不靠识别异常类型(不同环境下抛的异常不一样:
-     * Spring 事务里是 {@code DuplicateKeyException},裸 MyBatis 里是 {@code PersistenceException}),
-     * 而是<b>重查一次</b>:查到了就是别人建好了,接着用;查不到说明是真的插入失败,把原异常抛出去。
+     * 只会放行一个。这<b>不是</b>异常情况,是并行上传的常态。
+     *
+     * <p>⚠️ <b>这里绝不能靠「捕获唯一键异常 → 再查一次」来兜底</b>(本项目踩过的坑):
+     * PostgreSQL 里一条语句违反约束后<b>整个事务就被作废了</b>,后面任何语句都报
+     * {@code "current transaction is aborted"}。也就是说那种写法查的不是「对方建好的那条」,
+     * 而是一条<b>必然失败</b>的语句 —— 并行上传时第二个请求必然 500。
+     * 现在改成 {@code ON CONFLICT DO NOTHING}(见
+     * {@code AiCustomerServiceFileStorageMapper#insertSessionIfAbsent}):不抛异常、事务不受影响,
+     * 返回 null 就是「没插进去,已经有活跃会话了」,这时候去把那条找出来接着用。
      *
      * @return 新的(或刚被别人建好的)会话
      */
@@ -403,17 +423,63 @@ public class CustomerServiceImpl implements CustomerService {
                 //    chunk-expire-hours 没关系 —— 这里显式写,配置才真的生效。
                 .expireTime(Instant.now().plus(chunkExpireHours, ChronoUnit.HOURS))
                 .build();
-        try {
-            fileStorageMapper.insert(record);
+
+        Long newId = fileStorageMapper.insertSessionIfAbsent(record);
+        if (newId != null) {
+            record.setId(newId);
             return record;
-        } catch (RuntimeException e) {
-            AiCustomerServiceFileStorageDO existing = fileStorageMapper.selectActiveByMd5(fileMd5, kbId);
-            if (existing == null) {
-                throw e;
-            }
-            log.info("[customer-service] 上传会话被别人抢先建了(md5={}),接着用这条", fileMd5);
-            return existing;
         }
+
+        // ── 已经有活跃会话了 —— 找出占着坑位的那条 ────────────────
+        // ⚠️ 用「不看过期」的那个查询:唯一索引的条件里没有 expire_time,
+        //    一条过期的会话照样占着坑位,新的会话照样建不出来。
+        AiCustomerServiceFileStorageDO blocker = fileStorageMapper.selectBlockingByMd5(fileMd5, kbId);
+        if (blocker == null) {
+            // 占坑的那条刚被清掉(清理任务 / 别的请求)—— 再试一次
+            newId = fileStorageMapper.insertSessionIfAbsent(record);
+            if (newId == null) {
+                throw new BizException(ResponseCodeEnum.CHUNK_SESSION_NOT_FOUND);
+            }
+            record.setId(newId);
+            return record;
+        }
+
+        if (isExpired(blocker)) {
+            // ⚠️ 占坑的那条已经过期了 —— 它还在占着唯一索引的位置,新的会话建不出来。
+            //    用户传了一半就走了、第二天想重传同一份文件,就会卡在这儿。
+            //    (清理任务最多十分钟才跑一轮,在那之前谁都传不上去。)
+            //    清掉它(连同它的分片记录),让出坑位,重新建一条干净的。
+            chunkInfoMapper.deleteByFileId(blocker.getId());
+            fileStorageMapper.deleteById(blocker.getId());
+            newId = fileStorageMapper.insertSessionIfAbsent(record);
+            if (newId == null) {
+                // 有人同时把坑抢走了 —— 那就用他的
+                AiCustomerServiceFileStorageDO concurrent =
+                        fileStorageMapper.selectBlockingByMd5(fileMd5, kbId);
+                if (concurrent == null) {
+                    throw new BizException(ResponseCodeEnum.CHUNK_SESSION_NOT_FOUND);
+                }
+                return concurrent;
+            }
+            record.setId(newId);
+            log.info("[customer-service] 清掉了占坑的过期会话(id={}),重建会话 md5={}", blocker.getId(), fileMd5);
+            return record;
+        }
+
+        // 别人抢先建好了,而且还活着 —— 接着用这条(并行上传的常态)
+        log.info("[customer-service] 上传会话被别人抢先建了(md5={}),接着用这条 id={}", fileMd5, blocker.getId());
+        return blocker;
+    }
+
+    /**
+     * 会话过期了没 —— 过期时间之前算有效。
+     *
+     * @param session 上传会话
+     * @return true = 已经过期
+     */
+    private static boolean isExpired(AiCustomerServiceFileStorageDO session) {
+        Instant expireTime = session.getExpireTime();
+        return expireTime != null && expireTime.isBefore(Instant.now());
     }
 
     @Override
@@ -477,7 +543,10 @@ public class CustomerServiceImpl implements CustomerService {
         if (!stored.md5().equals(fileMd5) || sizeMismatch) {
             // 拼出来的东西是垃圾,别留在磁盘上
             fileStore.delete(stored.relativePath());
-            fileStorageMapper.markFailed(session.getId(),
+            // ⚠️ 「标记失败」必须写在**独立事务**里:下面这行 throw 会让外层事务整个回滚,
+            //    同一个事务里的 UPDATE 会被一起回滚掉 —— 会话就永远停在「上传中」,
+            //    一直占着唯一索引 uk_file_storage_active_md5 的坑位,这份文件再也传不上去。
+            uploadTxService.markFailed(session.getId(),
                     AiCustomerServiceFileStorageMapper.STATUS_FAILED,
                     "合并后校验不通过(md5 或大小对不上)");
             log.warn("[customer-service] 合并校验不通过:md5={} 期望 md5={} 大小={},实际 md5={} 大小={}",
@@ -554,11 +623,38 @@ public class CustomerServiceImpl implements CustomerService {
      *
      * <p>⚠️ <b>清的是碎片,不是知识库里那个完整文件</b> —— 完整文件在 md 存储根目录下,不在这里。
      *
+     * <p>⚠️ <b>磁盘上的文件要等事务提交之后再删</b>:删文件不是事务性的操作,
+     * 删完再回滚的话,库里的分片记录回来了、文件却没了 ——
+     * 「文件检查」告诉前端「这片传过了」,合并时却读不到它,会话就此卡死。
+     * 所以:<b>库里的行</b>在事务里删(跟着一起回滚,不会有问题),
+     * <b>磁盘上的文件</b>挂到「提交之后」再删。
+     *
      * @param session 上传会话
      */
     private void cleanupChunks(AiCustomerServiceFileStorageDO session) {
         chunkInfoMapper.deleteByFileId(session.getId());
-        chunkStore.deleteSession(session.getUploadId());
+        deleteChunkFilesAfterCommit(session.getUploadId());
+    }
+
+    /**
+     * 事务提交之后再删磁盘上的分片目录。
+     *
+     * <p>⚠️ <b>没有事务上下文时直接删</b>:单元测试是手工 new 出 service 调的(没有 Spring 代理),
+     * 拿不到「提交之后」这个时机 —— 这时候直接删,行为和以前一样。
+     *
+     * @param uploadId 上传会话 ID(分片目录名)
+     */
+    private void deleteChunkFilesAfterCommit(String uploadId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            chunkStore.deleteSession(uploadId);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                chunkStore.deleteSession(uploadId);
+            }
+        });
     }
 
     /** 合并结果 → 出参 */
@@ -598,7 +694,8 @@ public class CustomerServiceImpl implements CustomerService {
     }
 
     /** 分片序号:必须是 0 起的非负数 */
-    private static int requireChunkNumber(Integer chunkNumber) {        if (chunkNumber == null || chunkNumber < 0) {
+    private static int requireChunkNumber(Integer chunkNumber) {
+        if (chunkNumber == null || chunkNumber < 0) {
             throw new BizException(ResponseCodeEnum.CHUNK_PARAM_INVALID);
         }
         return chunkNumber;
@@ -620,32 +717,6 @@ public class CustomerServiceImpl implements CustomerService {
             throw new BizException(ResponseCodeEnum.CHUNK_PARAM_INVALID);
         }
         return value;
-    }
-
-    /**
-     * 挂一个「事务回滚就删文件」的钩子。
-     *
-     * <p>⚠️ <b>为什么需要它</b>:分片文件是在事务里落盘的 —— 事务回滚了(提交失败、
-     * 后面某步抛异常),会话行没了,这片也就成了没人认领的碎片。回滚时顺手删掉,
-     * 不用等清理任务来扫(清理任务扫的是「目录」,还得再等一个宽限期)。
-     *
-     * <p>⚠️ <b>没有事务时不挂</b>:单测里直接 new 出 service 调用,没有事务上下文 ——
-     * 硬挂会抛 "TransactionSynchronizationManager not active"。
-     *
-     * @param relativePath 分片的相对路径
-     */
-    private void registerRollbackCleanup(String relativePath) {
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            return;
-        }
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCompletion(int status) {
-                if (status != TransactionSynchronization.STATUS_COMMITTED) {
-                    chunkStore.delete(relativePath);
-                }
-            }
-        });
     }
 
     @Override

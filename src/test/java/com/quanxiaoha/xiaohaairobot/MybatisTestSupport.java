@@ -9,7 +9,10 @@ import com.quanxiaoha.xiaohaairobot.domain.mapper.AiModelMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
+import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.SqlSessionFactory;
+import org.apache.ibatis.session.defaults.DefaultSqlSessionFactory;
+import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import javax.sql.DataSource;
@@ -80,14 +83,41 @@ public final class MybatisTestSupport {
         bean.setDataSource(dataSource());
         MybatisConfiguration configuration = new MybatisConfiguration();
         configuration.setMapUnderscoreToCamelCase(true);
+        addMappers(configuration);
+        bean.setConfiguration(configuration);
+        return bean.getObject();
+    }
+
+    /**
+     * 一个<b>会话自己管事务</b>的会话工厂 —— {@code commit()} / {@code rollback()} 真的会生效。
+     *
+     * <p>⚠️ <b>为什么需要它</b>:默认那个工厂({@link #sessionFactory()})走的是 MyBatis-Plus 的
+     * {@code MybatisSqlSessionFactoryBean},事务工厂是 Spring 的 {@code SpringManagedTransactionFactory} ——
+     * <b>提交/回滚都归 Spring 管,它自己一个都不碰</b>,连接一直是 {@code autoCommit=true}。
+     * 也就是说:在默认工厂开的会话里,每条语句当场就提交了,<b>压根没有「回滚」这回事</b>。
+     * <p>要测「事务回滚之后数据还在不在」(比如「失败标记会不会被外层回滚带走」),
+     * 就得用这个工厂:{@code JdbcTransactionFactory} 会真的把 {@code commit}/{@code rollback}
+     * 落到连接上。
+     *
+     * @return 会话工厂
+     * @throws Exception 搭工厂失败
+     */
+    public static SqlSessionFactory transactionalSessionFactory() throws Exception {
+        Environment environment = new Environment("transactional", new JdbcTransactionFactory(), dataSource());
+        MybatisConfiguration configuration = new MybatisConfiguration(environment);
+        configuration.setMapUnderscoreToCamelCase(true);
+        addMappers(configuration);
+        return new DefaultSqlSessionFactory(configuration);
+    }
+
+    /** 注册各个 Mapper 接口(两个工厂共用) */
+    private static void addMappers(MybatisConfiguration configuration) {
         configuration.addMapper(AiModelMapper.class);
         configuration.addMapper(ChatMapper.class);
         configuration.addMapper(ChatMessageMapper.class);
         configuration.addMapper(AiCustomerServiceMdStorageMapper.class);
         configuration.addMapper(AiCustomerServiceFileStorageMapper.class);
         configuration.addMapper(FileChunkInfoMapper.class);
-        bean.setConfiguration(configuration);
-        return bean.getObject();
     }
 
     /** 先找系统属性,再找环境变量,都没有就用兜底值 */

@@ -43,8 +43,10 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -113,6 +115,9 @@ class FileChunkTests {
                 // ⚠️ 事件发布器用桩:合并完会发「上传完成」事件,真跑起来会去调 embedding 接口
                 event -> {
                 },
+                // ⚠️ 独立事务的那个 bean:单测里没有 Spring 代理,它的 @Transactional 不生效,
+                //    「标记失败」就落在测试自己这个 SqlSession 上(测试最后 commit,效果一样)。
+                new FileUploadTxService(session.getMapper(AiCustomerServiceFileStorageMapper.class)),
                 properties);
     }
 
@@ -574,5 +579,191 @@ class FileChunkTests {
     private static List<Long> sessionIdsByMd5(SqlSession session, String md5) {
         return session.getMapper(AiCustomerServiceFileStorageMapper.class).selectListByMd5(md5)
                 .stream().map(AiCustomerServiceFileStorageDO::getId).toList();
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // 下面这几个用例盯的是「并行上传 / 事务回滚」这两类坑 ——
+    // 它们在正常路径下看不见,一旦踩中就是「上传到一半卡死,谁也救不回来」。
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("坑位被一条过期会话占着 → 清掉它重建,这份文件照样传得上去")
+    void expiredSessionBlockingNewUploadIsReclaimed() {
+        byte[] content = content("过期占位");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            // 造一条「已经过期、但状态还是上传中」的会话 ——
+            // 它正好占着唯一索引 uk_file_storage_active_md5 的坑位
+            AiCustomerServiceFileStorageDO stale = AiCustomerServiceFileStorageDO.builder()
+                    .uploadId(UUID.randomUUID().toString())
+                    .fileName("过期占位.md")
+                    .fileMd5(md5)
+                    .fileExt("md")
+                    .fileSize((long) content.length)
+                    .chunkSize((long) chunkSize)
+                    .totalChunks(pieces.size())
+                    .uploadedChunks(1)
+                    .status(AiCustomerServiceFileStatusEnum.UPLOADING.getCode())
+                    .kbId(null)
+                    .userId(null)
+                    .deleted(false)
+                    // ⚠️ 已经过期 —— 「文件检查」会把它过滤掉,但它照样占着坑位
+                    .expireTime(java.time.Instant.now().minusSeconds(3600))
+                    .build();
+            session.getMapper(AiCustomerServiceFileStorageMapper.class).insert(stale);
+            session.commit();
+            createdSessionIds.add(stale.getId());
+
+            // ⚠️ 这一步是本用例的核心:建会话时插入会撞上那条过期会话占着的唯一索引。
+            //    以前这里是「捕获唯一键异常 → 再查一次」,而 PostgreSQL 里一条语句违反约束后
+            //    **整个事务就被作废了** —— 那句「再查一次」必然报
+            //    "current transaction is aborted",于是并行上传时第二个请求直接 500。
+            //    现在靠 ON CONFLICT DO NOTHING 判重:不抛异常、事务不受影响,
+            //    发现占坑的那条过期了 → 清掉它 → 重新建一条干净的。
+            CustomerService service = service(session);
+            ChunkUploadRspVO rsp = uploadChunk(service, md5, content, 0, pieces.size(), chunkSize, "过期占位.md");
+            session.commit();
+
+            assertNotNull(rsp.getUploadId(), "应该建出一条新的会话");
+            assertNotEquals(stale.getUploadId(), rsp.getUploadId(), "不该继续用那条过期的会话");
+            // 过期的老会话被清掉了(否则它会一直占着坑位)
+            assertNull(session.getMapper(AiCustomerServiceFileStorageMapper.class)
+                    .selectById(stale.getId()), "占坑的过期会话该被清掉");
+            // 新会话能一路走到合并
+            for (int i = 1; i < pieces.size(); i++) {
+                uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "过期占位.md");
+            }
+            session.commit();
+            MergeFileRspVO merged = service.mergeFile(
+                    MergeFileReqVO.builder().fileMd5(md5).build()).getData();
+            session.commit();
+            createdMdIds.add(merged.getMdStorageId());
+            assertNotNull(merged.getMdStorageId());
+        }
+    }
+
+    @Test
+    @DisplayName("合并校验不通过 → 失败记录要留下(独立事务),会话不能一直卡在「上传中」")
+    void checksumMismatchRecordsFailureOutsideTheRollback() throws Exception {
+        byte[] content = content("校验失败");
+        // ⚠️ 前端报的 MD5 和实际传的内容对不上
+        String claimedMd5 = md5(content("另一个文件"));
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession upload = factory.openSession()) {
+            CustomerService service = service(upload);
+            for (int i = 0; i < pieces.size(); i++) {
+                ChunkUploadReqVO req = ChunkUploadReqVO.builder()
+                        .fileMd5(claimedMd5).chunkNumber(i).totalChunks(pieces.size())
+                        .fileSize((long) content.length).chunkSize((long) chunkSize)
+                        .fileName("校验失败.md").build();
+                service.uploadChunk(req, new MockMultipartFile("file", "chunk",
+                        "application/octet-stream", pieces.get(i)));
+            }
+            upload.commit();
+            createdSessionIds.addAll(sessionIdsByMd5(upload, claimedMd5));
+
+            // ── 合并:外层事务 + 一个「独立事务」 ──────────────────────
+            // ⚠️ 这里手工搭出生产的两个要素:
+            //    ① 外层是一个**真事务**(连接关掉 autoCommit),最后回滚 ——
+            //       生产里是异常抛出去之后 Spring 回滚;
+            //    ② 「标记失败」走的是**另一条连接**(生产里是 REQUIRES_NEW)。
+            //    少了 ②,失败记录会被外层回滚一起带走 —— 会话永远停在「上传中」,
+            //    一直占着唯一索引的坑位,这份文件再也传不上去。
+            //
+            // ⚠️ 为什么不用 factory.openSession() 直接开:那个会话是 autoCommit=true
+            //    (MyBatis 用的是 SpringManagedTransaction,提交/回滚都归 Spring 管,
+            //    它自己一个都不碰)—— 那样每条语句当场就提交了,压根没有「回滚」这回事,
+            //    测出来永远是「通过」,什么也证明不了。
+            //    这里用一个「会话自己管事务」的工厂:会话的 commit()/rollback() 真的生效。
+            SqlSessionFactory transactional = MybatisTestSupport.transactionalSessionFactory();
+            try (SqlSession outer = transactional.openSession();
+                 SqlSession inner = transactional.openSession()) {
+
+                CustomerService merging = new CustomerServiceImpl(
+                        outer.getMapper(AiCustomerServiceMdStorageMapper.class),
+                        outer.getMapper(AiCustomerServiceFileStorageMapper.class),
+                        outer.getMapper(FileChunkInfoMapper.class),
+                        new FileChunkStore(properties()),
+                        new MarkdownFileStore(properties()),
+                        VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),
+                        event -> {
+                        },
+                        // ⚠️ 独立事务:走另一条连接(会话),提交后不受外层回滚影响
+                        new FileUploadTxService(
+                                inner.getMapper(AiCustomerServiceFileStorageMapper.class)),
+                        properties());
+
+                MergeFileReqVO req = MergeFileReqVO.builder().fileMd5(claimedMd5).build();
+                BizException e = assertThrows(BizException.class, () -> merging.mergeFile(req));
+                assertEquals(ResponseCodeEnum.CHUNK_CHECKSUM_MISMATCH.getErrorCode(), e.getErrorCode());
+
+                // 独立事务提交(生产里是 REQUIRES_NEW 自己提交)
+                inner.commit();
+                // 外层事务回滚(生产里是异常抛出去之后 Spring 回滚)
+                outer.rollback();
+            }
+
+            // 失败记录还在(没被外层回滚带走)
+            // ⚠️ 用一个**新会话**来查:MyBatis 开着一级缓存,同一个 SqlSession 里
+            //    「参数完全相同」的第二次查询会直接返回缓存里的旧结果(SQL 根本不执行)。
+            try (SqlSession verify = factory.openSession()) {
+                AiCustomerServiceFileStorageDO after = verify.getMapper(AiCustomerServiceFileStorageMapper.class)
+                        .selectListByMd5(claimedMd5).stream().findFirst().orElse(null);
+                assertNotNull(after, "会话行不该消失");
+                assertEquals(AiCustomerServiceFileStatusEnum.FAILED.getCode(), after.getStatus(),
+                        "⚠️ 失败标记必须留下 —— 被回滚掉的话,会话会一直占着唯一索引的坑位,"
+                                + "这份文件再也传不上去");
+                assertNotNull(after.getErrorMsg(), "失败原因也要留下,前端才知道发生了什么");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("分片落盘 → 先写临时文件再原子改名,不留半截文件、不留临时文件")
+    void chunkIsWrittenAtomically() throws Exception {
+        byte[] content = content("原子写");
+        String md5 = md5(content);
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            ChunkUploadRspVO rsp = uploadChunk(service, md5, content, 0, 1, content.length, "原子写.md");
+            session.commit();
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            Path chunkDir = tempDir.resolve("chunks").resolve(rsp.getUploadId());
+            Path part = chunkDir.resolve("0.part");
+            assertTrue(Files.isRegularFile(part), "分片文件应该在");
+            // 内容完整(不是写了一半的)
+            assertArrayEquals(content, Files.readAllBytes(part), "分片内容必须完整");
+
+            // ⚠️ 临时文件不能留在目录里 —— 它是个没人认领的半截文件
+            try (var files = Files.list(chunkDir)) {
+                List<String> names = files.map(p -> p.getFileName().toString()).toList();
+                assertTrue(names.stream().noneMatch(n -> n.endsWith(".tmp")),
+                        "不该留下临时文件:" + names);
+            }
+
+            // ── 同一片重传(内容不一样)→ 原子替换,不能拼成「一半旧一半新」 ──
+            byte[] replacement = "换了个内容,长度也不一样".getBytes(StandardCharsets.UTF_8);
+            ChunkUploadReqVO req = ChunkUploadReqVO.builder()
+                    .fileMd5(md5).chunkNumber(0).totalChunks(1)
+                    .fileSize((long) content.length).chunkSize((long) content.length)
+                    .fileName("原子写.md").build();
+            service.uploadChunk(req, new MockMultipartFile("file", "chunk",
+                    "application/octet-stream", replacement));
+            session.commit();
+
+            assertArrayEquals(replacement, Files.readAllBytes(part),
+                    "重传之后文件里应该是新内容(原子替换,不是追加、也不是新旧混在一起)");
+            try (var files = Files.list(chunkDir)) {
+                List<String> names = files.map(p -> p.getFileName().toString()).toList();
+                assertTrue(names.stream().noneMatch(n -> n.endsWith(".tmp")),
+                        "不该留下临时文件:" + names);
+            }
+        }
     }
 }

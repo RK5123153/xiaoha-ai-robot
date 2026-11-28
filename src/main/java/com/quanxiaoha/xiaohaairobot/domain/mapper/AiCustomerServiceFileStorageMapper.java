@@ -3,6 +3,7 @@ package com.quanxiaoha.xiaohaairobot.domain.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceFileStorageDO;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceFileStatusEnum;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -80,7 +81,79 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
     List<AiCustomerServiceFileStorageDO> selectListByMd5(@Param("fileMd5") String fileMd5);
 
     /**
-     * 刷新「已传分片数」—— 按分片表里**实际有几片**算,不是自己 +1。
+     * 建上传会话 —— <b>撞上唯一索引时不报错,直接不插</b>。
+     *
+     * <p>⚠️ <b>为什么必须是 {@code ON CONFLICT DO NOTHING},不能「先查再插」</b>:
+     * 分片是<b>并行</b>上传的,两个请求可能同时发现「还没有会话」,同时去建 ——
+     * 唯一索引 {@code uk_file_storage_active_md5} 只会放行一个。
+     *
+     * <p>⚠️ <b>也不能靠「捕获唯一键异常 → 再查一次」来兜底</b>(这是本项目踩过的坑):
+     * PostgreSQL 里,一条语句违反约束后<b>整个事务就被作废了</b> ——
+     * 后面任何一条语句都报 {@code "current transaction is aborted, commands ignored until end of transaction block"}。
+     * 也就是说「捕获异常再查一次」查的不是「对方建好的那条」,而是<b>一条必然失败的语句</b>:
+     * 并行上传时,第二个请求必然 500。
+     * <b>让数据库自己判重</b>({@code ON CONFLICT DO NOTHING})才是对的:不抛异常,事务不受影响,
+     * 查不到就是「没插进去」,这时候再去读那条已存在的会话。
+     *
+     * <p>⚠️ <b>冲突目标必须和索引完全对上</b>:索引是
+     * {@code UNIQUE (file_md5, COALESCE(kb_id, 0)) WHERE (status IN (0,1) AND deleted = false)}
+     * —— 表达式索引 + 部分索引,所以 {@code ON CONFLICT} 的列和 {@code WHERE} 条件都得照抄,
+     * 否则 PostgreSQL 报「there is no unique or exclusion constraint matching the ON CONFLICT specification」。
+     *
+     * <p>⚠️ <b>用 {@code @Select} + CTE 包一层</b>(而不是 {@code @Insert}):
+     * {@code @Insert} 的返回值是「影响行数」,拿不到 {@code RETURNING} 里的主键;
+     * 包成 CTE 之后它就是一条纯查询,MyBatis 直接把 {@code id} 映射出来。
+     *
+     * @param session 要建的会话(主键由数据库生成)
+     * @return 新建的会话 ID;<b>返回 null 表示「已经有活跃会话了,这次没插进去」</b>
+     */
+    @Select("""
+            WITH inserted AS (
+                INSERT INTO t_ai_customer_service_file_storage
+                    (upload_id, file_name, file_md5, file_ext, file_size, chunk_size, total_chunks,
+                     uploaded_chunks, status, kb_id, user_id, deleted, expire_time)
+                VALUES (#{session.uploadId}, #{session.fileName}, #{session.fileMd5}, #{session.fileExt},
+                        #{session.fileSize}, #{session.chunkSize}, #{session.totalChunks},
+                        0, #{session.status}, #{session.kbId}, #{session.userId}, false, #{session.expireTime})
+                ON CONFLICT (file_md5, COALESCE(kb_id, 0)) WHERE (status IN (0, 1) AND deleted = false)
+                DO NOTHING
+                RETURNING id
+            )
+            SELECT id FROM inserted
+            """)
+    @Options(flushCache = Options.FlushCachePolicy.TRUE)
+    Long insertSessionIfAbsent(@Param("session") AiCustomerServiceFileStorageDO session);
+
+    /**
+     * 找出<b>占着坑位</b>的那条会话 —— 和 {@link #selectActiveByMd5} 的区别是<b>不看有没有过期</b>。
+     *
+     * <p>⚠️ <b>为什么需要它</b>:唯一索引 {@code uk_file_storage_active_md5} 的条件里
+     * <b>没有 {@code expire_time}</b> —— 一条过期的会话<b>照样占着坑位</b>,
+     * 新的会话照样建不出来。而 {@link #selectActiveByMd5} 会把过期的过滤掉,
+     * 于是「插入被拒」和「查不到」对不上,没法判断到底是谁占着坑。
+     *
+     * <p>⚠️ <b>坑位被过期会话占着会怎样</b>:用户传了一半就走了,24 小时后会话过期 ——
+     * 但清理任务最多十分钟才跑一轮,在这之前用户想重传同一份文件就传不了
+     * (插入撞唯一索引)。查到占坑的那条、发现它过期了,把它清掉让出坑位,才能重传。
+     *
+     * @param fileMd5 文件 MD5(小写十六进制)
+     * @param kbId    知识库 ID;null = 默认知识库
+     * @return 占着坑位的会话(一般是最新那条);没有返回 null
+     */
+    @Select("""
+            SELECT * FROM t_ai_customer_service_file_storage
+             WHERE file_md5 = #{fileMd5}
+               AND deleted = false
+               AND status IN (0, 1)
+               AND COALESCE(kb_id, 0) = COALESCE(CAST(#{kbId} AS bigint), 0)
+             ORDER BY id DESC
+             LIMIT 1
+            """)
+    AiCustomerServiceFileStorageDO selectBlockingByMd5(@Param("fileMd5") String fileMd5,
+                                                       @Param("kbId") Long kbId);
+
+    /**
+     * 刷新「已传分片数」—— 按分片表里<b>实际有几片</b>算,不是自己 +1。
      *
      * <p>⚠️ <b>为什么不能自己 +1</b>:分片是<b>并行</b>上传的,两个请求同时读到
      * 「已传 3 片」,各自 +1 写成 4 —— 实际是 5 片,计数永远追不上真实进度,
@@ -89,16 +162,30 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
      * <p>⚠️ <b>子查询在同一条 UPDATE 里</b>:读一次、算一次、写一次,中间没有别的会话能插进来 ——
      * 「读-改-写」分成两条语句的话,并发下还是会丢计数。
      *
+     * <p>⚠️ <b>用 CTE 包一层,把计数一起带回来</b>:以前是「UPDATE 一次 + 再 SELECT 一次数」,
+     * 两次往返;现在 {@code RETURNING uploaded_chunks} 直接把新值带出来,一趟就够。
+     *
+     * <p>⚠️ <b>{@code @Options(flushCache = TRUE)} 不能省</b>:MyBatis 默认开着
+     * <b>一级缓存</b>({@code localCacheScope=SESSION}),同一个 SqlSession 里
+     * 「参数完全相同」的第二次调用会直接返回缓存里的结果,<b>SQL 根本不会再执行一次</b>。
+     * 而这条 SQL 是<b>会改数据的</b>(CTE 里那个 UPDATE)—— 缓存命中就等于
+     * 「以为自己刷新了进度,其实一行都没改」。
+     *
      * @param fileId 上传会话 ID
-     * @return 影响行数
+     * @return 刷新后的已传分片数;会话行不在了返回 null
      */
-    @Update("""
-            UPDATE t_ai_customer_service_file_storage
-               SET uploaded_chunks = (SELECT count(*) FROM t_file_chunk_info WHERE file_id = #{fileId}),
-                   update_time = now()
-             WHERE id = #{fileId}
+    @Select("""
+            WITH refreshed AS (
+                UPDATE t_ai_customer_service_file_storage
+                   SET uploaded_chunks = (SELECT count(*) FROM t_file_chunk_info WHERE file_id = #{fileId}),
+                       update_time = now()
+                 WHERE id = #{fileId}
+                RETURNING uploaded_chunks
+            )
+            SELECT uploaded_chunks FROM refreshed
             """)
-    int refreshUploadedChunks(@Param("fileId") long fileId);
+    @Options(flushCache = Options.FlushCachePolicy.TRUE)
+    Integer refreshUploadedChunks(@Param("fileId") long fileId);
 
     /**
      * 合并完成 —— 记下合并后的文件路径、知识库文件 ID,并推进状态。

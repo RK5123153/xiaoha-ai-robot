@@ -112,6 +112,9 @@ class FileCheckTests {
                 VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),
                 event -> {
                 },
+                // ⚠️ 独立事务的那个 bean:单测里没有 Spring 代理,它的 @Transactional 不生效,
+                //    「标记失败」就落在测试自己这个 SqlSession 上(测试最后 commit,效果一样)。
+                new FileUploadTxService(session.getMapper(AiCustomerServiceFileStorageMapper.class)),
                 properties);
     }
 
