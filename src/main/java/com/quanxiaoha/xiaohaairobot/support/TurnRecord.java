@@ -9,10 +9,20 @@ import com.quanxiaoha.xiaohaairobot.service.ChatSessionService.TurnMeta;
  * <p>落库的两个目标(记忆 / 归档)关心的都是这同一份事实,所以先把它收成一个不可变对象,
  * 再分发给各个落库目标(见 {@link TurnStore})。
  *
- * <p>⚠️ 这里只放<b>正文</b>,不放思考链:思考链进了上下文,模型后面几轮就会跟着英文推理流说话。
+ * <p>⚠️ <b>思考链只进归档,不进上下文</b>:思考链随 {@code reasoning} 一起带着,
+ * 但记忆那侧({@code CassandraMemoryStore})压根不读它 —— 思考链进了上下文,
+ * 模型后面几轮就会跟着英文推理流说话。
  */
 public record TurnRecord(String chatId, String userMessage, String assistantAnswer,
-                         TurnMeta meta, String status) {
+                         TurnMeta meta, String status, String reasoning) {
+
+    /**
+     * 不带思考链的构造 —— 失败轮次(没正文)没有思考链可带。
+     */
+    public TurnRecord(String chatId, String userMessage, String assistantAnswer,
+                      TurnMeta meta, String status) {
+        this(chatId, userMessage, assistantAnswer, meta, status, null);
+    }
 
     /**
      * 这一轮是不是「有正文、算成功」。

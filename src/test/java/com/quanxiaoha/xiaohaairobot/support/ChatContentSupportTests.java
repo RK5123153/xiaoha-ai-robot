@@ -72,61 +72,44 @@ class ChatContentSupportTests {
     }
 
     @Test
-    @DisplayName("同一个分片里既有思考链又有正文 → 正文不能被丢掉")
-    void keepsContentWhenChunkAlsoCarriesReasoning() {
-        // OpenAI 协议:reasoning_content 和 content 有可能出现在同一个 delta 里
+    @DisplayName("非流式响应 → 能取到 reasoning_content(落库用)")
+    void extractsReasoningFromNonStreamingResponse() {
         AssistantMessage message = AssistantMessage.builder()
                 .content("这是正文")
                 .properties(Map.of("reasoningContent", "这是思考链"))
                 .build();
         ChatResponse response = new ChatResponse(List.of(new Generation(message)));
 
-        ChatContentSupport.StreamChunk chunk = ChatContentSupport.extractChunk(response);
-
-        assertNotNull(chunk, "有内容的分片不该被丢掉");
-        assertEquals("这是正文", chunk.text(), "正文优先 —— 思考链是「有则更好」,正文不能丢");
-        assertFalse(chunk.thinking(), "这段是正文");
+        assertEquals("这是思考链", ChatContentSupport.extractReasoning(response));
     }
 
     @Test
-    @DisplayName("只有思考链没有正文 → 算思考链(OpenAI 的 reasoningContent)")
-    void treatsReasoningOnlyChunkAsThinking() {
+    @DisplayName("非流式响应里没有思考链 → 空串,不是 null")
+    void extractsEmptyReasoningWhenAbsent() {
+        AssistantMessage message = AssistantMessage.builder().content("只有正文").build();
+        ChatResponse response = new ChatResponse(List.of(new Generation(message)));
+
+        assertEquals("", ChatContentSupport.extractReasoning(response));
+        assertEquals("", ChatContentSupport.extractReasoning(null));
+    }
+
+    @Test
+    @DisplayName("非流式的 Anthropic 响应 → 思考链在 anthropicThinkingContents 里,也要能取到")
+    void extractsAnthropicReasoningFromNonStreamingResponse() {
+        // ⚠️ 实测(Spring AI 2.0.1 + MiniMax):Anthropic 协议的思考链不在 getText() 里,
+        //    而是在 metadata["anthropicThinkingContents"] —— 只认 reasoningContent 会整段丢掉。
         AssistantMessage message = AssistantMessage.builder()
-                .content("")
-                .properties(Map.of("reasoningContent", "这是思考链"))
+                .content("这是正文")
+                .properties(Map.of(ChatContentSupport.ANTHROPIC_THINKING_CONTENTS,
+                        List.of(new Thinking("我在想"), new Thinking("怎么答"))))
                 .build();
         ChatResponse response = new ChatResponse(List.of(new Generation(message)));
 
-        ChatContentSupport.StreamChunk chunk = ChatContentSupport.extractChunk(response);
-
-        assertNotNull(chunk);
-        assertTrue(chunk.thinking(), "该认成思考链");
-        assertEquals("这是思考链", chunk.text());
+        assertEquals("我在想怎么答", ChatContentSupport.extractReasoning(response));
     }
 
-    @Test
-    @DisplayName("Anthropic 的思考链 → 认成思考链,不混进正文")
-    void treatsAnthropicThinkingChunkAsThinking() {
-        AssistantMessage message = AssistantMessage.builder()
-                .content("英文思考过程")
-                .properties(Map.of("thinking", true))
-                .build();
-        ChatResponse response = new ChatResponse(List.of(new Generation(message)));
-
-        ChatContentSupport.StreamChunk chunk = ChatContentSupport.extractChunk(response);
-
-        assertNotNull(chunk);
-        assertTrue(chunk.thinking(), "该认成思考链");
-        assertEquals("英文思考过程", chunk.text());
-    }
-
-    @Test
-    @DisplayName("空分片(message_start / ping) → 返回 null,让调用方跳过")
-    void skipsEmptyChunk() {
-        AssistantMessage message = AssistantMessage.builder().content("").build();
-        ChatResponse response = new ChatResponse(List.of(new Generation(message)));
-
-        assertNull(ChatContentSupport.extractChunk(response));
+    /** 模拟 Spring AI 内部的思考链记录(生产代码靠同名方法反射取值) */
+    record Thinking(String thinking) {
     }
 
     @Test

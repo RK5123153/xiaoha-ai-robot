@@ -77,11 +77,11 @@ class ChatTurnRecorderTests {
         store.store(turn("问题", "", ChatSessionService.STATUS_ERROR));
 
         verify(sessions).record(eq("chat-1"), eq("问题"), eq("回答"), any(),
-                eq(ChatSessionService.STATUS_COMPLETED));
+                eq(ChatSessionService.STATUS_COMPLETED), any());
         verify(sessions).record(eq("chat-1"), eq("问题"), eq(""), any(),
-                eq(ChatSessionService.STATUS_INTERRUPTED));
+                eq(ChatSessionService.STATUS_INTERRUPTED), any());
         verify(sessions).record(eq("chat-1"), eq("问题"), eq(""), any(),
-                eq(ChatSessionService.STATUS_ERROR));
+                eq(ChatSessionService.STATUS_ERROR), any());
     }
 
     @Test

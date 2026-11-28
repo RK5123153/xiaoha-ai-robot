@@ -48,7 +48,14 @@ public class ChatMessageDO {
     /** 是否走联网搜索 */
     private Boolean webSearch;
 
-    /** 思考链 —— 本项目<b>不落盘</b>(永远是 null),保留列是为了对齐表结构 */
+    /**
+     * 思考链(推理模型的思考过程全文)。
+     *
+     * <p>只挂在<b>助手</b>那条消息上(提问那条恒为 null)——
+     * 供前端刷新页面后回看当时的思考过程。
+     *
+     * <p>⚠️ <b>它不进模型的上下文</b>:记忆(Cassandra)只收正文,思考链留在归档里当记录。
+     */
     private String reasoning;
 
     /** 状态:completed / interrupted / error */

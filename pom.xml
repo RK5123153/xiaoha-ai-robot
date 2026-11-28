@@ -17,8 +17,17 @@
     <properties>
         <!-- JDK 版本 -->
         <java.version>21</java.version>
-        <!-- Spring AI 版本 -->
-        <spring-ai.version>2.0.0</spring-ai.version>
+        <!--
+            Spring AI 版本。
+            ⚠️ 别降回 2.0.0:OpenAI 兼容协议(DeepSeek / 百炼 等)的**流式**推理内容,
+               2.0.0 取不到 —— 它的 chunkToChatCompletion 只搬了 delta 的 content/refusal,
+               没搬 delta 的 additionalProperties(流式的 reasoning_content 就在那里),
+               而 getReasoningContent() 读的恰恰是 message 上的 additionalProperties → 恒为空。
+               2.0.1 补上了这行搬运,推理内容才拿得到。
+               ⚠️ 代价:2.0.1 的流式 reasoningContent 是**累积值**(每帧带的是「到目前为止的全文」),
+               不是增量 —— 消费方必须自己做「累积 → 增量」换算,见 StreamChunkExtractor。
+        -->
+        <spring-ai.version>2.0.1</spring-ai.version>
         <!--
             OpenAPI 文档(springdoc)版本:3.x 才支持 Spring Boot 4(本项目是 Boot 4.1.x,别降级到 2.x)。
             换 UI 只改 artifactId:scalar → /scalar,webmvc-ui → /swagger-ui.html

@@ -11,12 +11,18 @@ import reactor.core.publisher.Flux;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
  * 把模型流统一转成 SSE 事件 —— 全部对话路径共用同一套协议。
  *
  * <p><b>事件分流约定</b>:正文 → {@code event: message}(EventSource.onmessage 自动收到);思考链 → {@code event: thinking}(需显式 addEventListener,不监听就忽略);联网搜索的来源 → {@code event: source}(同上,data 是 JSON 数组 {@code [{"title":"…","url":"…"}]});错误 → {@code event: error}。data 是 JSON 信封 {@code {"v":"分片原文"}}(见 {@link StreamPayload})。
+ *
+ * <p>⚠️ <b>thinking 带的是增量,不是全量</b>:Spring AI 2.0.1 的流式 {@code reasoningContent}
+ * 是累积值(每帧带「到目前为止的完整推理」),后端换算成增量再下发 ——
+ * 前端直接往尾巴上追加就行,不用自己做去重(见 {@link StreamChunkExtractor})。
+ * 同一帧里正文和思考链可能同时出现,这时会连发两个事件(先 thinking,后 message)。
  *
  * <p>⚠️ <b>失败也走 SSE 协议</b>:模型报错、上游挂了、连接断了 —— 一律补发一个 {@code event: error}
  * 再正常收尾,而不是把异常抛回容器。抛回去的话,前端要么收到一个 500 的 JSON 体
@@ -55,6 +61,10 @@ public final class SseChatSupport {
      *
      * <p>调用方负责创建 emitter 并设置超时;本方法只管「订阅 + 发事件 + 收尾」。
      *
+     * <p>⚠️ 这个重载<b>不关心思考链</b>(回调只拿到正文)—— 给「不落库」的路径用
+     * (比如客服问答:它只打条日志)。要落库的路径用 {@link #pump(Flux, SseEmitter, TurnHandler)},
+     * 那边能拿到完整的思考链。
+     *
      * @param flux      模型流(由 {@code chatModel.stream(prompt)} 得到的)
      * @param emitter   要往哪个 emitter 上推
      * @param onAnswer  流正常结束<b>且有正文</b>时的回调,参数是拼好的完整正文(思考链不会进来)
@@ -64,7 +74,7 @@ public final class SseChatSupport {
                             SseEmitter emitter,
                             Consumer<String> onAnswer,
                             Consumer<String> onEmpty) {
-        pump(flux, emitter, onAnswer, onEmpty, null);
+        pump(flux, emitter, (answer, reasoning) -> onAnswer.accept(answer), onEmpty, null);
     }
 
     /**
@@ -99,17 +109,20 @@ public final class SseChatSupport {
      *
      * @param flux      模型流
      * @param emitter   要往哪个 emitter 上推
-     * @param onAnswer  流正常结束且有正文时的回调
+     * @param onAnswer  流正常结束且有正文时的回调(参数:完整正文 + 完整思考链)
      * @param onEmpty   流正常结束但没有正文时的回调
      * @param onError   流异常时的回调(可为 null)
      */
     public static void pump(Flux<ChatResponse> flux,
                             SseEmitter emitter,
-                            Consumer<String> onAnswer,
+                            BiConsumer<String, String> onAnswer,
                             Consumer<String> onEmpty,
                             Consumer<Throwable> onError) {
         // 只累积正文,用来判断「模型是不是压根没吐正文」
         StringBuilder body = new StringBuilder();
+        // ⚠️ 每条流一个提取器:它把 Spring AI 的「累积值」思考链换算成增量,并攒出思考链全文
+        //    (Spring AI 2.0.1 的流式 reasoningContent 是累积值,见 StreamChunkExtractor)。
+        StreamChunkExtractor chunkExtractor = new StreamChunkExtractor();
         // 记下模型的结束原因(max_tokens 截断时能定位问题)
         AtomicReference<String> finishReason = new AtomicReference<>();
         // 联网搜索的来源(标题 + 链接)
@@ -127,18 +140,27 @@ public final class SseChatSupport {
                         sources.set(found);
                     }
                 })
-                .mapNotNull(ChatContentSupport::extractChunk)
+                .map(chunkExtractor::extract)
+                .filter(chunk -> !chunk.isEmpty())
                 .subscribe(
                         chunk -> {
                             try {
-                                if (!chunk.thinking()) {
-                                    body.append(chunk.text());
+                                // ⚠️ 一帧里可能有正文、也可能有思考链,两个都要发 ——
+                                //    OpenAI 协议下(2.0.1)思考链是累积值,同一帧里两者经常同时出现。
+                                //    思考链 → event: thinking(需前端显式监听,否则自动忽略)
+                                if (chunk.hasReasoning()) {
+                                    emitter.send(SseEmitter.event()
+                                            .name("thinking")
+                                            .data(StreamPayload.envelope(chunk.reasoning())));
                                 }
-                                // 正文 → event: message;思考 → event: thinking(需前端显式监听,否则自动忽略)
-                                emitter.send(SseEmitter.event()
-                                        .name(chunk.thinking() ? "thinking" : "message")
-                                        // ⚠️ 包成 JSON 信封后不要再补前置空格,补了会变成正文里真的多一个空格
-                                        .data(StreamPayload.envelope(chunk.text())));
+                                // 正文 → event: message(EventSource.onmessage 自动收到)
+                                if (chunk.hasText()) {
+                                    body.append(chunk.text());
+                                    emitter.send(SseEmitter.event()
+                                            .name("message")
+                                            // ⚠️ 包成 JSON 信封后不要再补前置空格,补了会变成正文里真的多一个空格
+                                            .data(StreamPayload.envelope(chunk.text())));
+                                }
                             } catch (IOException e) {
                                 // 客户端断开时这里会抛,完成 emitter 让资源释放
                                 emitter.completeWithError(e);
@@ -206,7 +228,8 @@ public final class SseChatSupport {
                             //    数据库慢 = 这一轮就白等;数据库卡住 = SSE 连接一直吊着(直到 5 分钟超时)。
                             emitter.complete();
                             if (onAnswer != null) {
-                                onAnswer.accept(answer);
+                                // 思考链一起交给回调 —— 落库时要存(前端刷新页面还能看到当时的思考过程)
+                                onAnswer.accept(answer, chunkExtractor.fullReasoning());
                             }
                         }
                 );

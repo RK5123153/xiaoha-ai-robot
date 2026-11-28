@@ -27,6 +27,6 @@ public class PostgresArchiveStore implements TurnStore {
     @Override
     public void store(TurnRecord turn) {
         sessions.record(turn.chatId(), turn.userMessage(), turn.assistantAnswer(),
-                turn.meta(), turn.status());
+                turn.meta(), turn.status(), turn.reasoning());
     }
 }

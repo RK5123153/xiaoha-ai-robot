@@ -89,10 +89,23 @@ class StreamAnswerLoggerTests {
 
     /** 造一个分片;thinking=true 时模拟 Anthropic 协议把思考文本放进正文的情况 */
     private static ChatResponse chunk(String text, boolean thinking) {
-        AssistantMessage message = AssistantMessage.builder()
-                .content(text)
-                .properties(thinking ? Map.of("thinking", true) : Map.of())
-                .build();
+        // ⚠️ 实测(Spring AI 2.0.1 + MiniMax):Anthropic 协议的思考分片**没有正文**,
+        //    整条思考链在最后一帧的 metadata["anthropicThinkingContents"] 里 ——
+        //    所以这里按真实形状造帧,别再往 content 里塞思考文本(那是以前的错误假设)。
+        AssistantMessage message = thinking
+                ? AssistantMessage.builder()
+                        .content("")
+                        .properties(Map.of(ChatContentSupport.ANTHROPIC_THINKING_CONTENTS,
+                                List.of(new Thinking(text))))
+                        .build()
+                : AssistantMessage.builder()
+                        .content(text)
+                        .properties(Map.of())
+                        .build();
         return new ChatResponse(List.of(new Generation(message)));
+    }
+
+    /** 模拟 Spring AI 内部的思考链记录(生产代码靠同名方法反射取值) */
+    record Thinking(String thinking) {
     }
 }

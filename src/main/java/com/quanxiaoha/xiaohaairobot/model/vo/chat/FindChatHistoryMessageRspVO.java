@@ -51,6 +51,14 @@ public class FindChatHistoryMessageRspVO {
     /** 这条回答是不是联网搜出来的(提问那条永远是 false) */
     private Boolean webSearch;
 
+    /**
+     * 思考链(推理模型这一轮的思考过程全文)。
+     *
+     * <p>只有助手那条消息会有(提问那条恒为 null);没有推理模型时也是 null。
+     * 前端刷新页面后靠它回看当时的思考过程 —— 跟流式时收到的 {@code event: thinking} 是同一份内容。
+     */
+    private String reasoning;
+
     /** 状态:completed / interrupted(模型没吐出正文) / error(调用出错) */
     private String status;
 
@@ -73,6 +81,7 @@ public class FindChatHistoryMessageRspVO {
                 .role(message.getRole())
                 .model(message.getModel())
                 .webSearch(message.getWebSearch())
+                .reasoning(message.getReasoning())
                 .status(message.getStatus())
                 .tokenCount(message.getTokenCount())
                 .createTime(DateTimeUtil.toLocalDateTime(message.getCreateTime()))

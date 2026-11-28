@@ -24,7 +24,7 @@ import java.util.function.Supplier;
 /**
  * 聊天管线 —— 组装请求、跑模型、回写记忆,SSE 输出。
  *
- * <p>抽出来是为了让 {@code /mcp/ai/**} 复用同一套逻辑;记忆只回写正文,思考链不落盘。
+ * <p>抽出来是为了让 {@code /mcp/ai/**} 复用同一套逻辑;记忆只回写正文,思考链只进归档不进记忆。
  *
  * <p>一轮对话结束后会写两处:<b>上下文记忆</b>(Cassandra,滑动窗口)给模型当上下文,
  * <b>完整归档</b>(PostgreSQL 的 t_chat / t_chat_message)留着以后查历史 ——
@@ -117,10 +117,32 @@ public class ChatSupport {
      *
      * <p>具体写到哪儿由 {@link ChatTurnRecorder} 按端口分发(记忆 / 归档),
      * 本类不关心「谁收不收这一轮」的规则。
+     *
+     * @param chatId         会话 ID
+     * @param userMessage    用户提问
+     * @param assistantAnswer 助手回答
+     * @param meta           模型名 / token 用量
      */
     public void remember(String chatId, String userMessage, String assistantAnswer, TurnMeta meta) {
+        remember(chatId, userMessage, assistantAnswer, meta, null);
+    }
+
+    /**
+     * 写回记忆 + 归档:这一轮成功了,<b>并且带上了思考链</b>。
+     *
+     * <p>⚠️ 思考链只进归档({@code t_chat_message.reasoning}),不进记忆 ——
+     * 记忆那侧只写正文,思考链进了上下文模型后面几轮就会跟着英文推理流说话。
+     *
+     * @param chatId         会话 ID
+     * @param userMessage    用户提问
+     * @param assistantAnswer 助手回答
+     * @param meta           模型名 / token 用量
+     * @param reasoning      思考链全文(没有推理模型时是 null)
+     */
+    public void remember(String chatId, String userMessage, String assistantAnswer, TurnMeta meta,
+                         String reasoning) {
         this.turnRecorder.record(new TurnRecord(chatId, userMessage, assistantAnswer, meta,
-                ChatSessionService.STATUS_COMPLETED));
+                ChatSessionService.STATUS_COMPLETED, reasoning));
     }
 
     /**
@@ -159,7 +181,9 @@ public class ChatSupport {
             archiveFailure(chatId, message, meta, ChatSessionService.STATUS_INTERRUPTED);
             throw e;
         }
-        remember(chatId, message, answer, meta);
+        // ⚠️ 非流式下 reasoning_content 直接挂在最后一个 Generation 的 message 上,
+        //    不用做累积值换算(流式那边要换算,见 StreamChunkExtractor)。
+        remember(chatId, message, answer, meta, ChatContentSupport.extractReasoning(cr));
         return answer;
     }
 
@@ -203,9 +227,9 @@ public class ChatSupport {
         return new TurnHandler() {
 
             @Override
-            public void onAnswer(String answer) {
-                // 流正常结束 → 正文写回记忆 + 归档
-                remember(chatId, userMessage, answer, meta.get());
+            public void onAnswer(String answer, String reasoning) {
+                // 流正常结束 → 正文写回记忆 + 归档(思考链只进归档,记忆侧不收)
+                remember(chatId, userMessage, answer, meta.get(), reasoning);
             }
 
             @Override

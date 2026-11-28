@@ -5,6 +5,7 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -18,6 +19,25 @@ import java.util.regex.Pattern;
  * <p>⚠️ 非流式下思考 Generation 在前、正文 Generation 在最后,正文取 {@code getResults()} 的最后一个,不能用 {@code getResult()}(第一个)。
  */
 public final class ChatContentSupport {
+
+    /** metadata 里放思考链的键 —— OpenAI 协议(DeepSeek / 百炼 等) */
+    public static final String REASONING_CONTENT = "reasoningContent";
+
+    /** metadata 里标记「这段文本是思考链」的键 —— Anthropic 协议 */
+    public static final String THINKING = "thinking";
+
+    /**
+     * metadata 里放 Anthropic 协议思考链全文的键。
+     *
+     * <p>⚠️ <b>思考链不在 {@code getText()} 里</b>(实测 Spring AI 2.0.1 + MiniMax):
+     * 流式过程中每个思考分片都是 {@code text == null}、只有 {@code metadata["thinking"]=true};
+     * 整条思考链是在<b>最后一帧</b>才以 {@code metadata["anthropicThinkingContents"]}
+     * (一个 List,元素是 Spring AI 内部的 {@code AnthropicThinkingContent} 记录)交出来的。
+     *
+     * <p>所以 Anthropic 这条路只能「整段拿到」,拿不到增量 ——
+     * 增量只有 OpenAI 协议({@code metadata["reasoningContent"]})才有。
+     */
+    public static final String ANTHROPIC_THINKING_CONTENTS = "anthropicThinkingContents";
 
     /**
      * 从厂商的 JSON 报错里抠出 {@code "message":"..."} 那一段。
@@ -51,48 +71,122 @@ public final class ChatContentSupport {
     private ChatContentSupport() {
     }
 
-    /** 单个流式分片:区分「思考」还是「正文」。 */
-    public record StreamChunk(String text, boolean thinking) {
+    /**
+     * 单个流式分片:<b>正文增量</b>和<b>思考链增量</b>分开装。
+     *
+     * <p>⚠️ 为什么是「两个字段」而不是「一个 text + 一个 thinking 布尔」:
+     * 一帧里<b>正文和思考链可能同时出现</b> —— OpenAI 协议下,2.0.1 的流式响应
+     * 每帧都带着「到目前为止的完整思考链」(见 {@link StreamChunkExtractor}),
+     * 而正文从某一帧开始也照样在来。老的「一个 text + 布尔」只能二选一,
+     * 同一帧里的思考链会被直接丢掉(而且是静默的,前端只看到思考链少了一截)。
+     */
+    public record StreamChunk(String text, String reasoning) {
+
+        /** 这一帧有没有正文 */
+        public boolean hasText() {
+            return text != null && !text.isEmpty();
+        }
+
+        /** 这一帧有没有思考链 */
+        public boolean hasReasoning() {
+            return reasoning != null && !reasoning.isEmpty();
+        }
+
+        /** 什么都没有(空帧:message_start / ping / signature) */
+        public boolean isEmpty() {
+            return !hasText() && !hasReasoning();
+        }
     }
 
     /**
-     * 从流式 ChatResponse 中提取文本,并判断它属于思考过程还是正式回答。
+     * 取一次<b>非流式</b>响应里的推理内容。
      *
-     * @return 分片;该帧无内容时返回 null(调用方配合 mapNotNull 跳过)
+     * <p>两种协议的位置不一样,这里都认:
+     * <ul>
+     *   <li>OpenAI 协议:{@code metadata["reasoningContent"]}(非流式下直接就是全文,不用换算);</li>
+     *   <li>Anthropic 协议:{@code metadata["anthropicThinkingContents"]}(见
+     *       {@link #extractAnthropicThinking})。</li>
+     * </ul>
+     *
+     * @param cr 模型响应
+     * @return 推理内容;没有则空串(不是 null)
      */
-    public static StreamChunk extractChunk(ChatResponse cr) {
-        if (cr == null || cr.getResult() == null || cr.getResult().getOutput() == null) {
+    public static String extractReasoning(ChatResponse cr) {
+        if (cr == null || cr.getResults() == null || cr.getResults().isEmpty()) {
+            return "";
+        }
+        Generation last = cr.getResults().get(cr.getResults().size() - 1);
+        if (last == null || last.getOutput() == null) {
+            return "";
+        }
+        Map<String, Object> metadata = last.getOutput().getMetadata();
+        if (metadata == null) {
+            return "";
+        }
+        Object reasoning = metadata.get(REASONING_CONTENT);
+        if (reasoning != null) {
+            return String.valueOf(reasoning);
+        }
+        String anthropicThinking = extractAnthropicThinking(metadata);
+        return (anthropicThinking == null) ? "" : anthropicThinking;
+    }
+
+    /**
+     * 从 metadata 里挖出 Anthropic 协议的思考链全文。
+     *
+     * <p>⚠️ <b>为什么用反射</b>:Spring AI 把思考链放在
+     * {@code metadata["anthropicThinkingContents"]} 里,那是个
+     * {@code List<AnthropicChatModel.AnthropicThinkingContent>} ——
+     * 而 {@code AnthropicThinkingContent} 是<b>包级私有</b>的类(不是 public),
+     * 拿不到它的类型,只能按「有个叫 thinking() 的取值方法」反射调用。
+     *
+     * <p>⚠️ <b>为什么不用 {@code getText()}</b>:实测(2026-11-28,Spring AI 2.0.1 + MiniMax):
+     * 流式过程中每个思考分片的 {@code getText()} 都是 null ——
+     * 思考文本被 Spring AI 攒在内部的 StreamingState 里,整条思考链只在<b>最后一帧</b>
+     * 才以这个 metadata 交出来。之前按「思考文本在 content 里」去读 getText(),
+     * 读到的永远是空串 —— 思考链就这么整段丢了(前端一个 thinking 事件都收不到)。
+     *
+     * @param metadata 消息的 metadata
+     * @return 思考链全文;没有则 null(区别于「有但为空」)
+     */
+    public static String extractAnthropicThinking(Map<String, Object> metadata) {
+        if (metadata == null) {
             return null;
         }
-        AssistantMessage output = cr.getResult().getOutput();
-        // ⚠️ metadata 可能为 null(某些 provider 的空帧不带 metadata),不判空直接 .get() 会 NPE。
-        Map<String, Object> metadata = output.getMetadata();
-        if (metadata == null) {
-            metadata = Map.of();
+        Object contents = metadata.get(ANTHROPIC_THINKING_CONTENTS);
+        if (!(contents instanceof List<?> list) || list.isEmpty()) {
+            return null;
         }
-
-        // —— 情况 1:Anthropic 协议,思考文本在 content 里,靠 metadata["thinking"] 标记识别 ——
-        Object thinkingFlag = metadata.get("thinking");
-        boolean isThinking = Boolean.TRUE.equals(thinkingFlag)
-                || "true".equalsIgnoreCase(String.valueOf(thinkingFlag));
-
-        String text = output.getText();
-        if (text != null && !text.isEmpty()) {
-            // ⚠️ 正文优先:OpenAI 协议有可能在同一个分片里同时带 reasoning_content 和 content。
-            //    早先的写法是「看到 reasoning_content 就直接返回它」—— 同一分片里的正文就被丢了
-            //    (前端少看到一句话,而且是静默的,极难排查)。
-            //    思考链是「有则更好」,正文才是不能丢的,所以正文优先。
-            return new StreamChunk(text, isThinking);
+        StringBuilder sb = new StringBuilder();
+        for (Object item : list) {
+            String text = thinkingTextOf(item);
+            if (text != null && !text.isEmpty()) {
+                sb.append(text);
+            }
         }
+        return sb.isEmpty() ? null : sb.toString();
+    }
 
-        // —— 情况 2:OpenAI 协议,思考文本单独放在 metadata["reasoningContent"] 里 ——
-        Object reasoningObj = metadata.get("reasoningContent");
-        if (reasoningObj != null && !String.valueOf(reasoningObj).isBlank()) {
-            return new StreamChunk(String.valueOf(reasoningObj), true);
+    /**
+     * 从 Spring AI 内部的思考链记录里取出思考文本(反射)。
+     *
+     * @param item {@code AnthropicThinkingContent} 记录
+     * @return 思考文本;取不到则 null
+     */
+    private static String thinkingTextOf(Object item) {
+        if (item == null) {
+            return null;
         }
-
-        // 跳过 message_start / ping / signature 之类的空结果块
-        return null;
+        try {
+            Method accessor = item.getClass().getMethod("thinking");
+            // ⚠️ 必须 setAccessible:true —— 那个类不是 public,不用这一句会 IllegalAccessException
+            accessor.setAccessible(true);
+            Object value = accessor.invoke(item);
+            return (value == null) ? null : String.valueOf(value);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // Spring AI 换了内部结构 → 这一帧取不到思考链,不影响正文
+            return null;
+        }
     }
 
     /**

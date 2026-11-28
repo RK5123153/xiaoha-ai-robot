@@ -17,7 +17,7 @@ import java.util.function.Function;
  * <ol>
  *   <li><b>思考链和正文分开</b>:Anthropic 协议(MiniMax 走的就是它)把思考文本放在
  *       {@code output.getText()} 里,靠 {@code metadata["thinking"]} 标记 —— 直接拼 getText()
- *       会把一整段英文思考过程当成正文打印出来。这里复用 {@link ChatContentSupport#extractChunk} 分流:
+ *       会把一整段英文思考过程当成正文打印出来。这里复用 {@link StreamChunkExtractor} 分流:
  *       正文打 INFO,思考链打 DEBUG。</li>
  *   <li><b>分片打 DEBUG、完整回答打 INFO</b>:一次长回答几百个分片,逐片打 INFO 会把控制台刷爆,
  *       真正的「完整回答」反而被淹了。</li>
@@ -70,6 +70,9 @@ public final class StreamAnswerLogger {
         StringBuilder thinking = new StringBuilder();
         // 结束原因只有最后一个 chunk 才填得全,中间 chunk 拿到的都是 null
         AtomicReference<String> finishReason = new AtomicReference<>();
+        // ⚠️ 每条流一个提取器:它记着「思考链已经拿到多少」,用来把 Spring AI 的累积值换算成增量
+        //    (Spring AI 2.0.1 的流式 reasoningContent 是累积值,见 StreamChunkExtractor)。
+        StreamChunkExtractor chunkExtractor = new StreamChunkExtractor();
 
         return flux
                 .doOnNext(chunk -> {
@@ -81,15 +84,17 @@ public final class StreamAnswerLogger {
                     if (reason != null) {
                         finishReason.set(reason);
                     }
-                    ChatContentSupport.StreamChunk sc = ChatContentSupport.extractChunk(cr);
-                    if (sc == null) {
+                    ChatContentSupport.StreamChunk sc = chunkExtractor.extract(cr);
+                    if (sc.isEmpty()) {
                         // 空帧(message_start / ping / signature)没有文本,跳过
                         return;
                     }
-                    log.debug("[StreamAnswer] chunk({}): {}", sc.thinking() ? "thinking" : "message", sc.text());
-                    if (sc.thinking()) {
-                        thinking.append(sc.text());
-                    } else {
+                    if (sc.hasReasoning()) {
+                        log.debug("[StreamAnswer] chunk(thinking): {}", sc.reasoning());
+                        thinking.append(sc.reasoning());
+                    }
+                    if (sc.hasText()) {
+                        log.debug("[StreamAnswer] chunk(message): {}", sc.text());
                         body.append(sc.text());
                     }
                 })

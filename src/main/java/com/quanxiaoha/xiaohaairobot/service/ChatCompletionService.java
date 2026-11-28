@@ -40,7 +40,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * 取 ChatModel 并缓存对应的 ChatClient,才能做到「同一个接口,这次用 M3、下次用 deepseek」。
  *
  * <p><b>记忆</b>:和 {@code /v2/ai/**} 一样 —— 读 Cassandra 的滑动窗口,只回写「用户提问 + 助手正文」,
- * 思考链永不落盘;每轮结束后归档到 PostgreSQL。
+ * 思考链不写进记忆;每轮结束后归档到 PostgreSQL(思考链存在 {@code t_chat_message.reasoning},
+ * 供前端刷新页面后回看当时的思考过程)。
  */
 @Service
 @Slf4j

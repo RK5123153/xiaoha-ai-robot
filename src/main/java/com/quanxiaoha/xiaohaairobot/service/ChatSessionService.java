@@ -109,9 +109,9 @@ public class ChatSessionService {
     }
 
     /**
-     * 归档一轮对话:会话头 + 两条消息(提问 + 回答)。
+     * 归档一轮对话:会话头 + 两条消息(提问 + 回答)—— <b>不带思考链</b>。
      *
-     * <p>事务方法:用户提问和助手回答要么都写进去,要么都不写 —— 不能留「有提问没回答」的半截一轮。
+     * <p>没有推理模型的轮次走这个重载。
      *
      * @param chatUuid       会话 uuid(= 前端传的 chatId)
      * @param userMessage    用户提问
@@ -119,9 +119,26 @@ public class ChatSessionService {
      * @param meta           模型名 / token 用量
      * @param status         本轮状态(见 STATUS_* 常量)
      */
-    @Transactional(rollbackFor = Exception.class)
     public void record(String chatUuid, String userMessage, String assistantAnswer,
                        TurnMeta meta, String status) {
+        record(chatUuid, userMessage, assistantAnswer, meta, status, null);
+    }
+
+    /**
+     * 归档一轮对话:会话头 + 两条消息(提问 + 回答)。
+ *
+ * <p>事务方法:用户提问和助手回答要么都写进去,要么都不写 —— 不能留「有提问没回答」的半截一轮。
+ *
+     * @param chatUuid       会话 uuid(= 前端传的 chatId)
+     * @param userMessage    用户提问
+     * @param assistantAnswer 助手回答(失败时传空串)
+     * @param meta           模型名 / token 用量
+     * @param status         本轮状态(见 STATUS_* 常量)
+     * @param reasoning      思考链全文(没有推理模型时是 null)—— 存在回答那条消息上
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void record(String chatUuid, String userMessage, String assistantAnswer,
+                       TurnMeta meta, String status, String reasoning) {
         if (chatUuid == null || chatUuid.isBlank()) {
             return;
         }
@@ -139,6 +156,7 @@ public class ChatSessionService {
                 .role(ROLE_USER)
                 .model(null)
                 .webSearch(false)
+                .reasoning(null)
                 .status(STATUS_COMPLETED)
                 .tokenCount(0)
                 .build());
@@ -150,6 +168,8 @@ public class ChatSessionService {
                 .role(ROLE_ASSISTANT)
                 .model(model)
                 .webSearch(webSearch)
+                // 思考链只挂在这条上:前端刷新页面后还能看到当时的思考过程
+                .reasoning((reasoning == null || reasoning.isBlank()) ? null : reasoning)
                 .status(status)
                 .tokenCount(tokens)
                 .build());

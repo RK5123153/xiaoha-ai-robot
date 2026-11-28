@@ -53,7 +53,7 @@ class ChatSupportTests {
         support.remember("chat-1", "问题", "回答", TurnMeta.empty());
 
         verify(sessions).record(eq("chat-1"), eq("问题"), eq("回答"),
-                any(), eq(ChatSessionService.STATUS_COMPLETED));
+                any(), eq(ChatSessionService.STATUS_COMPLETED), any());
     }
 
     @Test
@@ -67,7 +67,24 @@ class ChatSupportTests {
 
         verify(memory).add(eq("chat-1"), ArgumentMatchers.<List<Message>>any());
         verify(sessions).record(eq("chat-1"), eq("问题"), eq("回答"),
-                any(), eq(ChatSessionService.STATUS_COMPLETED));
+                any(), eq(ChatSessionService.STATUS_COMPLETED), any());
+    }
+
+    @Test
+    @DisplayName("思考链 → 进归档(刷新页面还能回看),但不进记忆")
+    void archivesReasoningButKeepsItOutOfMemory() {
+        ChatMemory memory = mock(ChatMemory.class);
+        ChatSessionService sessions = mock(ChatSessionService.class);
+
+        ChatSupport support = support(memory, sessions);
+        support.remember("chat-1", "问题", "回答", TurnMeta.empty(), "我在想该答什么");
+
+        // 归档里带着思考链
+        verify(sessions).record(eq("chat-1"), eq("问题"), eq("回答"),
+                any(), eq(ChatSessionService.STATUS_COMPLETED), eq("我在想该答什么"));
+        // ⚠️ 但记忆里只有正文:思考链进了上下文,模型后面几轮就会跟着英文推理流说话
+        verify(memory).add(eq("chat-1"), ArgumentMatchers.<List<Message>>argThat(messages -> messages.size() == 2
+                && messages.get(1).getText().equals("回答")));
     }
 
     @Test
@@ -109,7 +126,7 @@ class ChatSupportTests {
 
         // ⚠️ 存进去的是「能给用户看的那句话」,不是空串 —— 用户刷新页面要知道刚才发生了什么
         verify(sessions).record(eq("chat-1"), eq("问题"), eq("调用模型失败:boom"),
-                any(), eq(ChatSessionService.STATUS_ERROR));
+                any(), eq(ChatSessionService.STATUS_ERROR), any());
         // ⚠️ 但这段话不能进模型的上下文:失败轮次压根不写记忆
         verify(memory, never()).add(anyString(), ArgumentMatchers.<List<Message>>any());
     }
@@ -130,7 +147,7 @@ class ChatSupportTests {
         verify(sessions).record(eq("chat-1"), eq("问题"),
                 eq("⚠️ 这次回答被模型服务商的内容安全策略拦截了(模型生成的内容涉及服务商限制的话题)。"
                         + "换个问法试试,或者关掉「联网搜索」再问一次 —— 搜回来的内容最容易触发拦截。"),
-                any(), eq(ChatSessionService.STATUS_ERROR));
+                any(), eq(ChatSessionService.STATUS_ERROR), any());
     }
 
     @Test
