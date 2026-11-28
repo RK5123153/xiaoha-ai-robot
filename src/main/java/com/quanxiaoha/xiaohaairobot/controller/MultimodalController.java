@@ -4,6 +4,7 @@ import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
+import com.quanxiaoha.xiaohaairobot.config.ChatRetryProperties;
 import com.quanxiaoha.xiaohaairobot.config.MultimodalModelResolver;
 import com.quanxiaoha.xiaohaairobot.config.MultimodalProperties;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
@@ -51,6 +52,10 @@ public class MultimodalController {
     @Resource
     private SseProperties sseProps;
 
+    /** 重试配置(app.chat-retry.*)—— 厂商挂起这一轮时自动重试 */
+    @Resource
+    private ChatRetryProperties retryProps;
+
     private static final Logger log = LoggerFactory.getLogger(MultimodalController.class);
 
     /** 模型路由:把 {@code ?model=} 解析成 (provider, 模型 ID) */
@@ -96,10 +101,11 @@ public class MultimodalController {
 
         Prompt prompt = buildPrompt(chatModel, r, message, system, media, temperature, maxTokens);
         return SseChatSupport.stream(chatModel, prompt, sseProps.getTimeoutMs(),
+                retryProps.getPauseTurnAttempts(),
                 // 本路径无状态,没有记忆要写回
                 answer -> { },
-                reason -> log.warn("[v9-stream] 没有正文输出,finishReason={} → {}",
-                        reason, ChatContentSupport.emptyAnswerTip(reason)));
+                (reason, attempts) -> log.warn("[v9-stream] 没有正文输出,finishReason={} → {}",
+                        reason, ChatContentSupport.emptyAnswerTip(reason, attempts)));
     }
 
     /**
@@ -125,9 +131,10 @@ public class MultimodalController {
 
         Prompt prompt = buildPrompt(chatModel, r, message, system, media, temperature, maxTokens);
         return SseChatSupport.stream(chatModel, prompt, sseProps.getTimeoutMs(),
+                retryProps.getPauseTurnAttempts(),
                 answer -> { },
-                reason -> log.warn("[v9-upload] 没有正文输出,finishReason={} → {}",
-                        reason, ChatContentSupport.emptyAnswerTip(reason)));
+                (reason, attempts) -> log.warn("[v9-upload] 没有正文输出,finishReason={} → {}",
+                        reason, ChatContentSupport.emptyAnswerTip(reason, attempts)));
     }
 
     // ────────────────────────── 同步 ──────────────────────────

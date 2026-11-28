@@ -150,6 +150,14 @@ public final class StreamAnswerLogger {
                 log.info("[StreamAnswer] 本轮只发出了工具调用,没有正文(等工具结果回来后会继续)");
                 return;
             }
+            // ⚠️ pause_turn 同样**不是错误**:厂商把这一轮挂起了(联网搜索之后常见),
+            //    上层会原样重发一遍(见 app.chat-retry.pause-turn-attempts)。
+            //    这里打 WARN 会让「重试一次就成功了」也变成一条刺眼的告警。
+            //    ⚠️ 只说事实,不说「上层会重试」—— 这一层挨着模型,它不知道上层怎么处理。
+            if (ChatContentSupport.isPausedTurn(finishReason)) {
+                log.info("[StreamAnswer] 厂商把这一轮挂起了(finishReason=pause_turn),没有正文");
+                return;
+            }
             log.warn("[StreamAnswer] 本轮没有正文输出(finishReason={})→ {}",
                     finishReason, ChatContentSupport.emptyAnswerTip(finishReason));
             return;

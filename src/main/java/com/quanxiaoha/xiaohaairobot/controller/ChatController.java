@@ -4,6 +4,7 @@ import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
+import com.quanxiaoha.xiaohaairobot.config.ChatRetryProperties;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
 import com.quanxiaoha.xiaohaairobot.support.StreamAnswerLogger;
@@ -38,6 +39,10 @@ public class ChatController {
     /** SSE 超时配置(app.sse.timeout-ms) */
     @Resource
     private SseProperties sseProps;
+
+    /** 重试配置(app.chat-retry.*)—— 厂商挂起这一轮时自动重试 */
+    @Resource
+    private ChatRetryProperties retryProps;
 
     private static final Logger log = LoggerFactory.getLogger(ChatController.class);
 
@@ -96,11 +101,12 @@ public class ChatController {
 
         // 事件分流(正文 / thinking / error)由 SseChatSupport 统一处理,三条路径行为一致
         return SseChatSupport.stream(chatModel, buildPrompt(message), sseProps.getTimeoutMs(),
+                retryProps.getPauseTurnAttempts(),
                 answer -> {
                     // 本路径无状态,不需要写回记忆,正文留在这里只是为了让回调语义统一
                 },
-                reason -> log.warn("[stream] 没有正文输出,finishReason={} → {}",
-                        reason, ChatContentSupport.emptyAnswerTip(reason)));
+                (reason, attempts) -> log.warn("[stream] 没有正文输出,finishReason={} 试了 {} 次 → {}",
+                        reason, attempts, ChatContentSupport.emptyAnswerTip(reason, attempts)));
     }
 
 }

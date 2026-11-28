@@ -27,6 +27,18 @@ public final class ChatContentSupport {
     public static final String THINKING = "thinking";
 
     /**
+     * 结束原因:<b>厂商把这一轮挂起了</b>(Anthropic 协议的 {@code stop_reason=pause_turn})。
+     *
+     * <p>⚠️ <b>这不是模型答不出来,是模型被中断了</b>:实测多发生在联网搜索之后 ——
+     * 搜索结果已经拿到、模型正在组织答案时被打断,这一轮就以「没有正文」收场。
+     *
+     * <p>⚠️ <b>协议上的标准处理是「把同一个请求再发一次」</b>(Anthropic 文档里
+     * {@code pause_turn} 的含义就是「模型暂停了,重发请求让它继续」)——
+     * 所以后端会自动重试(见 {@code SseChatSupport#pump}),用户不用自己再问一遍。
+     */
+    public static final String FINISH_REASON_PAUSE_TURN = "pause_turn";
+
+    /**
      * metadata 里放 Anthropic 协议思考链全文的键。
      *
      * <p>⚠️ <b>思考链不在 {@code getText()} 里</b>(实测 Spring AI 2.0.1 + MiniMax):
@@ -236,8 +248,62 @@ public final class ChatContentSupport {
             return answer;
         }
         String reason = extractFinishReason(cr);
-        throw new org.springframework.web.server.ResponseStatusException(
-                org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR, emptyAnswerTip(reason));
+        throw emptyAnswerException(reason, 1);
+    }
+
+    /**
+     * 「模型没吐出正文」时抛的异常 —— 同步路径用。
+     *
+     * @param finishReason 结束原因,可为 null
+     * @param attempts     这一轮总共试了几次(用来把「已经重试过」说清楚)
+     */
+    public static org.springframework.web.server.ResponseStatusException emptyAnswerException(
+            String finishReason, int attempts) {
+        return new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR, emptyAnswerTip(finishReason, attempts));
+    }
+
+    /**
+     * 这一轮是不是「被厂商挂起了」—— 值得原样重发一次。
+     *
+     * <p>⚠️ <b>只认 {@code pause_turn}</b>:其它结束原因(比如 {@code max_tokens}、
+     * {@code tool_use})重发也没用 —— 前者是预算不够、后者是工具调用没闭合,
+     * 原样重发只会再撞一次同样的墙,还白花一次联网搜索的钱。
+     *
+     * @param finishReason 结束原因,可为 null
+     */
+    public static boolean isPausedTurn(String finishReason) {
+        return FINISH_REASON_PAUSE_TURN.equalsIgnoreCase(finishReason);
+    }
+
+    /**
+     * 这一轮要不要原样重发一次。
+     *
+     * <p>两种该重试的情况:
+     * <ul>
+     *   <li><b>{@code pause_turn}</b> —— 厂商把这一轮挂起了,Anthropic 协议里的标准处理
+     *       就是「把同一个请求再发一次」;</li>
+     *   <li><b>结束原因拿不到</b> —— 不知道是被挂起还是别的原因,
+     *       但一个字都没吐出来,给一次机会总比直接报「没返回内容」强。</li>
+     * </ul>
+     *
+     * <p>⚠️ <b>结束原因已知、且不是 {@code pause_turn} 时一律不重试</b>:
+     * {@code max_tokens}(预算不够)、{@code tool_use}(工具调用没闭合)重发只会再撞一次同样的墙,
+     * 还白花一次联网搜索的钱。
+     *
+     * @param finishReason 结束原因,可为 null
+     * @param emptyAnswer  这一轮是不是一个字都没吐
+     */
+    public static boolean shouldRetry(String finishReason, boolean emptyAnswer) {
+        if (!emptyAnswer) {
+            // 已经吐过正文 → 重发会把那半截重复一遍,那比少答几句更糟
+            return false;
+        }
+        if (isPausedTurn(finishReason)) {
+            return true;
+        }
+        // 结束原因拿不到 —— 有可能是被挂起,只是这个 provider 没把原因带回来
+        return finishReason == null || finishReason.isBlank();
     }
 
     /**
@@ -248,6 +314,16 @@ public final class ChatContentSupport {
      * @param finishReason 结束原因,可为 null
      */
     public static String emptyAnswerTip(String finishReason) {
+        return emptyAnswerTip(finishReason, 1);
+    }
+
+    /**
+     * 「模型没吐出正文」时给前端的诊断说明 —— <b>带上了已经重试过几次</b>。
+     *
+     * @param finishReason 结束原因,可为 null
+     * @param attempts     这一轮总共试了几次(1 = 没重试过)
+     */
+    public static String emptyAnswerTip(String finishReason, int attempts) {
         if ("max_tokens".equalsIgnoreCase(finishReason)) {
             return "⚠️ 模型输出被 max_tokens 截断(思考链吃光了输出预算),本次没有返回正文。"
                     + "请调大 app.models.<provider>.max-tokens,或调小 thinking-budget-tokens。";
@@ -258,11 +334,17 @@ public final class ChatContentSupport {
             return "⚠️ 模型这一轮只发出了工具调用、没有给出回答(工具调用没能闭合)。"
                     + "请重试,或者检查要用的工具是不是不可用。";
         }
-        if ("pause_turn".equalsIgnoreCase(finishReason)) {
+        if (isPausedTurn(finishReason)) {
             // ⚠️ pause_turn = 厂商把这一轮**挂起**了(实测多发生在联网搜索之后:
             //    搜索结果已经拿到、模型正在组织答案时被打断)。
             //    ⚠️ 这里**不能说「换一个模型」** —— 换个模型照样会被挂起,而且用户会白折腾:
             //    同一个问题重发一次,通常就能答出来(实测重试成功率不低)。
+            //    后端已经自动重试过了(见 app.chat-retry.pause-turn-attempts),
+            //    所以文案里要说明「已经试过几次」,别让用户以为重发一下就能好。
+            if (attempts > 1) {
+                return "⚠️ 厂商连续 " + attempts + " 次把这一轮挂起了(finishReason=pause_turn,通常是联网搜索之后、"
+                        + "模型正在组织答案时被打断),没有返回正文。稍后再问一次通常就能答出来。";
+            }
             return "⚠️ 厂商把这一轮挂起了(finishReason=pause_turn,通常是联网搜索之后、"
                     + "模型正在组织答案时被打断),没有返回正文。重新问一次通常就能答出来。";
         }

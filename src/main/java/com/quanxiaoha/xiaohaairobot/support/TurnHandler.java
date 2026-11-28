@@ -18,8 +18,17 @@ public interface TurnHandler {
      */
     void onAnswer(String answer, String reasoning);
 
-    /** 流正常结束,但一条正文都没有(多半是思考链吃光了 max_tokens) */
-    void onEmpty(String finishReason);
+    /**
+     * 流正常结束,但一条正文都没有(多半是思考链吃光了 max_tokens)。
+     *
+     * <p>⚠️ 厂商挂起这一轮时后端会自动重试(见 {@code app.chat-retry.pause-turn-attempts}),
+     * 所以「没答出来」有两种:一次就没答出来、重试几次还是没答出来 ——
+     * 给用户看的话要说清楚是哪一种,不然用户会以为「再点一次发送」就能好。
+     *
+     * @param finishReason 结束原因(可为 null)
+     * @param attempts     这一轮总共试了几次(含第一次)
+     */
+    void onEmpty(String finishReason, int attempts);
 
     /** 流出错(上游挂了 / 连接断了) */
     void onError(Throwable error);

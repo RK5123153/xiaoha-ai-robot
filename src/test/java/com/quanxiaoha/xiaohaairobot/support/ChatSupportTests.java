@@ -1,5 +1,6 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
+import com.quanxiaoha.xiaohaairobot.config.ChatRetryProperties;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ToolProperties;
 import com.quanxiaoha.xiaohaairobot.service.CassandraMemoryStore;
@@ -173,6 +174,6 @@ class ChatSupportTests {
                 new CassandraMemoryStore(memory),
                 new PostgresArchiveStore(sessions)));
         return new ChatSupport(mock(ChatClient.class), memory, new SseProperties(),
-                new ChatPromptFactory(new ToolProperties()), recorder, null);
+                new ChatPromptFactory(new ToolProperties()), recorder, null, new ChatRetryProperties());
     }
 }

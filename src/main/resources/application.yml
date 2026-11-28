@@ -391,6 +391,16 @@ app:
   sse:
     timeout-ms: 300000
 
+  # ─── 模型「没答出来」时的自动重试 ───
+  # ⚠️ 现在只针对一种情况:finishReason=pause_turn —— 厂商把这一轮挂起了
+  #    (实测多发生在联网搜索之后:搜索结果已经拿到、模型正在组织答案时被打断)。
+  #    Anthropic 协议里 pause_turn 的标准处理就是「把同一个请求再发一次」,后端照做,
+  #    用户不用自己再问一遍(重试前会先给前端补一个 event: retry)。
+  chat-retry:
+    # 总共最多试几次(**含第一次**)。2 = 被挂起就自动重发一次;1 = 不重试(恢复旧行为)。
+    # ⚠️ 每多试一次都是真金白银:联网搜索按量计费,重试会把搜索再跑一遍。
+    pause-turn-attempts: 2
+
   # 手写版聊天记忆(/v4/ai/**)的容量限制 —— 只作用于内存版;/v2/ai/** 用的是 Cassandra 版,不受这里限制。
   # max-conversations:同时保留多少个会话,超了按 LRU 淘汰(chatId 客户端传,不设上限会被刷到 OOM);max-messages:单会话滑动窗口,每轮占 2 条(user + assistant),50 条 ≈ 25 轮。
   manual-memory:

@@ -4,6 +4,7 @@ import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
+import com.quanxiaoha.xiaohaairobot.config.ChatRetryProperties;
 import com.quanxiaoha.xiaohaairobot.config.ManualChatMemoryStore;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptSupport;
@@ -47,6 +48,10 @@ public class ManualMemoryController {
     /** SSE 超时配置(app.sse.timeout-ms) */
     @Resource
     private SseProperties sseProps;
+
+    /** 重试配置(app.chat-retry.*)—— 厂商挂起这一轮时自动重试 */
+    @Resource
+    private ChatRetryProperties retryProps;
 
     private static final Logger log = LoggerFactory.getLogger(ManualMemoryController.class);
 
@@ -113,11 +118,12 @@ public class ManualMemoryController {
 
         // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
         return SseChatSupport.stream(chatModel, prompt, sseProps.getTimeoutMs(),
+                retryProps.getPauseTurnAttempts(),
                 // 流正常结束 → 正文完整了,写回这一轮
                 answer -> memoryStore.appendTurn(chatId, message, answer),
                 // 一条正文都没有 → 不写回(别把「思考」当成助手回复存进去)
-                reason -> log.warn("[v4-stream] 没有正文输出,chatId={} finishReason={} → {}",
-                        chatId, reason, ChatContentSupport.emptyAnswerTip(reason)));
+                (reason, attempts) -> log.warn("[v4-stream] 没有正文输出,chatId={} finishReason={} 试了 {} 次 → {}",
+                        chatId, reason, attempts, ChatContentSupport.emptyAnswerTip(reason, attempts)));
     }
 
     /**

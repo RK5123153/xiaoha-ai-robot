@@ -4,6 +4,7 @@ import com.quanxiaoha.xiaohaairobot.advisor.CustomerServiceAdvisor;
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
+import com.quanxiaoha.xiaohaairobot.config.ChatRetryProperties;
 import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.CustomerChatReqVO;
@@ -20,7 +21,6 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
-import reactor.core.publisher.Flux;
 
 import java.util.List;
 import java.util.Map;
@@ -81,6 +81,9 @@ public class CustomerChatService {
     /** 客服配置(温度等) */
     private final CustomerServiceProperties properties;
 
+    /** 重试配置(app.chat-retry.*)—— 厂商挂起这一轮时自动重试 */
+    private final ChatRetryProperties retryProps;
+
     /**
      * key = "provider:model" → ChatClient。
      *
@@ -90,12 +93,14 @@ public class CustomerChatService {
     private final Map<String, ChatClient> clients = new ConcurrentHashMap<>();
 
     public CustomerChatService(RagService ragService, ChatModelRouter router, SseProperties sseProps,
-                               ChatPromptFactory promptFactory, CustomerServiceProperties properties) {
+                               ChatPromptFactory promptFactory, CustomerServiceProperties properties,
+                               ChatRetryProperties retryProps) {
         this.ragService = ragService;
         this.router = router;
         this.sseProps = sseProps;
         this.promptFactory = promptFactory;
         this.properties = properties;
+        this.retryProps = retryProps;
     }
 
     /**
@@ -133,13 +138,17 @@ public class CustomerChatService {
 
         // ── 5. 流式输出 ──
         SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
-        Flux<ChatResponse> flux = spec.stream().chatResponse()
-                // ⚠️ 厂商的报错原文是一坨 JSON,前端读不懂 —— 就地翻译成一句能照着改的话
-                .onErrorMap(ex -> ModelErrorSupport.wrap(ex, router, resolved));
-        SseChatSupport.pump(flux, emitter,
+        // ⚠️ 每次调用都是一条全新的流:厂商把这一轮挂起时后端会自动重试
+        //    (见 app.chat-retry.pause-turn-attempts)。
+        SseChatSupport.pump(
+                () -> spec.stream().chatResponse()
+                        // ⚠️ 厂商的报错原文是一坨 JSON,前端读不懂 —— 就地翻译成一句能照着改的话
+                        .onErrorMap(ex -> ModelErrorSupport.wrap(ex, router, resolved)),
+                retryProps.getPauseTurnAttempts(),
+                emitter,
                 answer -> log.info("[customer-chat] 回答完成,{} 字", answer.length()),
-                reason -> log.warn("[customer-chat] 没有正文输出,finishReason={} → {}",
-                        reason, ChatContentSupport.emptyAnswerTip(reason)));
+                (reason, attempts) -> log.warn("[customer-chat] 没有正文输出,finishReason={} 试了 {} 次 → {}",
+                        reason, attempts, ChatContentSupport.emptyAnswerTip(reason, attempts)));
         return emitter;
     }
 

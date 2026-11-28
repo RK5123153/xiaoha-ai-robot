@@ -2,6 +2,7 @@ package com.quanxiaoha.xiaohaairobot.service;
 
 import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
+import com.quanxiaoha.xiaohaairobot.config.ChatRetryProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
@@ -28,6 +29,7 @@ import reactor.core.publisher.Flux;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -68,6 +70,9 @@ public class ChatCompletionService {
     /** 模型目录配置(app.models.*)—— 联网搜索的开关/参数从这儿拿 */
     private final ModelCatalogProperties catalog;
 
+    /** 重试配置(app.chat-retry.*)—— 厂商挂起这一轮时自动重试 */
+    private final ChatRetryProperties retryProps;
+
     /**
      * key = "provider:model" → ChatClient。
      *
@@ -78,13 +83,15 @@ public class ChatCompletionService {
 
     public ChatCompletionService(ChatModelRouter router, ChatSupport chatSupport,
                                  ToolRegistry toolRegistry, ChatPromptFactory promptFactory,
-                                 SseProperties sseProps, ModelCatalogProperties catalog) {
+                                 SseProperties sseProps, ModelCatalogProperties catalog,
+                                 ChatRetryProperties retryProps) {
         this.router = router;
         this.chatSupport = chatSupport;
         this.toolRegistry = toolRegistry;
         this.promptFactory = promptFactory;
         this.sseProps = sseProps;
         this.catalog = catalog;
+        this.retryProps = retryProps;
     }
 
     /**
@@ -127,20 +134,69 @@ public class ChatCompletionService {
         // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
         SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
 
-        AtomicReference<TurnMeta> metaRef = new AtomicReference<>();
-        Flux<ChatResponse> flux = spec.stream().chatResponse()
-                .doOnNext(cr -> metaRef.set(
-                        ChatSupport.keepUsage(metaRef.get(), chatSupport.metaOf(cr, resolved.model()))))
+        // 最后一次尝试的元信息(模型名从这儿取)
+        AtomicReference<TurnMeta> lastAttempt = new AtomicReference<>();
+        // ⚠️ 每次尝试的 token 用量单独记,这一轮结束时累加 ——
+        //    重试过的请求要把几次的用量都算上,不能只记最后一次。
+        AtomicInteger totalTokens = new AtomicInteger();
+
+        // 收尾动作(写记忆 / 归档)复用 ChatSupport 的那一份实现 —— 不再各写一套
+        SseChatSupport.pump(
+                () -> attempt(spec, resolved, lastAttempt, totalTokens),
+                retryProps.getPauseTurnAttempts(),
+                emitter,
+                chatSupport.turnHandler(chatId, message,
+                        () -> finalMeta(lastAttempt, resolved, totalTokens.get(), webSearch), "[chat-completion] "));
+
+        return emitter;
+    }
+
+    /**
+     * 跑一次尝试 —— 订阅模型流,顺便把这一次的 token 用量记下来。
+     *
+     * <p>⚠️ <b>每次调用都是一条全新的流</b>:厂商把这一轮挂起时,{@code SseChatSupport}
+     * 会再调一次本方法,把同一个请求原样重发一遍(见 {@code app.chat-retry.pause-turn-attempts})。
+     *
+     * @param spec        本次的请求描述
+     * @param resolved    这次用的 (provider, 模型)
+     * @param lastAttempt 收下「最后一次尝试」的元信息
+     * @param totalTokens 累加每一次尝试的 token 用量
+     */
+    private Flux<ChatResponse> attempt(ChatClient.ChatClientRequestSpec spec, Resolved resolved,
+                                       AtomicReference<TurnMeta> lastAttempt, AtomicInteger totalTokens) {
+        // 这一次尝试自己的用量(中间分片的 usage 都是 0,只有最后一帧是全的)
+        AtomicReference<TurnMeta> attemptMeta = new AtomicReference<>();
+        return spec.stream().chatResponse()
+                .doOnNext(cr -> attemptMeta.set(
+                        ChatSupport.keepUsage(attemptMeta.get(), chatSupport.metaOf(cr, resolved.model()))))
+                // 这一遍跑完 → 用量加进总数,模型名留给最后一次
+                .doOnComplete(() -> {
+                    TurnMeta m = attemptMeta.get();
+                    if (m == null) {
+                        return;
+                    }
+                    lastAttempt.set(m);
+                    if (m.totalTokens() != null) {
+                        totalTokens.addAndGet(m.totalTokens());
+                    }
+                })
                 // ⚠️ 厂商的报错原文是一坨 JSON,而且全局异常处理器对不认识的异常一律回
                 //    「服务器内部错误」—— 前端等于啥也没收到。这里就地翻译成一句带上下文的话。
                 //    (翻译规则见 ModelErrorSupport —— 客服问答那条路径也用同一份。)
                 .onErrorMap(ex -> ModelErrorSupport.wrap(ex, router, resolved));
+    }
 
-        // 收尾动作(写记忆 / 归档)复用 ChatSupport 的那一份实现 —— 不再各写一套
-        SseChatSupport.pump(flux, emitter, chatSupport.turnHandler(
-                chatId, message, () -> withWebSearch(metaRef.get(), webSearch), "[chat-completion] "));
-
-        return emitter;
+    /**
+     * 这一轮最终的元信息 —— 模型名取最后一次尝试的,token 用量是<b>所有尝试加起来</b>的。
+     *
+     * <p>联网搜索是请求参数,模型响应里没有,所以要由发起请求的这一层告诉归档层。
+     */
+    private static TurnMeta finalMeta(AtomicReference<TurnMeta> lastAttempt, Resolved resolved,
+                                      int totalTokens, boolean webSearch) {
+        TurnMeta m = lastAttempt.get();
+        String model = (m == null || m.model() == null || m.model().isBlank())
+                ? resolved.model() : m.model();
+        return new TurnMeta(model, totalTokens, webSearch);
     }
 
     /**
@@ -155,14 +211,5 @@ public class ChatCompletionService {
                         .defaultSystem(ChatClientConfig.DEFAULT_SYSTEM)
                         .defaultAdvisors(ChatClientConfig.defaultAdvisors())
                         .build());
-    }
-
-    /**
-     * 给元信息补上「这一轮有没有联网搜索」—— 联网搜索是请求参数,模型响应里没有。
-     *
-     * <p>meta 为 null(流一个 chunk 都没有)时兜个空值,别 NPE。
-     */
-    private static TurnMeta withWebSearch(TurnMeta meta, boolean webSearch) {
-        return (meta == null) ? TurnMeta.empty().withWebSearch(webSearch) : meta.withWebSearch(webSearch);
     }
 }

@@ -4,6 +4,7 @@ import com.quanxiaoha.xiaohaairobot.config.ChatClientConfig;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter;
 import com.quanxiaoha.xiaohaairobot.config.ChatModelRouter.Resolved;
+import com.quanxiaoha.xiaohaairobot.config.ChatRetryProperties;
 import com.quanxiaoha.xiaohaairobot.config.PromptTemplateRegistry;
 import com.quanxiaoha.xiaohaairobot.config.PromptTemplateRegistry.MissingVariableException;
 import com.quanxiaoha.xiaohaairobot.config.PromptTemplateRegistry.RenderedSection;
@@ -57,6 +58,10 @@ public class PromptTemplateController {
     @Resource
     private SseProperties sseProps;
 
+    /** 重试配置(app.chat-retry.*)—— 厂商挂起这一轮时自动重试 */
+    @Resource
+    private ChatRetryProperties retryProps;
+
     private static final Logger log = LoggerFactory.getLogger(PromptTemplateController.class);
 
     /**
@@ -101,11 +106,12 @@ public class PromptTemplateController {
 
         // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
         return SseChatSupport.stream(chatModel, buildPrompt(rendered, system), sseProps.getTimeoutMs(),
+                retryProps.getPauseTurnAttempts(),
                 answer -> {
                     // 本路径无状态,不需要写回记忆
                 },
-                reason -> log.warn("[v7-stream] 没有正文输出,template={} finishReason={} → {}",
-                        template, reason, ChatContentSupport.emptyAnswerTip(reason)));
+                (reason, attempts) -> log.warn("[v7-stream] 没有正文输出,template={} finishReason={} 试了 {} 次 → {}",
+                        template, reason, attempts, ChatContentSupport.emptyAnswerTip(reason, attempts)));
     }
 
     /**

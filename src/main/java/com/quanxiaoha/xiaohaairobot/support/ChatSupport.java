@@ -1,5 +1,6 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
+import com.quanxiaoha.xiaohaairobot.config.ChatRetryProperties;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.service.ChatSessionService;
@@ -18,6 +19,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -53,17 +55,21 @@ public class ChatSupport {
     /** 一轮对话的落库编排(记忆 / 归档) */
     private final ChatTurnRecorder turnRecorder;
 
+    /** 重试配置(app.chat-retry.*)—— 厂商挂起这一轮时自动重试 */
+    private final ChatRetryProperties retryProps;
+
     /** 默认模型名 —— 归档时 provider 没回传模型名就拿它兜底 */
     private final String defaultModelName;
 
     public ChatSupport(ChatClient chatClient, ChatMemory chatMemory, SseProperties sseProps,
                        ChatPromptFactory promptFactory, ChatTurnRecorder turnRecorder,
-                       ModelCatalogProperties catalog) {
+                       ModelCatalogProperties catalog, ChatRetryProperties retryProps) {
         this.chatClient = chatClient;
         this.chatMemory = chatMemory;
         this.sseProps = sseProps;
         this.promptFactory = promptFactory;
         this.turnRecorder = turnRecorder;
+        this.retryProps = retryProps;
         this.defaultModelName = (catalog == null) ? null : catalog.resolveDefaultModel();
     }
 
@@ -166,25 +172,37 @@ public class ChatSupport {
      *
      * <p>本轮结束后自动写回记忆(Cassandra)并归档(PostgreSQL),调用方不用再自己调 {@code remember}。
      *
+     * <p>⚠️ <b>厂商把这一轮挂起时自动重试</b>:{@code finishReason=pause_turn} 时
+     * 原样重发同一个请求(见 {@code app.chat-retry.pause-turn-attempts})——
+     * 流式路径是这么处理的,同步路径也得跟上,不然同一个问题走两个接口表现不一样。
+     *
      * @param chatId 会话 ID(前端传的 chatId;归档时当 t_chat.uuid 用)
      * @return 正文(模型没吐出正文时抛 500,把原因说清楚)
      */
     public String call(String chatId, List<Message> history, String system, String message,
                        List<Object> tools) {
-        ChatResponse cr = spec(history, system, message, tools).call().chatResponse();
-        TurnMeta meta = metaOf(cr);
-        String answer;
-        try {
-            answer = ChatContentSupport.requireAnswer(cr);
-        } catch (RuntimeException e) {
-            // 模型没吐出正文(多半是思考链吃光了 max_tokens)—— 这一轮记成「中断」,别当成成功归档
+        int maxAttempts = Math.max(1, retryProps.getPauseTurnAttempts());
+        for (int attempt = 1; ; attempt++) {
+            ChatResponse cr = spec(history, system, message, tools).call().chatResponse();
+            TurnMeta meta = metaOf(cr);
+            String answer = ChatContentSupport.extractAnswer(cr);
+            if (!answer.isBlank()) {
+                // ⚠️ 非流式下 reasoning_content 直接挂在最后一个 Generation 的 message 上,
+                //    不用做累积值换算(流式那边要换算,见 StreamChunkExtractor)。
+                remember(chatId, message, answer, meta, ChatContentSupport.extractReasoning(cr));
+                return answer;
+            }
+            // 模型没吐出正文 —— 先看要不要原样重发一次
+            String reason = ChatContentSupport.extractFinishReason(cr);
+            if (attempt < maxAttempts && ChatContentSupport.shouldRetry(reason, true)) {
+                log.warn("[call] 这一轮没有正文(finishReason={}),第 {} 次尝试"
+                        + " → 自动重试(第 {} 次尝试)", reason, attempt, attempt + 1);
+                continue;
+            }
+            // 真的没答出来(多半是思考链吃光了 max_tokens)—— 这一轮记成「中断」,别当成成功归档
             archiveFailure(chatId, message, meta, ChatSessionService.STATUS_INTERRUPTED);
-            throw e;
+            throw ChatContentSupport.emptyAnswerException(reason, attempt);
         }
-        // ⚠️ 非流式下 reasoning_content 直接挂在最后一个 Generation 的 message 上,
-        //    不用做累积值换算(流式那边要换算,见 StreamChunkExtractor)。
-        remember(chatId, message, answer, meta, ChatContentSupport.extractReasoning(cr));
-        return answer;
     }
 
     /**
@@ -200,14 +218,57 @@ public class ChatSupport {
         // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
         SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
 
-        AtomicReference<TurnMeta> metaRef = new AtomicReference<>();
-        Flux<ChatResponse> flux = spec(history, system, message, tools).stream().chatResponse()
-                .doOnNext(cr -> metaRef.set(keepUsage(metaRef.get(), metaOf(cr))));
+        // 最后一次尝试的元信息(模型名从这儿取)
+        AtomicReference<TurnMeta> lastAttempt = new AtomicReference<>();
+        // ⚠️ 每次尝试的 token 用量单独记,这一轮结束时累加 ——
+        //    重试过的请求要把几次的用量都算上,不能只记最后一次。
+        AtomicInteger totalTokens = new AtomicInteger();
 
-        SseChatSupport.pump(flux, emitter,
-                turnHandler(chatId, message, metaRef::get, "[stream]"));
+        SseChatSupport.pump(
+                () -> attempt(history, system, message, tools, lastAttempt, totalTokens),
+                retryProps.getPauseTurnAttempts(),
+                emitter,
+                turnHandler(chatId, message,
+                        () -> finalMeta(lastAttempt, totalTokens.get()), "[stream]"));
 
         return emitter;
+    }
+
+    /**
+     * 跑一次尝试 —— 订阅模型流,顺便把这一次的 token 用量记下来。
+     *
+     * <p>⚠️ <b>每次调用都是一条全新的流</b>:厂商把这一轮挂起时,{@code SseChatSupport}
+     * 会再调一次本方法,把同一个请求原样重发一遍。
+     */
+    private Flux<ChatResponse> attempt(List<Message> history, String system, String message,
+                                       List<Object> tools, AtomicReference<TurnMeta> lastAttempt,
+                                       AtomicInteger totalTokens) {
+        // 这一次尝试自己的用量(中间分片的 usage 都是 0,只有最后一帧是全的)
+        AtomicReference<TurnMeta> attemptMeta = new AtomicReference<>();
+        return spec(history, system, message, tools).stream().chatResponse()
+                .doOnNext(cr -> attemptMeta.set(keepUsage(attemptMeta.get(), metaOf(cr))))
+                // 这一遍跑完 → 用量加进总数,模型名留给最后一次
+                .doOnComplete(() -> {
+                    TurnMeta m = attemptMeta.get();
+                    if (m == null) {
+                        return;
+                    }
+                    lastAttempt.set(m);
+                    if (m.totalTokens() != null) {
+                        totalTokens.addAndGet(m.totalTokens());
+                    }
+                });
+    }
+
+    /**
+     * 这一轮最终的元信息 —— 模型名取最后一次尝试的,token 用量是<b>所有尝试加起来</b>的。
+     */
+    private TurnMeta finalMeta(AtomicReference<TurnMeta> lastAttempt, int totalTokens) {
+        TurnMeta m = lastAttempt.get();
+        if (m == null) {
+            return new TurnMeta(defaultModelName, totalTokens, false);
+        }
+        return new TurnMeta(m.model(), totalTokens, m.webSearch());
     }
 
     /**
@@ -233,12 +294,14 @@ public class ChatSupport {
             }
 
             @Override
-            public void onEmpty(String reason) {
+            public void onEmpty(String reason, int attempts) {
                 // 一条正文都没有 → 记日志(前端已经收到 error 事件了),这一轮按「中断」归档
-                log.warn("{}没有正文输出,chatId={} finishReason={} → {}",
-                        logTag, chatId, reason, ChatContentSupport.emptyAnswerTip(reason));
-                archiveFailure(chatId, userMessage, meta.get(), ChatSessionService.STATUS_INTERRUPTED,
-                        ChatContentSupport.emptyAnswerTip(reason));
+                // ⚠️ 文案要跟前端收到的那条一致(同一份 emptyAnswerTip + 同样的尝试次数),
+                //    不然用户刷新页面看到的和当时屏幕上看到的不一样。
+                String tip = ChatContentSupport.emptyAnswerTip(reason, attempts);
+                log.warn("{}没有正文输出,chatId={} finishReason={} 试了 {} 次 → {}",
+                        logTag, chatId, reason, attempts, tip);
+                archiveFailure(chatId, userMessage, meta.get(), ChatSessionService.STATUS_INTERRUPTED, tip);
             }
 
             @Override

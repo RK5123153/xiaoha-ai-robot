@@ -172,4 +172,29 @@ class ChatContentSupportTests {
         assertFalse(tip.contains("换一个模型"), "换个模型照样会被挂起,这是错误建议:" + tip);
         assertTrue(tip.contains("重新问一次"), "要告诉用户重试有用:" + tip);
     }
+
+    @Test
+    @DisplayName("重试过几次也要说清楚 —— 用户刷新页面看到的得跟当时屏幕上一样")
+    void emptyAnswerTipMentionsAttempts() {
+        String once = ChatContentSupport.emptyAnswerTip("pause_turn", 1);
+        String twice = ChatContentSupport.emptyAnswerTip("pause_turn", 2);
+
+        assertFalse(once.contains("连续"), "只试了一次就别提「连续」:" + once);
+        assertTrue(twice.contains("连续 2 次"), "重试过就要说清楚:" + twice);
+    }
+
+    @Test
+    @DisplayName("要不要重试:被挂起 / 原因不明 → 重试;已知原因 → 不重试")
+    void decidesWhetherToRetry() {
+        // 厂商挂起了这一轮 → 原样重发(Anthropic 协议的标准处理)
+        assertTrue(ChatContentSupport.shouldRetry("pause_turn", true));
+        // 结束原因拿不到 → 不知道是不是被挂起,给一次机会
+        assertTrue(ChatContentSupport.shouldRetry(null, true));
+        assertTrue(ChatContentSupport.shouldRetry("", true));
+        // 原因已知而且不是被挂起 → 重发只会再撞一次同样的墙
+        assertFalse(ChatContentSupport.shouldRetry("max_tokens", true));
+        assertFalse(ChatContentSupport.shouldRetry("tool_use", true));
+        // 已经吐过正文 → 重发会把那半截重复一遍
+        assertFalse(ChatContentSupport.shouldRetry("pause_turn", false));
+    }
 }
