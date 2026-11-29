@@ -22,6 +22,7 @@ import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -69,7 +70,16 @@ class FileCheckTests {
 
     @BeforeAll
     static void setUp() throws Exception {
+        // ⚠️ 先把测试向量表删掉:里面不能有上一次跑剩下来的东西
+        //    (表结构也得跟着这次的维度重建 —— 生产表换了维度,老表就对不上了)
+        VectorStoreTestSupport.dropTestTable();
         factory = MybatisTestSupport.sessionFactory();
+    }
+
+    @AfterAll
+    static void tearDown() {
+        // ⚠️ 用完把测试向量表删掉 —— 不在用户的库里留东西
+        VectorStoreTestSupport.dropTestTable();
     }
 
     @AfterEach
@@ -203,6 +213,7 @@ class FileCheckTests {
             CheckFileRspVO vo = service.checkFile(req(md5, null)).getData();
             assertFalse(vo.getExists(), "没有任何记录,不该说「已存在」");
             assertTrue(vo.getNeedUpload(), "没传过,当然要传");
+            assertFalse(vo.getNeedMerge(), "没有会话,更没有「只差合并」这回事");
             // ⚠️ 列表永远不为 null —— 前端不用判空
             assertNotNull(vo.getUploadedChunks());
             assertTrue(vo.getUploadedChunks().isEmpty(), "没传过就没有已传的分片");
@@ -221,6 +232,8 @@ class FileCheckTests {
             CheckFileRspVO vo = service.checkFile(req(md5, null)).getData();
             assertTrue(vo.getExists(), "内容在库里了,算已存在");
             assertFalse(vo.getNeedUpload(), "秒传:一个字节都不用再传");
+            // ⚠️ 内容已经在知识库里了 → 什么都不用做,更不用「去合并」
+            assertFalse(vo.getNeedMerge(), "已经在知识库里了,不用再合并一次");
             assertTrue(vo.getUploadedChunks().isEmpty());
         }
     }
@@ -241,6 +254,8 @@ class FileCheckTests {
             CheckFileRspVO vo = service.checkFile(req(md5, null)).getData();
             assertTrue(vo.getExists(), "有上传会话,算已存在");
             assertTrue(vo.getNeedUpload(), "还有片没传,得接着传");
+            // ⚠️ 还有片没传 → 先传片,合并是传完之后的事
+            assertFalse(vo.getNeedMerge(), "还有片没传,现在谈不上合并");
             assertEquals(List.of(0, 2), vo.getUploadedChunks(), "已传的分片序号要原样告诉前端");
             assertEquals(5, vo.getTotalChunks());
             assertEquals(sessionDO.getUploadId(), vo.getUploadId(), "会话 ID 要给前端回传");
@@ -262,6 +277,11 @@ class FileCheckTests {
             CustomerService service = service(session);
             CheckFileRspVO vo = service.checkFile(req(md5, null)).getData();
             assertFalse(vo.getNeedUpload(), "片都齐了,不用再传");
+            // ⚠️ **这一条就是那个 bug 的根**:片都齐了但还没合并,
+            //    文件其实**还没进知识库** —— 必须明确告诉前端「去合并」。
+            //    少了它,前端看到 needUpload=false 就当成秒传收工,
+            //    合并那一步永远没人做 → 用户「上传成功了,列表里却查不到」。
+            assertTrue(vo.getNeedMerge(), "⚠️ 片齐了没合并 → 必须报 needMerge,让前端去合并");
             assertEquals(List.of(0, 1, 2), vo.getUploadedChunks());
             assertEquals(3, vo.getTotalChunks());
         }

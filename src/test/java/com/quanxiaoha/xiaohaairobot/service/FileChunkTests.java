@@ -27,6 +27,7 @@ import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -75,7 +76,16 @@ class FileChunkTests {
 
     @BeforeAll
     static void setUp() throws Exception {
+        // ⚠️ 先把测试向量表删掉:里面不能有上一次跑剩下来的东西
+        //    (表结构也得跟着这次的维度重建 —— 生产表换了维度,老表就对不上了)
+        VectorStoreTestSupport.dropTestTable();
         factory = MybatisTestSupport.sessionFactory();
+    }
+
+    @AfterAll
+    static void tearDown() {
+        // ⚠️ 用完把测试向量表删掉 —— 不在用户的库里留东西
+        VectorStoreTestSupport.dropTestTable();
     }
 
     @AfterEach
@@ -378,6 +388,50 @@ class FileChunkTests {
     }
 
     @Test
+    @DisplayName("片全传齐了但没合并(客户端在最后一步被打断)→ 文件检查要叫前端去合并,而不是当成秒传")
+    void allChunksUploadedButNotMergedNeedsMerge() {
+        byte[] content = content("只差合并");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            // 把所有片都传上去,但**不调合并** ——
+            // 模拟客户端在「传完最后一片」和「调合并接口」之间刷新了页面/断了网。
+            for (int i = 0; i < pieces.size(); i++) {
+                uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "只差合并.md");
+            }
+            session.commit();
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            // ── 文件检查:必须明确说「片齐了,只差合并」 ──────────────
+            CheckFileReqVO checkReq = CheckFileReqVO.builder().fileMd5(md5).build();
+            CheckFileRspVO checked = service.checkFile(checkReq).getData();
+            // ⚠️ 这一条是本用例的核心:少了 needMerge,前端看到 needUpload=false
+            //    就会当成「秒传」直接收工 —— 合并那一步永远没人做,
+            //    文件就进不了知识库(用户看到的是「上传成功了,列表里却查不到」)。
+            assertTrue(checked.getNeedMerge(), "⚠️ 必须报 needMerge —— 否则前端会误判成秒传");
+            assertFalse(checked.getNeedUpload(), "片都齐了,不用再传");
+            assertEquals(pieces.size(), checked.getUploadedChunks().size(), "已传片数要对得上");
+            assertNotNull(checked.getUploadId(), "会话 id 要给前端");
+            assertNotNull(checked.getTotalChunks(), "总片数要给前端");
+
+            // 还没合并 → 知识库里此刻**没有**这个文件
+            assertNull(session.getMapper(AiCustomerServiceMdStorageMapper.class).selectByMd5(md5),
+                    "还没合并,知识库里就不该有它");
+
+            // ── 补一次合并 → 文件就进去了 ──────────────────────────
+            MergeFileRspVO merged = service.mergeFile(MergeFileReqVO.builder().fileMd5(md5).build()).getData();
+            session.commit();
+            createdMdIds.add(merged.getMdStorageId());
+            assertNotNull(merged.getMdStorageId(), "补合并之后文件就该进知识库");
+            assertNotNull(session.getMapper(AiCustomerServiceMdStorageMapper.class).selectByMd5(md5),
+                    "文件该在知识库里了");
+        }
+    }
+
+    @Test
     @DisplayName("同一片重传 → 覆盖(不报错),计数不变")
     void reuploadSameChunk() {
         byte[] content = content("重传");
@@ -616,6 +670,9 @@ class FileChunkTests {
             session.getMapper(AiCustomerServiceFileStorageMapper.class).insert(stale);
             session.commit();
             createdSessionIds.add(stale.getId());
+            // ⚠️ **把整个 MD5 底下的会话都登记上**:这个用例会「清掉过期的那条、重建一条新的」,
+            //    新建的那条如果不登记,每跑一次测试就往库里留一行垃圾。
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
 
             // ⚠️ 这一步是本用例的核心:建会话时插入会撞上那条过期会话占着的唯一索引。
             //    以前这里是「捕获唯一键异常 → 再查一次」,而 PostgreSQL 里一条语句违反约束后
@@ -626,6 +683,8 @@ class FileChunkTests {
             CustomerService service = service(session);
             ChunkUploadRspVO rsp = uploadChunk(service, md5, content, 0, pieces.size(), chunkSize, "过期占位.md");
             session.commit();
+            // ⚠️ 新建的那条会话也要登记 —— 不登记的话,每跑一次测试就往库里留一行垃圾
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
 
             assertNotNull(rsp.getUploadId(), "应该建出一条新的会话");
             assertNotEquals(stale.getUploadId(), rsp.getUploadId(), "不该继续用那条过期的会话");

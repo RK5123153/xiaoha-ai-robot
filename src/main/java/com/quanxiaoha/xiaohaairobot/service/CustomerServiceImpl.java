@@ -247,6 +247,7 @@ public class CustomerServiceImpl implements CustomerService {
             return Response.success(CheckFileRspVO.builder()
                     .exists(true)
                     .needUpload(false)
+                    .needMerge(false)
                     // ⚠️ 永远是列表,不会是 null:前端直接遍历就行,不用判空
                     .uploadedChunks(List.of())
                     .build());
@@ -261,6 +262,7 @@ public class CustomerServiceImpl implements CustomerService {
             return Response.success(CheckFileRspVO.builder()
                     .exists(false)
                     .needUpload(true)
+                    .needMerge(false)
                     .uploadedChunks(List.of())
                     .build());
         }
@@ -273,21 +275,41 @@ public class CustomerServiceImpl implements CustomerService {
             return Response.success(CheckFileRspVO.builder()
                     .exists(true)
                     .needUpload(false)
+                    .needMerge(false)
                     .uploadedChunks(List.of())
                     .build());
         }
 
-        // ── ③ 断点续传:把已经传好的分片序号告诉前端 ──────────────
+        // ── ③ 有会话:分两种情况告诉前端下一步干什么 ────────────────
         List<Integer> uploaded = chunkInfoMapper.selectChunkNumbers(session.getId());
         int total = (session.getTotalChunks() != null) ? session.getTotalChunks() : 0;
         // ⚠️ needUpload 的语义是「还有片没传」,不是「这个文件在不在」:
         //    分片都齐了(只差合并)时,前端不用再传任何一片,直接去调合并接口。
         boolean allUploaded = total > 0 && uploaded.size() >= total;
+        if (allUploaded) {
+            // ⚠️ **「片全齐了、但从没合并」—— 这是一个真实的中间状态**:
+            //    客户端在「传完最后一片」和「调合并接口」之间刷新了页面/断了网,
+            //    就会留下这样一个会话。文件**还没进知识库**。
+            //    所以这里必须明确告诉前端「去合并」——
+            //    只报 needUpload=false 的话,前端会当成秒传直接收工,
+            //    文件就永远进不了知识库(用户看到的是「上传成功了,列表里却查不到」)。
+            log.info("[customer-service] 文件检查 md5={} kbId={} → 分片已齐({}/{}),只差合并",
+                    fileMd5, kbId, uploaded.size(), total);
+            return Response.success(CheckFileRspVO.builder()
+                    .exists(true)
+                    .needUpload(false)
+                    .needMerge(true)
+                    .uploadedChunks(uploaded)
+                    .totalChunks(total)
+                    .uploadId(session.getUploadId())
+                    .build());
+        }
         log.info("[customer-service] 文件检查 md5={} kbId={} → 断点续传(已传 {}/{} 片)",
                 fileMd5, kbId, uploaded.size(), total);
         return Response.success(CheckFileRspVO.builder()
                 .exists(true)
-                .needUpload(!allUploaded)
+                .needUpload(true)
+                .needMerge(false)
                 .uploadedChunks(uploaded)
                 .totalChunks(total)
                 .uploadId(session.getUploadId())

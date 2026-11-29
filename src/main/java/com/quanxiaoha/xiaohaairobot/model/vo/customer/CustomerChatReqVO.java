@@ -14,14 +14,19 @@ import lombok.Data;
  * <p>⚠️ <b>{@code message} 是 {@code question} 的别名</b>(用 {@link JsonAlias} 挂上):
  * 教程那版的入参字段叫 {@code message},前端照着教程接的话也能直接用 ——
  * 两个名字映射到同一个字段,后端只有一份逻辑,不用为了兼容再写一个入参类。
+ *
+ * <p>⚠️ <b>和路径的处理不一样,故意留着</b>:路径那边(同一个接口挂两条路径)会让人
+ * 不知道该用哪条、接口文档也凭空多出一倍条目,所以<b>路径只留一条</b>;
+ * 而字段别名<b>只在请求体里</b>、接口文档上显示的还是 {@code question} 一个字段,
+ * 不存在「两个入口」的歧义 —— 留着它,只是让照着教程写的请求也能跑通。
  */
 @Data
 public class CustomerChatReqVO {
 
     /**
-     * 用户的问题。
+     * 用户的问题(标准名)。
      *
-     * <p>⚠️ 别名 {@code message}:教程里的字段名,前端传哪个都认。
+     * <p>⚠️ 别名 {@code message}:教程里的字段名,前端传哪个都认,后端只有这一个字段。
      */
     @NotBlank(message = "问题不能为空")
     @JsonAlias("message")

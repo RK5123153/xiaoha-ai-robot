@@ -112,6 +112,13 @@ public class AiCustomerServiceController {
      *
      * <p>⚠️ <b>分片序号从 0 开始</b>:和前端切片的下标一致,差一位就会拼出坏文件。
      *
+     * <p>⚠️ <b>路径为什么叫 {@code upload-chunk}</b>:这一组接口的路径都是
+     * 「<b>动词</b>(+ 宾语)」—— {@code /md/upload}、{@code /md/list}、{@code /file/check}、
+     * {@code /file/merge-chunk}。光秃秃一个 {@code /file/chunk} 是整个客服接口里
+     * 唯一一个「动作位上放名词」的,读起来像「取一个分片」而不是「传一个分片」。
+     * <b>一个接口只留一个路径</b>:接口文档里出现两条一模一样的路径,
+     * 用的人不知道该用哪条,文档也凭空多出一倍条目。
+     *
      * @param file        这一片的二进制内容
      * @param fileMd5     文件 MD5(32 位十六进制)
      * @param chunkNumber 分片序号(从 0 开始)
@@ -122,7 +129,7 @@ public class AiCustomerServiceController {
      * @param kbId        所属知识库 ID;可以不传(默认知识库)
      * @return 会话 ID + 当前进度(已传几片 / 共几片)
      */
-    @PostMapping(value = "/file/chunk", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PostMapping(value = "/file/upload-chunk", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "分片上传", description = "multipart 表单:file=分片内容,其余是元信息;分片序号从 0 开始")
     @ApiOperationLog(description = "分片上传")
     public Response<ChunkUploadRspVO> uploadChunk(
@@ -155,10 +162,14 @@ public class AiCustomerServiceController {
      * <p>⚠️ <b>合并后会校验 MD5 和文件大小</b>:和前端一开始给的值对不上,
      * 说明分片传漏了或传错了 —— 直接报错,别把一份残缺的文件塞进知识库。
      *
+     * <p>⚠️ <b>路径为什么叫 {@code merge-chunk}</b>:和 {@code /file/upload-chunk} 一对 ——
+     * 「动词 + 宾语」,两个分片接口读起来是一套(传一片 / 合并片)。
+     * <b>一个接口只留一个路径</b>(理由同 {@code /file/upload-chunk} 的说明)。
+     *
      * @param req 文件 MD5(+ 知识库)
      * @return 合并后的知识库文件信息
      */
-    @PostMapping("/file/merge")
+    @PostMapping("/file/merge-chunk")
     @Operation(summary = "分片合并", description = "把传齐的分片拼成完整文件并登记进知识库;幂等;会校验 MD5")
     @ApiOperationLog(description = "分片合并")
     public Response<MergeFileRspVO> mergeFile(@RequestBody @Valid MergeFileReqVO req) {
@@ -193,15 +204,16 @@ public class AiCustomerServiceController {
     /**
      * 改备注 —— 运营给文件加个说明。
      *
-     * <p>⚠️ <b>两个路径都留着</b>:{@code /md/remark} 是本项目自己的命名,
-     * {@code /md/update} 是教程里的路径(教程那版的入参 VO 叫 {@code UpdateMarkdownFileReqVO},
-     * 本项目对应的是 {@link MdRemarkReqVO},字段同样是 {@code id + remark})。两个路径指向同一个方法 —— 教程的接口定义不用改,
-     * 本项目的命名也不用为了兼容而改掉。
+     * <p>⚠️ <b>路径为什么叫 {@code /md/remark},不叫 {@code /md/update}</b>:
+     * 这个接口<b>只改 remark 那一列</b>,文件内容是不可改的(要换内容只能删了重传,
+     * 还得重新切分 + 向量化)。叫 {@code update} 会让人以为能改文件本身 ——
+     * 接口名比教程里的宽,就是在**承诺一件它做不到的事**。
+     * <b>一个接口只留一个路径</b>(理由同 {@code /file/upload-chunk} 的说明)。
      *
      * @param req 文件 ID + 新备注
      * @return true = 改到了
      */
-    @PostMapping({"/md/remark", "/md/update"})
+    @PostMapping("/md/remark")
     @Operation(summary = "修改问答文件备注", description = "只改 remark 一列")
     @ApiOperationLog(description = "修改问答文件备注")
     public Response<Boolean> updateRemark(@RequestBody @Valid MdRemarkReqVO req) {
@@ -247,15 +259,19 @@ public class AiCustomerServiceController {
      * <p>事件协议和项目里其它对话接口一致:正文 {@code event: message}、
      * 思考链 {@code event: thinking}、错误 {@code event: error}。
      *
-     * <p>⚠️ <b>两个路径都留着</b>:{@code /chat} 是本项目自己的命名,
-     * {@code /chat/completion} 是教程里的路径 —— 入参字段名也一样认
-     * (教程叫 {@code message},本项目叫 {@code question},两个都收,见
-     * {@link CustomerChatReqVO})。
+     * <p>⚠️ <b>路径为什么是 {@code /chat},不带 {@code /completion}</b>:
+     * 客服问答是<b>无状态</b>的 —— 每一问独立检索、独立作答,不接聊天记忆、
+     * 没有「一个会话」可以被「续写」,也就没有 completion(补全)可言。
+     * 主聊天那条 {@code /chat/completion} 是有会话、有上下文的,那边叫 completion 没问题。
+     * <b>一个接口只留一个路径</b>(理由同 {@code /file/upload-chunk} 的说明)。
+     *
+     * <p>⚠️ <b>入参字段名也认教程的 {@code message}</b>:本项目叫 {@code question}
+     * (和 {@code /md/search} 一个口径),两个名字映射到同一个字段(见 {@link CustomerChatReqVO})。
      *
      * @param req 提问
      * @return SSE 流
      */
-    @PostMapping(value = {"/chat", "/chat/completion"}, produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @Operation(summary = "AI 客服问答", description = "检索知识库后作答,SSE 流式返回")
     @ApiOperationLog(description = "AI 客服问答")
     public SseEmitter chat(@RequestBody @Valid CustomerChatReqVO req) {

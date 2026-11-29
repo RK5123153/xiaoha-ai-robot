@@ -12,6 +12,7 @@ import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
 import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -59,8 +60,17 @@ class MdVectorizeServiceTests {
 
     @BeforeAll
     static void setUp() throws Exception {
+        // ⚠️ 先把测试向量表删掉:里面不能有上一次跑剩下来的东西
+        //    (表结构也得跟着这次的维度重建 —— 生产表换了维度,老表就对不上了)
+        VectorStoreTestSupport.dropTestTable();
         factory = MybatisTestSupport.sessionFactory();
         vectorStore = VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(DIMENSIONS));
+    }
+
+    @AfterAll
+    static void tearDown() {
+        // ⚠️ 用完把测试向量表删掉 —— 不在用户的库里留东西
+        VectorStoreTestSupport.dropTestTable();
     }
 
     @AfterEach
