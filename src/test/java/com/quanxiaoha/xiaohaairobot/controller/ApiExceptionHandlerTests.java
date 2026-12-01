@@ -65,6 +65,40 @@ class ApiExceptionHandlerTests {
     }
 
     @Test
+    @DisplayName("服务端自己出问题的码 → 500(前端靠这个状态码决定要不要重试)")
+    void serverSideFailureIs500() {
+        // ⚠️ 「落盘/入库失败」和「合并失败」是**服务端**的问题,不是请求的问题 ——
+        //    回 400 等于告诉前端「你的请求不对,别重试」,而这两件事重试一下多半就好了。
+        //    前端的分片上传就是靠这个状态码区分「退避后重试」和「直接报错」的。
+        BizException uploadFailed = new BizException(ResponseCodeEnum.UPLOAD_FILE_FAILED);
+        BizException mergeFailed = new BizException(ResponseCodeEnum.CHUNK_MERGE_FAILED);
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR,
+                handler.handleBizException(uploadFailed, request()).getStatusCode(),
+                "落盘/入库失败是服务端的问题,该回 500");
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR,
+                handler.handleBizException(mergeFailed, request()).getStatusCode(),
+                "合并失败是服务端的问题,该回 500");
+    }
+
+    @Test
+    @DisplayName("请求本身不对的码 → 400(重试多少次都是同一个结果)")
+    void clientSideFailureIs400() {
+        // ⚠️ 这几个是「用户的请求有问题」:文件太大、参数非法、会话和现有分片对不上。
+        //    回 400 是对的 —— 前端看到 4xx 就不会再傻乎乎地重试了。
+        BizException tooLarge = new BizException(ResponseCodeEnum.UPLOAD_FILE_TOO_LARGE);
+        BizException paramInvalid = new BizException(ResponseCodeEnum.CHUNK_PARAM_INVALID);
+        BizException conflict = new BizException(ResponseCodeEnum.CHUNK_CONFLICT);
+
+        assertEquals(HttpStatus.BAD_REQUEST,
+                handler.handleBizException(tooLarge, request()).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST,
+                handler.handleBizException(paramInvalid, request()).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST,
+                handler.handleBizException(conflict, request()).getStatusCode());
+    }
+
+    @Test
     @DisplayName("参数校验异常 → 400 + 字段级说明 + 参数错误码")
     void methodArgumentNotValid() throws NoSuchMethodException {
         // 造一个 @RequestBody 上的校验失败:字段 email 不合法

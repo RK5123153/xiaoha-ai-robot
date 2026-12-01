@@ -32,6 +32,9 @@ public class BizException extends RuntimeException {
         super(baseExceptionInterface.getErrorMessage());
         this.errorCode = baseExceptionInterface.getErrorCode();
         this.errorMessage = baseExceptionInterface.getErrorMessage();
+        // ⚠️ 状态码由异常码自己声明(见 BaseExceptionInterface#getHttpStatus):
+        //    「服务端自己出问题的码」要给 500,前端才知道这错误值得退避后重试。
+        this.httpStatus = baseExceptionInterface.getHttpStatus();
     }
 
     /** 直接给码和文案(临时用;正式的错误都该走枚举) */
