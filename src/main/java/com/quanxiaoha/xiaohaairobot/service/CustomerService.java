@@ -11,6 +11,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.UploadDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.utils.PageResponse;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import org.springframework.web.multipart.MultipartFile;
@@ -84,6 +85,9 @@ public interface CustomerService {
     /**
      * 文件管理列表 —— 分页查。
      *
+     * <p>⚠️ <b>列表里有两种行</b>:知识库文件,和<b>还没合并完的上传会话</b>
+     * (大文件传到一半断了,分片还躺在磁盘上)。靠 {@code recordType} 区分。
+     *
      * @param req 查询条件(知识库 / 状态 / 页码)
      * @return 一页文件(数组)+ 翻页信息(总数 / 总页数,在信封层)
      */
@@ -111,4 +115,20 @@ public interface CustomerService {
      * @return true = 删掉了
      */
     Response<Boolean> deleteFile(MdDeleteReqVO req);
+
+    /**
+     * 删除一个<b>还没合并完的上传会话</b> —— 连同它的分片文件和分片记录一起清掉。
+     *
+     * <p>⚠️ <b>这是给「传到一半被中断」的大文件准备的</b>:用户传了一半就走了,
+     * 会话一直占着唯一索引 {@code uk_file_storage_active_md5} 的坑位
+     * (同一份文件在它过期前传不上去),分片文件还躺在磁盘上。删掉它,坑位让出来,
+     * 碎片也一并清干净 —— 用户下一次传同一份文件就能从头传。
+     *
+     * <p>⚠️ <b>已经合并进知识库的会话不走这条路</b>:那种会话的内容已经是知识库文件了,
+     * 要删得走 {@link #deleteFile}(删知识库文件),否则知识库里会留下一个没有源文件的记录。
+     *
+     * @param req 上传会话 ID
+     * @return true = 删掉了
+     */
+    Response<Boolean> deleteUpload(UploadDeleteReqVO req);
 }

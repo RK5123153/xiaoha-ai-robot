@@ -9,17 +9,23 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.dos.FileChunkInfoDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.CustomerServiceFileListMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceFileStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
+import com.quanxiaoha.xiaohaairobot.enums.FileListStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.CheckFileReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.CheckFileRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.ChunkUploadReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.ChunkUploadRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.UploadDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.support.FileChunkStore;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
@@ -119,6 +125,7 @@ class FileChunkTests {
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 session.getMapper(AiCustomerServiceFileStorageMapper.class),
                 session.getMapper(FileChunkInfoMapper.class),
+                session.getMapper(CustomerServiceFileListMapper.class),
                 new FileChunkStore(properties),
                 new MarkdownFileStore(properties),
                 VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),
@@ -747,6 +754,7 @@ class FileChunkTests {
                         outer.getMapper(AiCustomerServiceMdStorageMapper.class),
                         outer.getMapper(AiCustomerServiceFileStorageMapper.class),
                         outer.getMapper(FileChunkInfoMapper.class),
+                        outer.getMapper(CustomerServiceFileListMapper.class),
                         new FileChunkStore(properties()),
                         new MarkdownFileStore(properties()),
                         VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),
@@ -823,6 +831,210 @@ class FileChunkTests {
                 assertTrue(names.stream().noneMatch(n -> n.endsWith(".tmp")),
                         "不该留下临时文件:" + names);
             }
+        }
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // 下面这几个用例盯的是「列表里看得见上传中的会话」这件事 ——
+    // 传到一半被中断的大文件,用户得能在列表里看见它、并且能把它删掉
+    // (删掉才能把坑位让出来、把磁盘上的碎片清干净)。
+    // ────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("传到一半的上传 → 列表里有一行「上传中」,删掉它会把分片一起清干净")
+    void interruptedUploadIsListedAndCanBeDeleted() throws Exception {
+        byte[] content = content("传到一半");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        int total = split(content, chunkSize).size();
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            uploadChunk(service, md5, content, 0, total, chunkSize, "传到一半.md");
+            session.commit();
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            // ── 列表里要看得见它 ───────────────────────────────────
+            MdFileListReqVO listReq = new MdFileListReqVO();
+            listReq.setSize(100);
+            List<MdFileVO> rows = service.listFiles(listReq).getData();
+            MdFileVO uploadRow = rows.stream()
+                    .filter(r -> "upload".equals(r.getRecordType()))
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("⚠️ 列表里应该有「上传中」的那一行 —— "
+                            + "看不见的话,用户根本不知道有个上传卡在那儿"));
+            assertEquals(FileListStatusEnum.UPLOADING.getCode(), uploadRow.getStatus());
+            assertEquals("上传中", uploadRow.getStatusDesc());
+            assertEquals("传到一半.md", uploadRow.getOriginalFileName());
+            assertEquals(1, uploadRow.getUploadedChunks());
+            assertEquals(total, uploadRow.getTotalChunks());
+            assertNotNull(uploadRow.getUploadId(), "上传会话那行要带 upload_id(分片目录名)");
+
+            // 分片确实在磁盘上(下面要确认它被清掉了)
+            Path chunkDir = tempDir.resolve("chunks").resolve(uploadRow.getUploadId());
+            assertTrue(Files.isDirectory(chunkDir), "分片目录应该在那儿");
+
+            // ── 删掉它 ─────────────────────────────────────────────
+            UploadDeleteReqVO del = new UploadDeleteReqVO();
+            del.setId(uploadRow.getId());
+            assertEquals(Boolean.TRUE, service.deleteUpload(del).getData());
+            session.commit();
+
+            // 会话行没了 —— 它占着唯一索引的坑位,不走的话同一份文件再也传不上去
+            assertTrue(session.getMapper(AiCustomerServiceFileStorageMapper.class)
+                            .selectListByMd5(md5).isEmpty(),
+                    "会话行该没了 —— 不删的话它会一直占着 uk_file_storage_active_md5 的坑位");
+            // 分片记录没了
+            assertEquals(0L, session.getMapper(FileChunkInfoMapper.class)
+                    .countByFileId(uploadRow.getId()), "分片记录该清干净");
+            // 磁盘上的分片目录也没了
+            assertFalse(Files.exists(chunkDir), "磁盘上的分片目录该被删掉 —— 不删就一直占地方");
+        }
+    }
+
+    @Test
+    @DisplayName("合并完之后 → 列表里只有一行(知识库文件),会话不单独列一行")
+    void mergedUploadIsNotListedTwice() {
+        byte[] content = content("合并后");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            for (int i = 0; i < pieces.size(); i++) {
+                uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "合并后.md");
+            }
+            session.commit();
+            MergeFileRspVO merged = service.mergeFile(
+                    MergeFileReqVO.builder().fileMd5(md5).build()).getData();
+            session.commit();
+            createdMdIds.add(merged.getMdStorageId());
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            MdFileListReqVO listReq = new MdFileListReqVO();
+            listReq.setSize(100);
+            List<MdFileVO> rows = service.listFiles(listReq).getData();
+            long sameFile = rows.stream()
+                    .filter(r -> "合并后.md".equals(r.getOriginalFileName()))
+                    .count();
+            assertEquals(1, sameFile, "⚠️ 同一个文件不该出现两行(合并后的会话由知识库文件那行代表)");
+            MdFileVO row = rows.stream()
+                    .filter(r -> "合并后.md".equals(r.getOriginalFileName()))
+                    .findFirst().orElseThrow();
+            assertEquals("file", row.getRecordType());
+            assertEquals(FileListStatusEnum.PENDING.getCode(), row.getStatus());
+            assertEquals("待处理", row.getStatusDesc());
+        }
+    }
+
+    @Test
+    @DisplayName("按状态筛选 → 「上传中」筛出上传会话,「待处理」筛出知识库文件(两套码不打架)")
+    void listStatusFilterUsesUnifiedCodes() {
+        byte[] content = content("筛选");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        int total = split(content, chunkSize).size();
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            // 一个传到一半的会话
+            uploadChunk(service, md5, content, 0, total, chunkSize, "筛选.md");
+            session.commit();
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            // ── 筛「上传中」→ 只有那一条会话 ───────────────────────
+            MdFileListReqVO uploading = new MdFileListReqVO();
+            uploading.setSize(100);
+            uploading.setStatus(FileListStatusEnum.UPLOADING.getCode());
+            List<MdFileVO> uploadingRows = service.listFiles(uploading).getData();
+            assertTrue(uploadingRows.stream().allMatch(r -> "upload".equals(r.getRecordType())),
+                    "筛「上传中」不该混进知识库文件");
+            assertTrue(uploadingRows.stream().anyMatch(r -> "筛选.md".equals(r.getOriginalFileName())),
+                    "刚传的那一半应该在结果里");
+
+            // ── 筛「待处理」→ 只有知识库文件,会话不在这儿 ──────────
+            MdFileListReqVO pending = new MdFileListReqVO();
+            pending.setSize(100);
+            pending.setStatus(FileListStatusEnum.PENDING.getCode());
+            List<MdFileVO> pendingRows = service.listFiles(pending).getData();
+            assertTrue(pendingRows.stream().allMatch(r -> "file".equals(r.getRecordType())),
+                    "筛「待处理」不该混进上传会话 —— 两张表的状态码不是一回事,换算错了就会串");
+        }
+    }
+
+    @Test
+    @DisplayName("删掉知识库文件 → 这次上传留下的会话也跟着清掉(不留指向已删文件的记录)")
+    void deletingFileRemovesItsUploadSession() {
+        byte[] content = content("连坐");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            for (int i = 0; i < pieces.size(); i++) {
+                uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "连坐.md");
+            }
+            session.commit();
+            MergeFileRspVO merged = service.mergeFile(
+                    MergeFileReqVO.builder().fileMd5(md5).build()).getData();
+            session.commit();
+            createdMdIds.add(merged.getMdStorageId());
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            // 合并完了,会话还在(它记着「这份文件是这次上传合并出来的」)
+            assertFalse(session.getMapper(AiCustomerServiceFileStorageMapper.class)
+                    .selectListByMd5(md5).isEmpty(), "合并之后会话行应该还在");
+
+            // ⚠️ 只有「已完成」「失败」的文件能删 —— 先把状态改成「已完成」
+            session.getMapper(AiCustomerServiceMdStorageMapper.class).markCompleted(
+                    merged.getMdStorageId(), AiCustomerServiceMdStorageMapper.STATUS_COMPLETED, 1, 1, "stub-model");
+            session.commit();
+
+            MdDeleteReqVO del = new MdDeleteReqVO();
+            del.setId(merged.getMdStorageId());
+            assertEquals(Boolean.TRUE, service.deleteFile(del).getData());
+            session.commit();
+
+            assertNull(session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(merged.getMdStorageId()), "知识库文件该没了");
+            assertTrue(session.getMapper(AiCustomerServiceFileStorageMapper.class)
+                            .selectListByMd5(md5).isEmpty(),
+                    "⚠️ 会话行也该清掉 —— 留着就是一条「指向已删文件」的孤儿记录");
+        }
+    }
+
+    @Test
+    @DisplayName("已经合并进知识库的会话 → 不许按「删上传」删(得删知识库文件)")
+    void mergedSessionCannotBeDeletedAsUpload() {
+        byte[] content = content("已合并");
+        String md5 = md5(content);
+        int chunkSize = 64;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+            for (int i = 0; i < pieces.size(); i++) {
+                uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "已合并.md");
+            }
+            session.commit();
+            MergeFileRspVO merged = service.mergeFile(
+                    MergeFileReqVO.builder().fileMd5(md5).build()).getData();
+            session.commit();
+            createdMdIds.add(merged.getMdStorageId());
+            createdSessionIds.addAll(sessionIdsByMd5(session, md5));
+
+            Long sessionId = sessionIdsByMd5(session, md5).get(0);
+            UploadDeleteReqVO del = new UploadDeleteReqVO();
+            del.setId(sessionId);
+            BizException e = assertThrows(BizException.class, () -> service.deleteUpload(del));
+            assertEquals(ResponseCodeEnum.UPLOAD_ALREADY_MERGED.getErrorCode(), e.getErrorCode());
+            session.commit();
+
+            // ⚠️ 知识库文件还在(没被误删)
+            assertNotNull(session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(merged.getMdStorageId()), "知识库文件不该被删");
         }
     }
 }

@@ -24,7 +24,15 @@ public class MdFileListReqVO extends BasePageQuery {
     /** 知识库 ID;null = 不按知识库过滤 */
     private Long kbId;
 
-    /** 处理状态;null = 不按状态过滤 */
+    /**
+     * 处理状态 —— <b>列表统一状态码</b>(见 {@code FileListStatusEnum});
+     * null = 不按状态过滤。
+     *
+     * <p>0上传中 1待处理 2向量化中 3已完成 4失败
+     *
+     * <p>⚠️ <b>和数据库里的状态码不是一回事</b>:知识库文件表里是 0-3、
+     * 上传会话表里是 0-4,换算在 SQL 里做(见 {@code CustomerServiceFileListMapper})。
+     */
     private Integer status;
 
     /**

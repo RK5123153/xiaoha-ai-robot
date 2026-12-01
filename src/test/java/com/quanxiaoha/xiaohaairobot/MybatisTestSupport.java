@@ -8,6 +8,7 @@ import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapp
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiModelMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.CustomerServiceFileListMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -117,6 +118,7 @@ public final class MybatisTestSupport {
         configuration.addMapper(ChatMessageMapper.class);
         configuration.addMapper(AiCustomerServiceMdStorageMapper.class);
         configuration.addMapper(AiCustomerServiceFileStorageMapper.class);
+        configuration.addMapper(CustomerServiceFileListMapper.class);
         configuration.addMapper(FileChunkInfoMapper.class);
     }
 

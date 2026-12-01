@@ -14,6 +14,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.UploadDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.service.CustomerChatService;
 import com.quanxiaoha.xiaohaairobot.service.CustomerService;
 import com.quanxiaoha.xiaohaairobot.service.RagService;
@@ -113,7 +114,7 @@ public class AiCustomerServiceController {
      * <p>⚠️ <b>分片序号从 0 开始</b>:和前端切片的下标一致,差一位就会拼出坏文件。
      *
      * <p>⚠️ <b>路径为什么叫 {@code upload-chunk}</b>:这一组接口的路径都是
-     * 「<b>动词</b>(+ 宾语)」—— {@code /md/upload}、{@code /md/list}、{@code /file/check}、
+     * 「<b>动词</b>(+ 宾语)」—— {@code /md/upload}、{@code /file/list}、{@code /file/check}、
      * {@code /file/merge-chunk}。光秃秃一个 {@code /file/chunk} 是整个客服接口里
      * 唯一一个「动作位上放名词」的,读起来像「取一个分片」而不是「传一个分片」。
      * <b>一个接口只留一个路径</b>:接口文档里出现两条一模一样的路径,
@@ -179,8 +180,12 @@ public class AiCustomerServiceController {
     /**
      * 文件管理列表 —— 分页查。
      *
-     * <p>返回的每条都带处理状态(待处理/向量化中/已完成/失败),
+     * <p>返回的每条都带处理状态(上传中/待处理/向量化中/已完成/失败),
      * 前端不用再单独查一次状态接口。
+     *
+     * <p>⚠️ <b>列表里有两种行</b>:已经进了知识库的文件,和<b>还没合并完的上传会话</b>
+     * (大文件传到一半断了 —— 分片还躺在磁盘上,用户得看得见它、才可能删掉它)。
+     * 靠 {@code recordType} 区分({@code file} / {@code upload})。
      *
      * <p><b>响应形状</b>(和聊天那套游标分页一致 —— {@code data} 是本页的数组,
      * 翻页信息在信封层):
@@ -190,10 +195,16 @@ public class AiCustomerServiceController {
      * </pre>
      * 前端拿 {@code pages} 直接渲染翻页条,不用自己拿 total 除。
      *
+     * <p>⚠️ <b>路径为什么统一成 {@code /file/list}</b>:大文件分片上传那套接口
+     * ({@code /file/check}、{@code /file/upload-chunk}、{@code /file/merge-chunk})
+     * 都是 {@code /file} 打头,这几个管理接口也归到同一个前缀下 ——
+     * 一个前缀管「文件」,不用在 {@code /md} 和 {@code /file} 之间猜。
+     * <b>一个接口只留一个路径</b>(理由同 {@code /file/upload-chunk} 的说明)。
+     *
      * @param req 查询条件(知识库 / 状态 / 页码);可以不传
      * @return 一页文件 + 翻页信息
      */
-    @PostMapping("/md/list")
+    @PostMapping("/file/list")
     @Operation(summary = "查询问答文件列表", description = "页码分页;data 是本页数组,total/size/current/pages 在信封层")
     @ApiOperationLog(description = "查询问答文件列表")
     public PageResponse<MdFileVO> listFiles(
@@ -204,7 +215,7 @@ public class AiCustomerServiceController {
     /**
      * 改备注 —— 运营给文件加个说明。
      *
-     * <p>⚠️ <b>路径为什么叫 {@code /md/remark},不叫 {@code /md/update}</b>:
+     * <p>⚠️ <b>路径为什么叫 {@code /file/remark},不叫 {@code /file/update}</b>:
      * 这个接口<b>只改 remark 那一列</b>,文件内容是不可改的(要换内容只能删了重传,
      * 还得重新切分 + 向量化)。叫 {@code update} 会让人以为能改文件本身 ——
      * 接口名比教程里的宽,就是在**承诺一件它做不到的事**。
@@ -213,7 +224,7 @@ public class AiCustomerServiceController {
      * @param req 文件 ID + 新备注
      * @return true = 改到了
      */
-    @PostMapping("/md/remark")
+    @PostMapping("/file/remark")
     @Operation(summary = "修改问答文件备注", description = "只改 remark 一列")
     @ApiOperationLog(description = "修改问答文件备注")
     public Response<Boolean> updateRemark(@RequestBody @Valid MdRemarkReqVO req) {
@@ -227,14 +238,41 @@ public class AiCustomerServiceController {
      * 异步线程可能正拿着它干活,删了只会让那次向量化白跑。
      * 等它变成「已完成」或「失败」再来删。
      *
+     * <p>⚠️ <b>连同这次上传留下的分片一起清</b>:分片目录和分片记录都不该在文件删了之后还留着。
+     *
      * @param req 文件 ID
      * @return true = 删掉了
      */
-    @PostMapping("/md/delete")
+    @PostMapping("/file/delete")
     @Operation(summary = "删除问答文件", description = "物理删除:文件 + 磁盘文件 + 向量;处理中的文件不允许删除")
     @ApiOperationLog(description = "删除问答文件")
     public Response<Boolean> deleteFile(@RequestBody @Valid MdDeleteReqVO req) {
         return customerService.deleteFile(req);
+    }
+
+    /**
+     * 删除上传会话 —— <b>还没合并进知识库的那次上传</b>(大文件传到一半被中断了)。
+     *
+     * <p>⚠️ <b>为什么要单独给一个接口</b>:这种会话在知识库文件表里<b>根本没有记录</b>
+     * (文件还没合并进去),但它实打实占着两样东西:
+     * <ul>
+     *   <li>唯一索引 {@code uk_file_storage_active_md5} 的坑位 —— 它不倒,
+     *       同一份文件在它过期前就<b>传不上去</b>;</li>
+     *   <li>磁盘上的分片文件和 {@code t_file_chunk_info} 里的分片记录。</li>
+     * </ul>
+     * 删掉它,坑位让出来,碎片一并清干净 —— 用户下一次传同一份文件就能从头传。
+     *
+     * <p>⚠️ <b>已经合并进知识库的会话不走这条路</b>(返回业务异常码 20017):
+     * 那种会话的内容已经是知识库文件了,要删得走 {@code /file/delete}。
+     *
+     * @param req 上传会话 ID
+     * @return true = 删掉了
+     */
+    @PostMapping("/file/delete-upload")
+    @Operation(summary = "删除上传会话", description = "删掉没合并完的上传:会话行 + 分片记录 + 磁盘上的分片目录")
+    @ApiOperationLog(description = "删除上传会话")
+    public Response<Boolean> deleteUpload(@RequestBody @Valid UploadDeleteReqVO req) {
+        return customerService.deleteUpload(req);
     }
 
     /**

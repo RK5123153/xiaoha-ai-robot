@@ -62,6 +62,8 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     CHUNK_PARAM_INVALID("20015", "分片参数不合法"),
     /** 这一片和同一次上传里已有的分片信息对不上(总片数 / 文件大小变了) */
     CHUNK_CONFLICT("20016", "分片信息与已有上传会话不一致，请重新开始上传"),
+    /** 想删一个「已经合并进知识库」的上传会话 —— 该删的是知识库文件,不是会话 */
+    UPLOAD_ALREADY_MERGED("20017", "该上传已合并进知识库，请删除知识库文件"),
 
     ;
 

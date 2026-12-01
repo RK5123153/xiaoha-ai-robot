@@ -8,6 +8,7 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.dos.FileChunkInfoDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.CustomerServiceFileListMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceFileStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
@@ -117,6 +118,7 @@ class FileCheckTests {
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 session.getMapper(AiCustomerServiceFileStorageMapper.class),
                 session.getMapper(FileChunkInfoMapper.class),
+                session.getMapper(CustomerServiceFileListMapper.class),
                 new FileChunkStore(properties),
                 new MarkdownFileStore(properties),
                 VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),

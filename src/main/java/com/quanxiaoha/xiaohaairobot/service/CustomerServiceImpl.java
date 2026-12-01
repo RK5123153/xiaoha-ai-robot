@@ -8,6 +8,7 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.dos.FileChunkInfoDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.CustomerServiceFileListMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceFileStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
@@ -25,6 +26,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileRspVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.UploadDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.support.FileChunkStore;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import com.quanxiaoha.xiaohaairobot.utils.PageResponse;
@@ -83,6 +85,9 @@ public class CustomerServiceImpl implements CustomerService {
     /** 分片信息 Mapper —— 断点续传靠它回答「哪几片已经传过了」 */
     private final FileChunkInfoMapper chunkInfoMapper;
 
+    /** 文件列表 Mapper —— 把「知识库文件」和「没合并完的上传会话」列成一张表 */
+    private final CustomerServiceFileListMapper fileListMapper;
+
     /** 分片落盘仓库 */
     private final FileChunkStore chunkStore;
 
@@ -107,6 +112,7 @@ public class CustomerServiceImpl implements CustomerService {
     public CustomerServiceImpl(AiCustomerServiceMdStorageMapper mapper,
                                AiCustomerServiceFileStorageMapper fileStorageMapper,
                                FileChunkInfoMapper chunkInfoMapper,
+                               CustomerServiceFileListMapper fileListMapper,
                                FileChunkStore chunkStore,
                                MarkdownFileStore fileStore,
                                VectorStore vectorStore,
@@ -116,6 +122,7 @@ public class CustomerServiceImpl implements CustomerService {
         this.mapper = mapper;
         this.fileStorageMapper = fileStorageMapper;
         this.chunkInfoMapper = chunkInfoMapper;
+        this.fileListMapper = fileListMapper;
         this.chunkStore = chunkStore;
         this.fileStore = fileStore;
         this.vectorStore = vectorStore;
@@ -758,13 +765,16 @@ public class CustomerServiceImpl implements CustomerService {
         LocalDate startDate = query.getStartDate();
         LocalDate endDate = query.getEndDate();
 
-        List<AiCustomerServiceMdStorageDO> rows = mapper.listFiles(
+        // ⚠️ 列表里混着两种行(知识库文件 + 没合并完的上传会话)—— SQL 里 UNION 出来的,
+        //    状态码也已经换算成列表统一的那一套(见 FileListStatusEnum)。
+        List<MdFileVO> rows = fileListMapper.listFiles(
                 query.getKbId(), query.getStatus(), fileName, startDate, endDate, size, offset);
         // ⚠️ 总数的过滤条件必须和上面**一字不差**,否则分页条上的总数对不上
-        long total = mapper.countFiles(
+        long total = fileListMapper.countFiles(
                 query.getKbId(), query.getStatus(), fileName, startDate, endDate);
 
-        List<MdFileVO> files = rows.stream().map(MdFileVO::of).toList();
+        // 「人类可读的大小」「状态说明」不是数据库里的列,服务层补上
+        List<MdFileVO> files = rows.stream().map(MdFileVO::fillDerived).toList();
         log.info("[customer-service] 文件列表 current={} size={} fileName={} 日期=[{}, {}] 返回 {} 条(共 {} 条)",
                 current, size, fileName, startDate, endDate, files.size(), total);
         // ⚠️ 翻页信息在信封层(data 是本页的数组)—— 和游标分页(CursorResponse)一个形状,
@@ -806,14 +816,21 @@ public class CustomerServiceImpl implements CustomerService {
             throw new BizException(ResponseCodeEnum.MD_FILE_CANT_DELETE);
         }
 
-        // ── 3. 删库里的行(唯一的事实来源)─────────────────────────
+        // ── 3. 先记住「这次上传留下的会话」────────────────────────
+        //    ⚠️ **必须赶在删知识库文件之前查**:表上有外键 fk_file_storage_md
+        //       (md_storage_id → 知识库文件 id),ON DELETE SET NULL ——
+        //       知识库文件一删,会话上的 md_storage_id 就被置空了,
+        //       到时候就认不出哪条会话是这次上传留下的(只能靠 MD5 猜,会误伤别的上传)。
+        List<AiCustomerServiceFileStorageDO> uploadSessions = fileStorageMapper.selectByMdStorageId(id);
+
+        // ── 4. 删库里的行(唯一的事实来源)─────────────────────────
         int affected = mapper.deleteById(id);
         if (affected == 0) {
             // 并发:刚被别的请求删掉了
             throw new BizException(ResponseCodeEnum.MD_FILE_NOT_FOUND);
         }
 
-        // ── 4. 删向量 ────────────────────────────────────────────
+        // ── 5. 删向量 ────────────────────────────────────────────
         //    ⚠️ 顺序:先删行、再删向量。反过来(先删向量)的话,
         //    第二步失败时第一步的效果已经提交了 —— 会出现「行还在、向量没了」:
         //    文件看着是好的,检索却什么都查不到。
@@ -826,15 +843,78 @@ public class CustomerServiceImpl implements CustomerService {
         //    (框架内部有缓存,但那是别人的缓存),而且拼错了是运行期才炸。
         vectorStore.delete(new FilterExpressionBuilder().eq("mdStorageId", id).build());
 
-        // ── 5. 删磁盘上的文件 ────────────────────────────────────
+        // ── 6. 删磁盘上的文件 ────────────────────────────────────
         //    ⚠️ 磁盘上的文件是应用侧删的(数据库管不了文件系统)。
         //    删不掉也不能让整个请求失败 —— 库里已经没这行了,磁盘上留个文件只是占地方,
         //    记一条 WARN 就行。
         if (record.getFilePath() != null) {
             fileStore.delete(record.getFilePath());
         }
+
+        // ── 7. 清掉这次上传留下的会话(连同分片目录和分片记录)─────
+        //    ⚠️ 正常路径上分片在合并成功时就清过了(见 cleanupChunks),这里是兜底:
+        //    合并校验失败、或者删分片目录那一步失败(Windows 上文件正被打开就删不掉)时,
+        //    碎片会一直躺在磁盘上。文件都删了,碎片没理由还留着。
+        //    ⚠️ 只清「合并出这个文件」的那条会话(第 3 步查出来的):
+        //    同一份内容的另一次上传(传到别的知识库、或者还没合并)不归这次删除管 ——
+        //    把它删了,别人正在传的上传就断了。
+        cleanupUploadSessions(uploadSessions);
+
         log.info("[customer-service] 删除问答文件 id={} name={} status={}",
                 id, record.getOriginalFileName(), record.getStatus());
+        return Response.success(Boolean.TRUE);
+    }
+
+    /**
+     * 清掉一次上传留下的会话 —— 会话行 + 分片记录 + 磁盘上的分片目录。
+     *
+     * <p>⚠️ <b>库里的行在事务里删,磁盘上的文件等事务提交之后再删</b>:
+     * 删文件不是事务性的操作,删完再回滚的话,库里的分片记录回来了、文件却没了 ——
+     * 「文件检查」告诉前端「这片传过了」,合并时却读不到它,会话就此卡死。
+     * (和 {@link #cleanupChunks} 同一个道理。)
+     *
+     * @param sessions 要清掉的上传会话
+     */
+    private void cleanupUploadSessions(List<AiCustomerServiceFileStorageDO> sessions) {
+        for (AiCustomerServiceFileStorageDO session : sessions) {
+            // ⚠️ 先删分片记录、再删会话行:反过来的话,中途崩了会剩一条「指向不存在文件」的记录。
+            //    (分片记录那一张表上有外键 ON DELETE CASCADE,删会话行本来也会带走它们,
+            //     这里显式删一遍,是让意图写在代码里 —— 换数据库/换表结构时也不会漏。)
+            chunkInfoMapper.deleteByFileId(session.getId());
+            fileStorageMapper.deleteById(session.getId());
+            deleteChunkFilesAfterCommit(session.getUploadId());
+        }
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Response<Boolean> deleteUpload(UploadDeleteReqVO req) {
+        Long id = req.getId();
+
+        // ── 1. 找这条上传会话 ────────────────────────────────────
+        AiCustomerServiceFileStorageDO session = fileStorageMapper.selectById(id);
+        if (session == null) {
+            throw new BizException(ResponseCodeEnum.CHUNK_SESSION_NOT_FOUND);
+        }
+        // ⚠️ 已经合并进知识库的会话不走这条路:它的内容已经是知识库文件了,
+        //    只删会话的话,知识库里会留下一个没有源文件的记录。
+        //    要删得走「删知识库文件」(那条路会把会话一起清掉)。
+        if (session.getMdStorageId() != null) {
+            throw new BizException(ResponseCodeEnum.UPLOAD_ALREADY_MERGED);
+        }
+
+        // ── 2. 清分片记录 + 会话行(跟着事务一起回滚)────────────
+        //    ⚠️ 先删记录再删会话行:反过来的话,中途崩了会剩一条「指向不存在文件」的记录。
+        chunkInfoMapper.deleteByFileId(id);
+        fileStorageMapper.deleteById(id);
+
+        // ── 3. 清磁盘上的分片目录 ───────────────────────────────
+        //    ⚠️ 等事务提交之后再删 —— 理由见 cleanupMergedSession 的说明。
+        deleteChunkFilesAfterCommit(session.getUploadId());
+
+        log.info("[customer-service] 删除上传会话 id={} uploadId={} name={} 已传 {}/{} 片",
+                id, session.getUploadId(), session.getFileName(),
+                session.getUploadedChunks(), session.getTotalChunks());
         return Response.success(Boolean.TRUE);
     }
 

@@ -153,6 +153,24 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
                                                        @Param("kbId") Long kbId);
 
     /**
+     * 找出「合并出某个知识库文件」的那次上传 —— 删知识库文件时用来顺带清掉它。
+     *
+     * <p>⚠️ <b>必须在删掉知识库文件之前查</b>:表上有外键
+     * {@code fk_file_storage_md}({@code md_storage_id} → 知识库文件 id),
+     * <b>ON DELETE SET NULL</b> —— 知识库文件一删,会话上的 {@code md_storage_id}
+     * 就被置空了,再查就认不出哪条会话是这次上传留下的。
+     *
+     * @param mdStorageId 知识库文件 ID
+     * @return 对应的上传会话(一般就一条)
+     */
+    @Select("""
+            SELECT * FROM t_ai_customer_service_file_storage
+             WHERE md_storage_id = #{mdStorageId}
+               AND deleted = false
+            """)
+    List<AiCustomerServiceFileStorageDO> selectByMdStorageId(@Param("mdStorageId") long mdStorageId);
+
+    /**
      * 刷新「已传分片数」—— 按分片表里<b>实际有几片</b>算,不是自己 +1。
      *
      * <p>⚠️ <b>为什么不能自己 +1</b>:分片是<b>并行</b>上传的,两个请求同时读到

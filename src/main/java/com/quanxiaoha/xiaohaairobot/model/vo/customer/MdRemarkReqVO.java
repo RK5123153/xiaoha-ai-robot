@@ -5,7 +5,7 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
- * 改备注的入参 —— {@code POST /customer-service/md/remark}。
+ * 改备注的入参 —— {@code POST /customer-service/file/remark}。
  *
  * <p>⚠️ 备注长度限制 200 字:表上 {@code remark} 是 {@code varchar(200)},超了插入会报
  * 「value too long for type character varying(200)」—— 那是 500,不是 400。

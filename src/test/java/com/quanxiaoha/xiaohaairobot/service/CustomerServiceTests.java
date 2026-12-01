@@ -6,8 +6,10 @@ import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.CustomerServiceFileListMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
+import com.quanxiaoha.xiaohaairobot.enums.FileListStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdUploadedEvent;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
@@ -137,6 +139,7 @@ class CustomerServiceTests {
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 session.getMapper(AiCustomerServiceFileStorageMapper.class),
                 session.getMapper(FileChunkInfoMapper.class),
+                session.getMapper(CustomerServiceFileListMapper.class),
                 new FileChunkStore(properties),
                 new MarkdownFileStore(properties),
                 // ⚠️ 向量库用真的(PGvector):删文件时要靠它把这个文件的向量清掉
@@ -445,8 +448,12 @@ class CustomerServiceTests {
             MdFileVO found = files.stream()
                     .filter(f -> uploaded.getData().getId().equals(f.getId()))
                     .findFirst().orElseThrow();
-            assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), found.getStatus());
+            // ⚠️ 列表里的状态码是**列表统一的那一套**(0上传中 1待处理 2向量化中 3已完成 4失败),
+            //    不是知识库文件表里的码值(待处理是 0)—— 见 FileListStatusEnum
+            assertEquals(FileListStatusEnum.PENDING.getCode(), found.getStatus());
             assertEquals("待处理", found.getStatusDesc());
+            // 这一行是「知识库文件」,不是「上传会话」—— 前端靠它决定走哪个删除接口
+            assertEquals("file", found.getRecordType());
             // 文件大小:字节数 + 人类可读的那份,前端直接显示
             assertEquals(uploaded.getData().getFileSize(), found.getFileSize());
             assertNotNull(found.getFileSizeText(), "大小得有个人类可读的版本(比如 13.88 KB)");
