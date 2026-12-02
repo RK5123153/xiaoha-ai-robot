@@ -142,6 +142,25 @@
         </dependency>
 
         <!--
+            PDF 读取 —— 把 .pdf 问答文件读成 Document 集合(底层 Apache PDFBox)。
+            ⚠️ 按页读(一页一个文档块),再交给 Token 切分器拆长页。
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-pdf-document-reader</artifactId>
+        </dependency>
+
+        <!--
+            Word 等多种格式读取 —— 底层 Apache Tika(它带 tika-parsers-standard-package,
+            所以 .doc/.docx/.ppt/.html 这些格式都能解)。
+            ⚠️ Tika 是「整篇读」:一个文件读出一个文档块,长内容再交给 Token 切分器拆。
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-tika-document-reader</artifactId>
+        </dependency>
+
+        <!--
             PGvector 向量库 —— Spring AI 的 VectorStore 实现(检索 / upsert / 距离阈值都由它做)。
             ⚠️ 自带 pgvector 的 Java 驱动(com.pgvector:pgvector),向量列可以直接按类型绑定,
                不用再自己拼 "[0.1,0.2,...]" 这种字面量。

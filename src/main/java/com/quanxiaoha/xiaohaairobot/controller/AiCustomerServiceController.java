@@ -13,6 +13,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdReVectorizeReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.UploadDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.service.CustomerChatService;
@@ -61,22 +62,29 @@ public class AiCustomerServiceController {
     private CustomerChatService customerChatService;
 
     /**
-     * 上传 Markdown 问答文件。
+     * 上传知识库问答文件。
      *
      * <p><b>表单提交</b>({@code multipart/form-data}),文件字段名是 {@code file}。
+     *
+     * <p><b>支持的格式</b>:Markdown({@code .md} / {@code .markdown})、
+     * PDF({@code .pdf})、Word({@code .doc} / {@code .docx})、TXT({@code .txt})。
      *
      * <p>⚠️ <b>上传接口只落库,不做向量化</b>:切分 + 调 embedding 接口耗时是秒级到分钟级,
      * 放在同步请求里 HTTP 早超时了。落库时状态记「待处理」,后台轮询线程之后来领。
      *
-     * @param file 上传的 {@code .md} 文件
+     * <p>⚠️ <b>路径还叫 {@code /md/upload}</b>:那是「只支持 Markdown」时代定的,
+     *    改路径就是改接口契约(前端、Apifox 里都指着它)——
+     *    <b>一个接口只留一个路径</b>,与其留两条,不如原样保留、把说明写在文档里。
+     *
+     * @param file 上传的问答文件
      * @return 刚落库那条记录的信息(前端拿 id 去查处理状态)
      */
     @PostMapping(value = "/md/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @Operation(summary = "上传 Markdown 问答文件", description = "表单提交,字段名 file;只落库,向量化是异步的")
-    @ApiOperationLog(description = "上传 Markdown 问答文件")
-    public Response<MdUploadRspVO> uploadMarkdownFile(
+    @Operation(summary = "上传问答文件", description = "表单提交,字段名 file;支持 Markdown/PDF/Word/TXT;只落库,向量化是异步的")
+    @ApiOperationLog(description = "上传问答文件")
+    public Response<MdUploadRspVO> uploadFile(
             @RequestPart(value = "file", required = false) MultipartFile file) {
-        return customerService.uploadMarkdownFile(file);
+        return customerService.uploadFile(file);
     }
 
     /**
@@ -229,6 +237,30 @@ public class AiCustomerServiceController {
     @ApiOperationLog(description = "修改问答文件备注")
     public Response<Boolean> updateRemark(@RequestBody @Valid MdRemarkReqVO req) {
         return customerService.updateRemark(req);
+    }
+
+    /**
+     * 重新切分 + 重新向量化 —— 按<b>当前的</b>切分参数把这个文件重来一遍。
+     *
+     * <p>⚠️ <b>什么时候需要它</b>:改了 {@code app.customer-service.vectorize.*}
+     * (块大小、重叠、切分开关)之后,配置只影响<b>之后</b>上传的文件 ——
+     * 已经入库的那些,向量还是按老参数切出来的。想让新参数落到它们身上,
+     * 要么走这个接口,要么把文件删了重传(后者要把整条上传流程重走一遍)。
+     *
+     * <p>⚠️ <b>「待处理」「向量化中」的文件会拒绝</b>(业务异常码 20018):
+     * 异步线程正拿着它干活,再排一次队就是让它被处理两遍。
+     *
+     * <p>⚠️ <b>接口立刻返回,切分和向量化是异步的</b>:状态会从「已完成」
+     * 变成「待处理」→「向量化中」→「已完成」,前端照常轮询文件列表就行。
+     *
+     * @param req 文件 ID
+     * @return true = 已经重新排队了
+     */
+    @PostMapping("/file/re-vectorize")
+    @Operation(summary = "重新切分并向量化", description = "按当前切分参数重新切分 + 向量化;改了切分配置后用它把新参数落到已有文件上;异步执行")
+    @ApiOperationLog(description = "重新切分并向量化")
+    public Response<Boolean> reVectorize(@RequestBody @Valid MdReVectorizeReqVO req) {
+        return customerService.reVectorize(req);
     }
 
     /**

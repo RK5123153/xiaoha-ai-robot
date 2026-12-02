@@ -314,8 +314,44 @@ public class CustomerServiceProperties {
          * <p>⚠️ 按 token 而不是字符:embedding 模型的上限本来就是 token,
          * 而且不同语言「一个字符 = 几个 token」差得很远(中文约 1 字 1 token,英文约 4 字符 1 token)。
          * 中文知识库按 500 token ≈ 500 字,数值不用改。
+         *
+         * <p>⚠️ <b>别只追求「块越小越好」</b>:块切得太碎,答案会被拦腰截断
+         * (「Vite 4、Ant Design Vue、Tailwindcss……」这种清单被切一半,
+         * 那一半就不知道它说的是哪个项目)。而且块大小和检索效果<b>不是单调关系</b> ——
+         * 800 / 400 / 250 三档实测,排第一的距离是 0.4892 / 0.5060 / 0.4925,
+         * 并没有随着块变小而持续下降。默认值 500 是权衡过的,改之前先用自己的语料量一遍。
          */
         private int chunkTokens = 500;
+
+        /**
+         * 要不要启用 <b>Token 切分</b>(把超长的一节按 token 拆成几块)。
+         *
+         * <p>关掉之后:<b>一节 = 一块</b>,只保留按标题 / {@code ---} 的结构化切分。
+         * 那是「不做 Token 切分」的对照组 —— 拿它跟开着的时候比,
+         * 才能知道 Token 切分到底有没有帮上忙(而不是凭感觉觉得「切了总比不切强」)。
+         *
+         * <p>⚠️ <b>改这个开关要重新切分才生效</b>:已经入库的向量是按老参数切出来的,
+         * 光改配置不管用(见 {@code CustomerService#reVectorize})。
+         */
+        private boolean tokenSplitEnabled = true;
+
+        /**
+         * 块内按标点截断时,允许的最小块字符数 —— <b>0 = 按 {@link #chunkTokens} 自动折半</b>。
+         *
+         * <p>⚠️ <b>这个值和块大小的单位对不上,是最容易踩的坑</b>:
+         * 框架的 {@code TokenTextSplitter} 里,块的大小按 <b>token</b> 算,
+         * 而这个阈值按 <b>字符</b> 算 —— 框架的默认阈值是 350 字符。
+         * 块比阈值还短的时候(比如把 chunk-tokens 调到 250),
+         * 框架<b>根本不会在标点处断</b>,只能按 token 的硬边界切开 ——
+         * 「Vite 4、Ant Design Vue、Tailwindcss……」这种清单就被拦腰截断了。
+         *
+         * <p>所以默认让它跟着块大小走(折半):块还没攒到半个块长之前不许切,
+         * 之后优先切在最近的标点上。
+         *
+         * <p>⚠️ 手动配的话<b>最多只能让切分更碎</b>:代码里会把它夹到「半个块大小」,
+         * 配得再大也不会生效 —— 那样标点截断就静默失效了(不报错,只是块被切得越来越生硬)。
+         */
+        private int minChunkSizeChars = 0;
 
         /**
          * 相邻 chunk 的重叠字符数。
@@ -440,6 +476,22 @@ public class CustomerServiceProperties {
 
         public void setChunkTokens(int chunkTokens) {
             this.chunkTokens = chunkTokens;
+        }
+
+        public boolean isTokenSplitEnabled() {
+            return tokenSplitEnabled;
+        }
+
+        public void setTokenSplitEnabled(boolean tokenSplitEnabled) {
+            this.tokenSplitEnabled = tokenSplitEnabled;
+        }
+
+        public int getMinChunkSizeChars() {
+            return minChunkSizeChars;
+        }
+
+        public void setMinChunkSizeChars(int minChunkSizeChars) {
+            this.minChunkSizeChars = minChunkSizeChars;
         }
 
         public int getChunkOverlapChars() {

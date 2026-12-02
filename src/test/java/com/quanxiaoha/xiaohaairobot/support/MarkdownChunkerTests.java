@@ -32,6 +32,17 @@ class MarkdownChunkerTests {
         return new MarkdownChunker(properties);
     }
 
+    /** 造一个切块器(能指定「标点截断的最小字符数」) */
+    private static MarkdownChunker chunker(int chunkTokens, int overlapChars, int minChars, int minChunkSizeChars) {
+        CustomerServiceProperties properties = new CustomerServiceProperties();
+        CustomerServiceProperties.Vectorize config = properties.getVectorize();
+        config.setChunkTokens(chunkTokens);
+        config.setChunkOverlapChars(overlapChars);
+        config.setMinChunkChars(minChars);
+        config.setMinChunkSizeChars(minChunkSizeChars);
+        return new MarkdownChunker(properties);
+    }
+
     /** 解析 + 切块(真实链路:reader → chunker) */
     private static List<MarkdownChunker.Chunk> chunk(MarkdownChunker chunker, String markdown) {
         return chunker.chunk(new MarkdownReader().loadMarkdown(markdown, Map.of()));
@@ -42,6 +53,23 @@ class MarkdownChunkerTests {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < sentences; i++) {
             sb.append("句子").append(i).append('。');
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 造一节<b>长短不一的</b>内容。
+     *
+     * <p>⚠️ <b>为什么要长短不一</b>:句子等长时,块的硬边界(按 token 数切)有可能刚好落在
+     * 句号后面 —— 那时块尾本来就是「。」,断言「块尾落在标点上」就<b>恒真</b>,
+     * 测不出「标点截断到底有没有生效」。句子长短交错,边界落在句子中间的概率就高得多。
+     */
+    private static String longBodyVarying(int sentences) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sentences; i++) {
+            sb.append("第").append(i).append("个知识点讲了");
+            sb.append("细节".repeat(i % 7 + 1));
+            sb.append('。');
         }
         return sb.toString();
     }
@@ -202,6 +230,65 @@ class MarkdownChunkerTests {
         assertTrue(chunks.get(0).content().contains("怎么退款"));
         assertTrue(chunks.get(1).content().contains("支持发票"));
         assertFalse(chunks.get(0).content().contains("支持发票"), "两块不该互相掺杂");
+    }
+
+    @Test
+    @DisplayName("标点截断的阈值跟着块大小走 → 块比框架默认的 350 字符还短时,块尾也落在标点上")
+    void punctuationThresholdFollowsChunkSize() {
+        // ⚠️ 框架的默认阈值是 350 **字符**,而块的大小是按 **token** 算的 —— 单位对不上。
+        //    块只有 120 token(中文约 120~180 字符)时,「最后一个标点的位置 > 350」
+        //    永远不成立,框架根本不会在标点处断,只能按 token 的硬边界切 ——
+        //    「Vite 4、Ant Design Vue、Tailwindcss…」这种清单就被拦腰截断了。
+        //    阈值跟着块大小走(折半)之后,标点截断才是活的。
+        MarkdownChunker chunker = chunker(120, 0, 0);
+        String markdown = "## 长章节\n\n" + longBodyVarying(40) + "\n";
+
+        List<MarkdownChunker.Chunk> chunks = chunk(chunker, markdown);
+        assertTrue(chunks.size() >= 2, "内容够长,应该被拆成多片");
+
+        // 每一块(最后一块除外 —— 尾巴是原文的结尾,不一定落在标点上)都该断在句号上
+        for (int i = 0; i < chunks.size() - 1; i++) {
+            String content = chunks.get(i).content();
+            String tail = content.substring(Math.max(0, content.length() - 10));
+            assertTrue(content.endsWith("。"),
+                    "第 " + i + " 块应该断在句号上,实际结尾是:" + tail);
+        }
+    }
+
+    @Test
+    @DisplayName("标点阈值配得比半个块还大 → 被夹住(不然标点截断直接失效,而且不报错)")
+    void oversizedPunctuationThresholdIsClamped() {
+        // ⚠️ 配一个比块还大的阈值 = 标点截断静默失效(切出来的块全是硬切出来的半截)。
+        //    静默失效最难查,所以代码里把它夹住 —— 夹完的效果是「照旧在标点处断」。
+        MarkdownChunker chunker = chunker(120, 0, 0, 350);
+        String markdown = "## 长章节\n\n" + longBodyVarying(40) + "\n";
+
+        List<MarkdownChunker.Chunk> chunks = chunk(chunker, markdown);
+        assertTrue(chunks.size() >= 2, "内容够长,应该被拆成多片");
+
+        for (int i = 0; i < chunks.size() - 1; i++) {
+            String content = chunks.get(i).content();
+            String tail = content.substring(Math.max(0, content.length() - 10));
+            assertTrue(content.endsWith("。"),
+                    "第 " + i + " 块应该断在句号上,实际结尾是:" + tail);
+        }
+    }
+
+    @Test
+    @DisplayName("关掉 Token 切分 → 一节 = 一块(「不切分」的对照组)")
+    void tokenSplitDisabledKeepsSectionWhole() {
+        // ⚠️ 关掉切分是留着做对比的:「一节里混着好几个话题」时,一块的向量跟哪个话题都不像。
+        //    有了这个开关,「切 / 不切」两组的检索结果才能拿来比一比 ——
+        //    而不是凭感觉觉得「切了总比不切强」(教程实测:块切得太碎反而更差)。
+        CustomerServiceProperties properties = new CustomerServiceProperties();
+        properties.getVectorize().setTokenSplitEnabled(false);
+        MarkdownChunker chunker = new MarkdownChunker(properties);
+
+        String markdown = "## 长章节\n\n" + longBody(40) + "\n";
+        List<MarkdownChunker.Chunk> chunks = chunk(chunker, markdown);
+
+        assertEquals(1, chunks.size(), "关掉切分后,一整节就是一块");
+        assertTrue(chunks.get(0).content().contains("句子39。"), "内容不能丢");
     }
 
     @Test

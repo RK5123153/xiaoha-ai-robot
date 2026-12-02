@@ -13,7 +13,7 @@ import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceFileStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
-import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdUploadedEvent;
+import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdReadyEvent;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.CheckFileReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.CheckFileRspVO;
@@ -23,11 +23,13 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdReVectorizeReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.UploadDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.support.FileChunkStore;
+import com.quanxiaoha.xiaohaairobot.support.KnowledgeFileType;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import com.quanxiaoha.xiaohaairobot.utils.PageResponse;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
@@ -53,9 +55,12 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * AI 智能客服业务实现 —— Markdown 问答文件的上传。
+ * AI 智能客服业务实现 —— 知识库问答文件的上传。
  *
  * <p>处理链路:校验 → 落盘(顺带算 hash、判二进制)→ 判重 → 入库 → 发布「上传完成」事件。
+ *
+ * <p>⚠️ <b>支持的格式不止 Markdown</b>:Markdown / PDF / Word / TXT 都收,
+ * 白名单统一在 {@link KnowledgeFileType} 里(上传、落盘、读取三处都以它为准)。
  *
  * <p>⚠️ <b>落盘和入库之间有回滚</b>:入库失败要把刚写的文件删掉,反之亦然。
  * 两边对不上(有文件没记录 / 有记录没文件)都是「谁也管不着」的孤儿数据 ——
@@ -64,9 +69,6 @@ import java.util.regex.Pattern;
 @Service
 @Slf4j
 public class CustomerServiceImpl implements CustomerService {
-
-    /** 允许的扩展名(小写,不含点)—— 只认 Markdown */
-    private static final String MARKDOWN_EXTENSION = "md";
 
     /**
      * MD5 的格式 —— 32 位十六进制。
@@ -133,7 +135,7 @@ public class CustomerServiceImpl implements CustomerService {
     }
 
     @Override
-    public Response<MdUploadRspVO> uploadMarkdownFile(MultipartFile file) {
+    public Response<MdUploadRspVO> uploadFile(MultipartFile file) {
         // ── 1. 校验 ──────────────────────────────────────────────
         if (file == null || file.isEmpty()) {
             throw new BizException(ResponseCodeEnum.UPLOAD_FILE_EMPTY);
@@ -143,28 +145,36 @@ public class CustomerServiceImpl implements CustomerService {
         if (StrUtil.isBlank(originalFileName)) {
             throw new BizException(ResponseCodeEnum.UPLOAD_FILE_EMPTY);
         }
-        if (!isMarkdown(originalFileName)) {
-            throw new BizException(ResponseCodeEnum.ONLY_SUPPORT_MARKDOWN);
-        }
+        // ⚠️ 格式白名单只看扩展名(Markdown / PDF / Word / TXT)——
+        //    内容对不对得上,落盘之后按文件头再核一道(见下面)
+        KnowledgeFileType fileType = requireSupportedType(originalFileName);
         long fileSize = file.getSize();
         if (fileSize > maxFileSize) {
             throw new BizException(ResponseCodeEnum.UPLOAD_FILE_TOO_LARGE);
         }
 
         // ── 2. 落盘(一次读盘:算 SHA-256 + 判二进制 + 写文件)────────
-        MarkdownFileStore.StoredMarkdown stored;
+        MarkdownFileStore.StoredFile stored;
         try {
-            stored = fileStore.store(file);
+            stored = fileStore.store(file, fileType.primaryExtension());
         } catch (IOException e) {
-            log.error("[customer-service] Markdown 文件落盘失败:{}", originalFileName, e);
+            log.error("[customer-service] 问答文件落盘失败:{}", originalFileName, e);
             throw new BizException(ResponseCodeEnum.UPLOAD_FILE_FAILED);
         }
 
-        // ⚠️ 内容不是文本(把二进制改了个 .md 后缀传上来的)—— 刚写的文件得删掉,
-        //    不然知识库目录里躺着一个谁也用不了的二进制文件。
-        if (!stored.textLike()) {
+        // ⚠️ 内容和扩展名对不上(把 .docx 改名成 .pdf 传上来)—— 刚写的文件得删掉,
+        //    不然知识库目录里躺着一个谁也解不开的坏文件。
+        if (!fileType.contentMatches(stored.head())) {
             fileStore.delete(stored.relativePath());
-            throw new BizException(ResponseCodeEnum.MD_FILE_NOT_TEXT);
+            log.warn("[customer-service] 文件内容和扩展名对不上:{} (按 {} 解析)", originalFileName, fileType);
+            throw new BizException(ResponseCodeEnum.FILE_CONTENT_MISMATCH);
+        }
+
+        // ⚠️ 文本格式的内容不是文本(把二进制改了个 .md/.txt 后缀传上来的)——
+        //    PDF / Word 本身就是二进制,那道检查只对文本格式有意义。
+        if (fileType.isTextBased() && !stored.textLike()) {
+            fileStore.delete(stored.relativePath());
+            throw new BizException(ResponseCodeEnum.FILE_NOT_TEXT);
         }
 
         // ── 3. 判重(按内容 hash,不是按文件名)────────────────────
@@ -174,7 +184,7 @@ public class CustomerServiceImpl implements CustomerService {
         AiCustomerServiceMdStorageDO duplicated = mapper.selectByFileHash(stored.sha256());
         if (duplicated != null) {
             fileStore.delete(stored.relativePath());
-            log.warn("[customer-service] Markdown 文件重复上传,已拒:{} (已有记录 id={})",
+            log.warn("[customer-service] 问答文件重复上传,已拒:{} (已有记录 id={})",
                     originalFileName, duplicated.getId());
             throw new BizException(ResponseCodeEnum.MD_FILE_DUPLICATED);
         }
@@ -205,37 +215,37 @@ public class CustomerServiceImpl implements CustomerService {
         } catch (RuntimeException e) {
             // ⚠️ 入库失败 → 把刚写的文件删掉,别留孤儿文件
             fileStore.delete(stored.relativePath());
-            log.error("[customer-service] Markdown 文件入库失败:{}", originalFileName, e);
+            log.error("[customer-service] 问答文件入库失败:{}", originalFileName, e);
             throw new BizException(ResponseCodeEnum.UPLOAD_FILE_FAILED);
         }
 
-        log.info("[customer-service] Markdown 问答文件上传成功:{} -> {} ({} 字节, id={})",
-                originalFileName, stored.relativePath(), stored.size(), record.getId());
+        log.info("[customer-service] 问答文件上传成功:{} ({} 格式) -> {} ({} 字节, id={})",
+                originalFileName, fileType, stored.relativePath(), stored.size(), record.getId());
 
-        // ── 5. 发布「上传完成」事件 ──────────────────────────────
+        // ── 5. 发布「文件已就绪」事件 ────────────────────────────
         //    ⚠️ 上传接口只负责「报告事实」,不负责「处理」:
-        //    向量化由订阅方在自己的线程上做(见 AiCustomerServiceMdUploadedListener),
+        //    向量化由订阅方在自己的线程上做(见 AiCustomerServiceMdReadyListener),
         //    上传请求不会被调 embedding 接口的耗时拖住。
-        publishUploadedEvent(record);
+        publishReadyEvent(record);
 
         return Response.success(MdUploadRspVO.of(record));
     }
 
     /**
-     * 发布「文件上传完成」事件。
+     * 发布「文件已就绪」事件 —— 订阅者会去切分 + 向量化。
      *
      * <p>⚠️ <b>发事件失败不能让上传失败</b>:文件已经落盘入库了(状态「待处理」),
      * 用户该拿到的响应一个都不能少。事件只是<b>快车道</b>——
      * 真丢了,轮询线程下一轮也会把这份文件领走(见 {@code MdVectorizeService#poll})。
      *
-     * @param record 刚落库的记录
+     * @param record 已就绪的记录
      */
-    private void publishUploadedEvent(AiCustomerServiceMdStorageDO record) {
+    private void publishReadyEvent(AiCustomerServiceMdStorageDO record) {
         try {
-            eventPublisher.publishEvent(new AiCustomerServiceMdUploadedEvent(
+            eventPublisher.publishEvent(new AiCustomerServiceMdReadyEvent(
                     record.getId(), record.getFilePath(), record.getOriginalFileName()));
         } catch (RuntimeException e) {
-            log.warn("[customer-service] 发布上传事件失败(id={}),上传本身不受影响,交给轮询兜底:{}",
+            log.warn("[customer-service] 发布就绪事件失败(id={}),文件本身不受影响,交给轮询兜底:{}",
                     record.getId(), e.getMessage());
         }
     }
@@ -348,9 +358,10 @@ public class CustomerServiceImpl implements CustomerService {
         if (fileName == null) {
             throw new BizException(ResponseCodeEnum.CHUNK_PARAM_INVALID);
         }
-        if (!isMarkdown(fileName)) {
-            throw new BizException(ResponseCodeEnum.ONLY_SUPPORT_MARKDOWN);
-        }
+        // ⚠️ 格式白名单和整文件上传是同一套:分片上传只是把「传」拆成了几片,
+        //    拼出来的还是同一个文件 —— 两边的准入标准必须一致,
+        //    不然就会出现「分片能传、合并后却不是知识库能读的文件」。
+        requireSupportedType(fileName);
         Long kbId = req.getKbId();
 
         // ── 2. 找 / 建上传会话 ──────────────────────────────────
@@ -554,12 +565,15 @@ public class CustomerServiceImpl implements CustomerService {
         }
 
         // ── 3. 拼起来 ────────────────────────────────────────────
+        //    ⚠️ 格式取会话上记的那个(建会话时按文件名定的):
+        //    拼出来的文件要和用户传的是同一个格式,不然落盘后缀和内容对不上。
+        KnowledgeFileType fileType = requireSupportedType(session.getFileName());
         List<Path> chunkPaths = chunks.stream().map(c -> chunkStore.resolve(c.getChunkPath())).toList();
-        MarkdownFileStore.StoredMarkdown stored;
+        MarkdownFileStore.StoredFile stored;
         try {
             // ⚠️ 顺序不能乱:chunks 是按 chunk_number 升序查出来的,拼错顺序会拼出一份
             //    「每段都对、整体是乱的」文件。
-            stored = fileStore.storeChunks(chunkPaths);
+            stored = fileStore.storeChunks(chunkPaths, fileType.primaryExtension());
         } catch (IOException e) {
             log.error("[customer-service] 分片合并失败:md5={}", fileMd5, e);
             throw new BizException(ResponseCodeEnum.CHUNK_MERGE_FAILED);
@@ -582,10 +596,14 @@ public class CustomerServiceImpl implements CustomerService {
                     fileMd5, fileMd5, session.getFileSize(), stored.md5(), stored.size());
             throw new BizException(ResponseCodeEnum.CHUNK_CHECKSUM_MISMATCH);
         }
-        // ⚠️ 拼出来的东西不是文本(把二进制改了个 .md 后缀传上来的)—— 和整文件上传一个待遇
-        if (!stored.textLike()) {
+        // ⚠️ 内容和扩展名对不上 / 文本格式的内容不是文本 —— 和整文件上传一个待遇
+        if (!fileType.contentMatches(stored.head())) {
             fileStore.delete(stored.relativePath());
-            throw new BizException(ResponseCodeEnum.MD_FILE_NOT_TEXT);
+            throw new BizException(ResponseCodeEnum.FILE_CONTENT_MISMATCH);
+        }
+        if (fileType.isTextBased() && !stored.textLike()) {
+            fileStore.delete(stored.relativePath());
+            throw new BizException(ResponseCodeEnum.FILE_NOT_TEXT);
         }
 
         // ── 5. 判重:库里已经有同一份内容了吗 ────────────────────
@@ -639,10 +657,10 @@ public class CustomerServiceImpl implements CustomerService {
         // ── 8. 清分片(文件已经拼好了,碎片没用了)──────────────────
         cleanupChunks(session);
 
-        // ── 9. 发「上传完成」事件 → 触发向量化 ───────────────────
+        // ── 9. 发「文件已就绪」事件 → 触发向量化 ──────────────────
         log.info("[customer-service] 合并完成:md5={} -> 知识库文件 id={}({} 字节)",
                 fileMd5, record.getId(), record.getFileSize());
-        publishUploadedEvent(record);
+        publishReadyEvent(record);
 
         return Response.success(mergeResult(record, false));
     }
@@ -796,6 +814,50 @@ public class CustomerServiceImpl implements CustomerService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    public Response<Boolean> reVectorize(MdReVectorizeReqVO req) {
+        Long id = req.getId();
+
+        // ── 1. 查文件记录 ────────────────────────────────────────
+        AiCustomerServiceMdStorageDO record = mapper.selectById(id);
+        if (record == null) {
+            throw new BizException(ResponseCodeEnum.MD_FILE_NOT_FOUND);
+        }
+
+        // ── 2. 状态闸门:处理中的文件不许重建 ──────────────────────
+        //    ⚠️ 和删除是同一个道理:「待处理」「向量化中」说明异步线程正拿着它干活。
+        //       这时候再打回「待处理」,它就会被处理两遍 ——
+        //       embedding 接口照收钱,向量表里还会多出一份重复的向量。
+        AiCustomerServiceMdStatusEnum status = AiCustomerServiceMdStatusEnum.of(record.getStatus());
+        if (status == null || status.isProcessing()) {
+            throw new BizException(ResponseCodeEnum.MD_FILE_CANT_RE_VECTOR);
+        }
+
+        // ── 3. 打回「待处理」─────────────────────────────────────
+        //    ⚠️ 这一步同时把 chunk_count / vector_count / error_msg 清了:
+        //       那三列说的是「上一次处理的结果」,重来一遍之前它们是过期的。
+        int reset = mapper.resetToPending(id,
+                AiCustomerServiceMdStorageMapper.STATUS_PENDING,
+                AiCustomerServiceMdStorageMapper.STATUS_COMPLETED,
+                AiCustomerServiceMdStorageMapper.STATUS_FAILED);
+        if (reset == 0) {
+            // 并发:刚被别人领走了(状态已经变成「处理中」)
+            throw new BizException(ResponseCodeEnum.MD_FILE_CANT_RE_VECTOR);
+        }
+
+        // ── 4. 发事件 → 订阅者异步领走它,重新切分 + 重新向量化 ──
+        //    ⚠️ 事件是<b>快车道</b>:它把等待从「轮询间隔(默认 15 秒)」压到几乎为零。
+        //       真丢了也不怕:文件在库里是「待处理」,轮询线程下一轮自然会把它领走。
+        //    ⚠️ 旧的向量会被清掉(见 MdVectorizeService#vectorize)——
+        //       不清的话,老切法多出来的那几块会永远留在向量表里,
+        //       照样被检索到、照样被当成引用出处给用户看。
+        publishReadyEvent(record);
+
+        log.info("[customer-service] 重新切分排队: id={}, name={}", id, record.getOriginalFileName());
+        return Response.success(Boolean.TRUE);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
     public Response<Boolean> deleteFile(MdDeleteReqVO req) {
         Long id = req.getId();
 
@@ -919,13 +981,22 @@ public class CustomerServiceImpl implements CustomerService {
     }
 
     /**
-     * 是不是 Markdown 文件 —— 只看扩展名。
+     * 校验文件格式 —— 知识库只收白名单里的那几种。
      *
-     * <p>⚠️ <b>不看 Content-Type</b>:浏览器对 {@code .md} 的 MIME 类型五花八门
-     * ({@code text/markdown}、{@code text/plain}、{@code application/octet-stream} 都见过),
-     * 拿它当判据会把正常的上传拦下来。是不是二进制由 {@link MarkdownFileStore} 按内容判定。
+     * <p>⚠️ <b>只看扩展名</b>:不看 Content-Type —— 浏览器对同一个后缀给的 MIME 类型
+     * 五花八门({@code .md} 见过 {@code text/markdown}、{@code text/plain}、
+     * {@code application/octet-stream}),拿它当判据会把正常的上传拦下来。
+     * 内容对不对得上,落盘之后按文件头再核一道(见 {@link KnowledgeFileType#contentMatches})。
+     *
+     * @param fileName 原始文件名
+     * @return 文件格式
+     * @throws BizException 格式不在白名单里
      */
-    private static boolean isMarkdown(String fileName) {
-        return MARKDOWN_EXTENSION.equalsIgnoreCase(FileUtil.extName(fileName));
+    private static KnowledgeFileType requireSupportedType(String fileName) {
+        KnowledgeFileType type = KnowledgeFileType.of(fileName);
+        if (type == null) {
+            throw new BizException(ResponseCodeEnum.UNSUPPORTED_FILE_TYPE);
+        }
+        return type;
     }
 }

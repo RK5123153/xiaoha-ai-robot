@@ -37,7 +37,7 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     // ──────────── AI 智能客服(Markdown 问答文件)────────────
     /** 上传文件为空(没传文件,或者传了个 0 字节的) */
     UPLOAD_FILE_EMPTY("20003", "上传文件不能为空"),
-    /** 文件类型不对(不是 .md 后缀) */
+    /** 文件类型不对(不是 .md 后缀)—— ⚠️ 已废弃:现在支持多格式,见 {@link #UNSUPPORTED_FILE_TYPE} */
     ONLY_SUPPORT_MARKDOWN("20004", "仅支持 Markdown 文件（.md 后缀）"),
     /** 落盘或入库失败(IO 异常 / 数据库异常) */
     UPLOAD_FILE_FAILED("20005", "文件上传失败", HttpStatus.INTERNAL_SERVER_ERROR),
@@ -45,7 +45,7 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     UPLOAD_FILE_TOO_LARGE("20006", "文件超过大小上限"),
     /** 同样的文件已经传过了(按内容 SHA-256 判重) */
     MD_FILE_DUPLICATED("20007", "该 Markdown 文件已上传过，无需重复上传"),
-    /** 文件内容不是文本(把二进制改了个 .md 后缀传上来的) */
+    /** 文件内容不是文本(把二进制改了个 .md 后缀传上来的)—— ⚠️ 已废弃:见 {@link #FILE_NOT_TEXT} */
     MD_FILE_NOT_TEXT("20008", "文件内容不是文本，只接受 Markdown 文件"),
     /** 问答文件不存在(改备注 / 删除时找不到) */
     MD_FILE_NOT_FOUND("20009", "问答文件不存在"),
@@ -67,6 +67,14 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     CHUNK_CONFLICT("20016", "分片信息与已有上传会话不一致，请重新开始上传"),
     /** 想删一个「已经合并进知识库」的上传会话 —— 该删的是知识库文件,不是会话 */
     UPLOAD_ALREADY_MERGED("20017", "该上传已合并进知识库，请删除知识库文件"),
+    /** 问答文件正在处理中 —— 这种状态不允许重建向量(会被处理两遍) */
+    MD_FILE_CANT_RE_VECTOR("20018", "文件正在处理中，请等处理结束后再重新切分"),
+    /** 文件格式不支持(知识库现在收 Markdown / PDF / Word / TXT) */
+    UNSUPPORTED_FILE_TYPE("20019", "不支持的文件格式，仅支持 Markdown（.md）、PDF（.pdf）、Word（.doc/.docx）、TXT（.txt）"),
+    /** 文件内容和扩展名对不上(比如把 .docx 改名成 .pdf 传上来) */
+    FILE_CONTENT_MISMATCH("20020", "文件内容和扩展名对不上，请确认文件格式"),
+    /** 文本格式(.md/.txt)的内容不是文本 —— 把二进制改个后缀传上来了 */
+    FILE_NOT_TEXT("20021", "文件内容不是文本，请确认文件格式"),
 
     ;
 

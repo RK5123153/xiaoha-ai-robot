@@ -1,7 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.event.listener;
 
 import com.quanxiaoha.xiaohaairobot.config.TaskExecutorConfig;
-import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdUploadedEvent;
+import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdReadyEvent;
 import com.quanxiaoha.xiaohaairobot.service.MdVectorizeService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
@@ -10,11 +10,11 @@ import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 /**
- * 「文件上传完成」事件的订阅者 —— 收到就把这个文件送去向量化。
+ * 「知识库文件已就绪」事件的订阅者 —— 收到就去切分 + 向量化。
  *
  * <p>⚠️ <b>这里只做一件事:把事件转交给 {@link MdVectorizeService}</b>。
  * 切块、调 embedding、写向量那一整套都在 service 里 —— 订阅者不碰业务,
- * 换句话说,「上传完要干什么」这件事以后要改,改 service 就行,不用动事件和发布方。
+ * 换句话说,「文件就绪之后要干什么」这件事以后要改,改 service 就行,不用动事件和发布方。
  *
  * <p>⚠️ <b>用 {@code @TransactionalEventListener(AFTER_COMMIT)} 而不是裸的 {@code @EventListener}</b>:
  * 裸的监听器在<b>发布事件的那一刻</b>就触发,而事件里带的是「刚落库的文件」——
@@ -31,24 +31,24 @@ import org.springframework.transaction.event.TransactionalEventListener;
  */
 @Component
 @Slf4j
-public class AiCustomerServiceMdUploadedListener {
+public class AiCustomerServiceMdReadyListener {
 
     /** 向量化服务 */
     private final MdVectorizeService vectorizeService;
 
-    public AiCustomerServiceMdUploadedListener(MdVectorizeService vectorizeService) {
+    public AiCustomerServiceMdReadyListener(MdVectorizeService vectorizeService) {
         this.vectorizeService = vectorizeService;
     }
 
     /**
-     * 收到「文件上传完成」→ 去向量化。
+     * 收到「文件已就绪」→ 去切分 + 向量化。
      *
-     * @param event 上传事件
+     * @param event 就绪事件
      */
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     @Async(TaskExecutorConfig.MD_VECTORIZE_EXECUTOR)
-    public void onMdUploaded(AiCustomerServiceMdUploadedEvent event) {
-        log.info("[md-event] 收到上传事件: id={}, 文件={}, 路径={}",
+    public void onMdReady(AiCustomerServiceMdReadyEvent event) {
+        log.info("[md-event] 收到就绪事件: id={}, 文件={}, 路径={}",
                 event.mdStorageId(), event.originalFileName(), event.filePath());
         vectorizeService.vectorizeById(event.mdStorageId());
     }

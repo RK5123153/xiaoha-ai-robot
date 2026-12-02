@@ -213,6 +213,39 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
                         @Param("staleSeconds") long staleSeconds);
 
     /**
+     * 把文件打回「待处理」—— 改了切分参数之后,让它按新参数重新切一遍、重新向量化。
+     *
+     * <p>⚠️ <b>只放行「已完成」「失败」的文件</b>:「待处理」「向量化中」说明异步线程
+     * 正拿着它干活(或者马上就有人去领它),这时候再打回「待处理」就是让它被处理两遍 ——
+     * embedding 接口照收钱,向量表里还会多出一份重复的向量。
+     *
+     * <p>⚠️ <b>顺手把块数 / 向量数 / 错误信息清掉</b>:这三列说的是「上一次处理的结果」,
+     * 重来一遍之前它们是过期的 —— 留着的话前端会看到「已完成、20 块」,
+     * 而实际正在重新切。
+     *
+     * @param mdStorageId     文件 ID
+     * @param pendingStatus   待处理的码值
+     * @param completedStatus 已完成的码值
+     * @param failedStatus    失败的码值
+     * @return 影响行数(0 = 文件不存在,或者正处在「处理中」)
+     */
+    @Update("""
+            UPDATE t_ai_customer_service_md_storage
+               SET status = #{pendingStatus},
+                   chunk_count = 0,
+                   vector_count = 0,
+                   error_msg = NULL,
+                   update_time = now()
+             WHERE id = #{mdStorageId}
+               AND status IN (#{completedStatus}, #{failedStatus})
+               AND deleted = false
+            """)
+    int resetToPending(@Param("mdStorageId") long mdStorageId,
+                        @Param("pendingStatus") int pendingStatus,
+                        @Param("completedStatus") int completedStatus,
+                        @Param("failedStatus") int failedStatus);
+
+    /**
      * 文件还在不在 —— 处理期间可能被人删掉了。
      *
      * <p>⚠️ <b>必须带 {@code flushCache = TRUE}</b>:MyBatis 的一级缓存(见 {@link #claimPending})

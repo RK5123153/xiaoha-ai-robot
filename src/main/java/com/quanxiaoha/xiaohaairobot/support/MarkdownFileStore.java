@@ -21,10 +21,16 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Markdown 问答文件的落盘仓库 —— 上传的 {@code .md} 文件存在这儿。
+ * 知识库问答文件的落盘仓库 —— 上传的问答文件存在这儿
+ * (现在支持 Markdown / PDF / Word / TXT,见 {@link KnowledgeFileType})。
  *
  * <p>和 {@link GeneratedMediaStore}(存文生图/音频/视频的产物)是一对:那边存的是厂商生成的产物,
  * 这边存的是运营上传的源文件。
+ *
+ * <p>⚠️ <b>类名还叫「Markdown」是有原因的</b>:它存的是
+ * {@code t_ai_customer_service_md_storage} 这张表对应的文件,表名、配置项
+ * ({@code app.customer-service.md-storage-path})都是「md」时代定的 —— 改名要连着
+ * 表和配置一起改,不值当。类名留着,职责已经泛化了。
  *
  * <p>⚠️ <b>落盘的文件名是服务端生成的 UUID,不含用户输入的任何字符</b>:
  * 原始文件名是用户可控的(可能带 {@code ../} 或路径分隔符),把它拼进落盘路径就是路径穿越漏洞。
@@ -63,15 +69,17 @@ public class MarkdownFileStore {
     /**
      * 落盘结果。
      *
-     * @param newFileName  磁盘上的文件名(UUID + {@code .md})
+     * @param newFileName  磁盘上的文件名(UUID + 扩展名)
      * @param relativePath 相对存储根目录的路径(库里 {@code file_path} 存的就是它)
      * @param size         文件字节数
      * @param sha256       内容 SHA-256(十六进制小写)
      * @param md5          内容 MD5(十六进制小写)—— 秒传/断点续传要用
      * @param textLike     内容是不是像文本(false = 整个文件里有 NUL 字节,或控制字符占比超阈值 → 多半是二进制)
+     * @param head         文件头若干字节 —— 用来核对「内容和扩展名对不对得上」
+     *                     (见 {@link KnowledgeFileType#contentMatches(byte[])})
      */
-    public record StoredMarkdown(String newFileName, String relativePath, long size, String sha256,
-                                  String md5, boolean textLike) {
+    public record StoredFile(String newFileName, String relativePath, long size, String sha256,
+                              String md5, boolean textLike, byte[] head) {
     }
 
     /**
@@ -80,13 +88,14 @@ public class MarkdownFileStore {
      * <p>⚠️ <b>为什么不先 {@code getBytes()} 再处理</b>:一个 10MB 的文件读进内存就是 10MB 的堆占用,
      * 而且要读两遍(一遍算 hash、一遍落盘)。这里边读边算边写,内存占用就是一个 8KB 的缓冲区。
      *
-     * @param file 上传的文件
+     * @param file      上传的文件
+     * @param extension 落盘时的扩展名(不含点)—— 按文件的真实格式给,别一律 .md
      * @return 落盘结果
      * @throws IOException 读文件或写磁盘失败
      */
-    public StoredMarkdown store(MultipartFile file) throws IOException {
-        String newFileName = UUID.randomUUID() + ".md";
-        // 按「年/月」分目录:知识库会攒下成百上千个 .md 文件,全堆在一个目录里
+    public StoredFile store(MultipartFile file, String extension) throws IOException {
+        String newFileName = UUID.randomUUID() + "." + extension;
+        // 按「年/月」分目录:知识库会攒下成百上千个文件,全堆在一个目录里
         // 在 Windows 上列目录会明显变慢;分月之后每个目录的文件数是可控的。
         String relativePath = monthDir() + "/" + newFileName;
         Path target = resolve(relativePath);
@@ -117,11 +126,12 @@ public class MarkdownFileStore {
      * 内存占用就是一个 8KB 的缓冲区。
      *
      * @param chunkFiles 分片文件(按顺序)
+     * @param extension  落盘时的扩展名(不含点)
      * @return 落盘结果(SHA-256 / MD5 都是拼接后那个完整文件的)
      * @throws IOException 读分片或写磁盘失败
      */
-    public StoredMarkdown storeChunks(List<Path> chunkFiles) throws IOException {
-        String newFileName = UUID.randomUUID() + ".md";
+    public StoredFile storeChunks(List<Path> chunkFiles, String extension) throws IOException {
+        String newFileName = UUID.randomUUID() + "." + extension;
         String relativePath = monthDir() + "/" + newFileName;
         Path target = resolve(relativePath);
         Files.createDirectories(target.getParent());
@@ -144,13 +154,14 @@ public class MarkdownFileStore {
     }
 
     /** 收尾:算摘要、判文本、记日志 */
-    private StoredMarkdown finish(Digesting digesting, String newFileName, String relativePath) {
+    private StoredFile finish(Digesting digesting, String newFileName, String relativePath) {
         String sha256 = HexFormat.of().formatHex(digesting.sha256.digest());
         String md5 = HexFormat.of().formatHex(digesting.md5.digest());
         boolean textLike = isTextLike(digesting.hasNul, digesting.controlCount, digesting.total);
         log.info("[md-store] 文件已落盘:{} ({} 字节, sha256={}, md5={}, 文本={})",
                 relativePath, digesting.total, sha256, md5, textLike);
-        return new StoredMarkdown(newFileName, relativePath, digesting.total, sha256, md5, textLike);
+        return new StoredFile(newFileName, relativePath, digesting.total, sha256, md5, textLike,
+                digesting.head());
     }
 
     /**
@@ -161,6 +172,14 @@ public class MarkdownFileStore {
      * 整个中文 Markdown 都会被误判成二进制。
      */
     private static final class Digesting {
+
+        /**
+         * 文件头留多少字节 —— 用来核对「内容和扩展名对不对得上」。
+         *
+         * <p>⚠️ 1KB 而不是几十字节:PDF 的头是 {@code "%PDF-"},但有些生成器
+         * 会在前面塞一点垃圾,要求它必须在第 0 位会误伤。
+         */
+        private static final int HEAD_SIZE = 1024;
 
         private final MessageDigest sha256 = sha256Digest();
 
@@ -177,6 +196,10 @@ public class MarkdownFileStore {
         private long controlCount;
         /** 有没有 NUL 字节 */
         private boolean hasNul;
+        /** 文件头(最多 {@link #HEAD_SIZE} 字节) */
+        private final byte[] head = new byte[HEAD_SIZE];
+        /** 文件头已经攒了多少字节 */
+        private int headLength;
 
         /** 把读到的这一段吃进去:算摘要 + 统计文本特征 */
         void update(byte[] buffer, int length) {
@@ -188,9 +211,20 @@ public class MarkdownFileStore {
                     controlCount++;
                 }
             }
+            // ⚠️ 文件头顺手留一份:字节本来就要过一遍,多留 1KB 不花额外的 IO
+            if (headLength < HEAD_SIZE) {
+                int n = Math.min(length, HEAD_SIZE - headLength);
+                System.arraycopy(buffer, 0, head, headLength, n);
+                headLength += n;
+            }
             sha256.update(buffer, 0, length);
             md5.update(buffer, 0, length);
             total += length;
+        }
+
+        /** 文件头(只返回真正读到的那些字节) */
+        byte[] head() {
+            return java.util.Arrays.copyOf(head, headLength);
         }
     }
 

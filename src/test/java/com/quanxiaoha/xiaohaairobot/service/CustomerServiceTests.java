@@ -11,12 +11,13 @@ import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.FileListStatusEnum;
 import com.quanxiaoha.xiaohaairobot.enums.ResponseCodeEnum;
-import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdUploadedEvent;
+import com.quanxiaoha.xiaohaairobot.event.AiCustomerServiceMdReadyEvent;
 import com.quanxiaoha.xiaohaairobot.exception.BizException;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdReVectorizeReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.support.FileChunkStore;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
@@ -145,7 +146,7 @@ class CustomerServiceTests {
                 // ⚠️ 向量库用真的(PGvector):删文件时要靠它把这个文件的向量清掉
                 vectorStore,
                 // ⚠️ 事件发布器用桩:录下发了什么,好断言「上传完确实发了事件」。
-                //    真跑起来时,订阅方(AiCustomerServiceMdUploadedListener)会在自己的线程上向量化。
+                //    真跑起来时,订阅方(AiCustomerServiceMdReadyListener)会在自己的线程上向量化。
                 publishedEvents::add,
                 // ⚠️ 独立事务的那个 bean:单测里没有 Spring 代理,它的 @Transactional 不生效,
                 //    「标记失败」就落在测试自己这个 SqlSession 上(测试最后 commit,效果一样)。
@@ -192,7 +193,7 @@ class CustomerServiceTests {
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session, 1024 * 1024);
 
-            Response<MdUploadRspVO> resp = service.uploadMarkdownFile(mdFile("常见问题.md", content));
+            Response<MdUploadRspVO> resp = service.uploadFile(mdFile("常见问题.md", content));
             session.commit();
 
             MdUploadRspVO vo = resp.getData();
@@ -227,21 +228,82 @@ class CustomerServiceTests {
     }
 
     @Test
-    @DisplayName("上传成功 → 发布「上传完成」事件,带着刚落库那条记录的 id 和路径")
+    @DisplayName("上传成功 → 发布「文件已就绪」事件,带着刚落库那条记录的 id 和路径")
     void uploadPublishesEvent() throws IOException {
         String content = "# 事件\n\n内容\n";
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session, 1024 * 1024);
-            Response<MdUploadRspVO> resp = service.uploadMarkdownFile(mdFile("事件.md", content));
+            Response<MdUploadRspVO> resp = service.uploadFile(mdFile("事件.md", content));
             session.commit();
             createdIds.add(resp.getData().getId());
 
             assertEquals(1, publishedEvents.size(), "上传成功应该发一个事件");
-            assertInstanceOf(AiCustomerServiceMdUploadedEvent.class, publishedEvents.get(0));
-            AiCustomerServiceMdUploadedEvent event = (AiCustomerServiceMdUploadedEvent) publishedEvents.get(0);
+            assertInstanceOf(AiCustomerServiceMdReadyEvent.class, publishedEvents.get(0));
+            AiCustomerServiceMdReadyEvent event = (AiCustomerServiceMdReadyEvent) publishedEvents.get(0);
             assertEquals(resp.getData().getId(), event.mdStorageId(), "事件要带着刚落库那条记录的 id");
             assertEquals("事件.md", event.originalFileName());
             assertNotNull(event.filePath());
+        }
+    }
+
+    @Test
+    @DisplayName("重新切分 → 状态打回「待处理」、块数清零,并发出就绪事件")
+    void reVectorizeResetsToPending() throws IOException {
+        String content = "# 常见问题\n\n## 退款政策\n\n7 天内可无理由退款。\n";
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            Response<MdUploadRspVO> resp = service.uploadFile(mdFile("常见问题.md", content));
+            session.commit();
+            createdIds.add(resp.getData().getId());
+            long id = resp.getData().getId();
+
+            // 先把它处理完(模拟「向量化已完成」)
+            markCompleted(session, id);
+            publishedEvents.clear();
+
+            Response<Boolean> re = service.reVectorize(MdReVectorizeReqVO.builder().id(id).build());
+            session.commit();
+            session.clearCache();
+
+            assertTrue(re.getData(), "重新切分应该受理");
+            AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(id);
+            assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), record.getStatus(),
+                    "打回「待处理」,等异步线程领走");
+            assertEquals(0, record.getChunkCount(), "上一次的块数是过期的,要清掉");
+            assertEquals(0, record.getVectorCount(), "上一次的向量数也是过期的");
+            assertEquals(1, publishedEvents.size(), "应该发就绪事件,好让订阅者立刻领走它");
+            assertInstanceOf(AiCustomerServiceMdReadyEvent.class, publishedEvents.get(0));
+        }
+    }
+
+    @Test
+    @DisplayName("重新切分:还在处理中的文件 → 拒掉(会被处理两遍)")
+    void reVectorizeRejectsProcessingFile() throws IOException {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            Response<MdUploadRspVO> resp = service.uploadFile(mdFile("常见问题.md", "# 常见问题\n\n内容\n"));
+            session.commit();
+            createdIds.add(resp.getData().getId());
+            publishedEvents.clear();
+
+            // ⚠️ 上传完的状态就是「待处理」—— 异步线程随时会来领它,
+            //    这时候再排一次队就是让它被处理两遍
+            BizException e = assertThrows(BizException.class,
+                    () -> service.reVectorize(MdReVectorizeReqVO.builder().id(resp.getData().getId()).build()));
+            assertEquals(ResponseCodeEnum.MD_FILE_CANT_RE_VECTOR.getErrorCode(), e.getErrorCode());
+            assertTrue(publishedEvents.isEmpty(), "被拒了就不该发事件");
+        }
+    }
+
+    @Test
+    @DisplayName("重新切分:文件不存在 → 拒掉")
+    void reVectorizeRejectsUnknownFile() {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+            BizException e = assertThrows(BizException.class,
+                    () -> service.reVectorize(MdReVectorizeReqVO.builder().id(999_999L).build()));
+            assertEquals(ResponseCodeEnum.MD_FILE_NOT_FOUND.getErrorCode(), e.getErrorCode());
         }
     }
 
@@ -251,7 +313,7 @@ class CustomerServiceTests {
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session, 1024 * 1024);
             assertThrows(BizException.class,
-                    () -> service.uploadMarkdownFile(new MockMultipartFile("file", "空.md", "text/markdown", new byte[0])));
+                    () -> service.uploadFile(new MockMultipartFile("file", "空.md", "text/markdown", new byte[0])));
             assertTrue(publishedEvents.isEmpty(), "被拒的上传不该发事件");
         }
     }
@@ -263,14 +325,14 @@ class CustomerServiceTests {
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session, 1024 * 1024);
 
-            Response<MdUploadRspVO> first = service.uploadMarkdownFile(mdFile("常见问题.md", content));
+            Response<MdUploadRspVO> first = service.uploadFile(mdFile("常见问题.md", content));
             session.commit();
             createdIds.add(first.getData().getId());
 
             long filesBefore = countFiles();
 
             BizException e = assertThrows(BizException.class,
-                    () -> service.uploadMarkdownFile(mdFile("换个名字.md", content)));
+                    () -> service.uploadFile(mdFile("换个名字.md", content)));
             assertEquals(ResponseCodeEnum.MD_FILE_DUPLICATED.getErrorCode(), e.getErrorCode());
             session.commit();
 
@@ -285,23 +347,75 @@ class CustomerServiceTests {
             CustomerService service = service(session, 1024 * 1024);
 
             BizException e1 = assertThrows(BizException.class,
-                    () -> service.uploadMarkdownFile(new MockMultipartFile("file", "空.md", "text/markdown", new byte[0])));
+                    () -> service.uploadFile(new MockMultipartFile("file", "空.md", "text/markdown", new byte[0])));
             assertEquals(ResponseCodeEnum.UPLOAD_FILE_EMPTY.getErrorCode(), e1.getErrorCode());
 
-            BizException e2 = assertThrows(BizException.class, () -> service.uploadMarkdownFile(null));
+            BizException e2 = assertThrows(BizException.class, () -> service.uploadFile(null));
             assertEquals(ResponseCodeEnum.UPLOAD_FILE_EMPTY.getErrorCode(), e2.getErrorCode());
         }
     }
 
     @Test
-    @DisplayName("上传非 .md 文件 → 拒掉")
-    void nonMarkdownRejected() {
+    @DisplayName("上传白名单外的格式(.exe)→ 拒掉")
+    void unsupportedTypeRejected() {
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session, 1024 * 1024);
 
             BizException e = assertThrows(BizException.class,
-                    () -> service.uploadMarkdownFile(mdFile("漏洞.pdf", "%PDF-1.4 binary")));
-            assertEquals(ResponseCodeEnum.ONLY_SUPPORT_MARKDOWN.getErrorCode(), e.getErrorCode());
+                    () -> service.uploadFile(mdFile("漏洞.exe", "MZ binary")));
+            assertEquals(ResponseCodeEnum.UNSUPPORTED_FILE_TYPE.getErrorCode(), e.getErrorCode());
+        }
+    }
+
+    @Test
+    @DisplayName("上传 PDF / Word / TXT → 格式受支持(能入库,状态是「待处理」)")
+    void multiFormatAccepted() throws IOException {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+
+            // ⚠️ PDF 的文件头得对得上(内容匹配那道检查)—— 这里只造一个最小的 PDF 头
+            Response<MdUploadRspVO> pdf = service.uploadFile(
+                    new MockMultipartFile("file", "常见问题.pdf", "application/pdf",
+                            "%PDF-1.4\n%fake but enough\n%%EOF".getBytes(StandardCharsets.UTF_8)));
+            session.commit();
+            createdIds.add(pdf.getData().getId());
+            assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), pdf.getData().getStatus());
+
+            // ⚠️ .docx 是个 zip(「PK\3\4」开头)
+            Response<MdUploadRspVO> docx = service.uploadFile(
+                    new MockMultipartFile("file", "常见问题.docx", "application/vnd.openxmlformats-officedocument"
+                                    + ".wordprocessingml.document",
+                            new byte[]{0x50, 0x4B, 0x03, 0x04, 0x00, 0x00}));
+            session.commit();
+            createdIds.add(docx.getData().getId());
+            assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), docx.getData().getStatus());
+
+            // TXT 是纯文本,直接传
+            Response<MdUploadRspVO> txt = service.uploadFile(
+                    new MockMultipartFile("file", "常见问题.txt", "text/plain",
+                            "加入星球都能享受哪些服务呀？".getBytes(StandardCharsets.UTF_8)));
+            session.commit();
+            createdIds.add(txt.getData().getId());
+            assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), txt.getData().getStatus());
+        }
+    }
+
+    @Test
+    @DisplayName("扩展名和内容对不上(.docx 改名成 .pdf)→ 拒掉,磁盘上不留文件")
+    void contentMismatchRejected() throws IOException {
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session, 1024 * 1024);
+
+            long filesBefore = countFiles();
+
+            // ⚠️ zip 的文件头,不是 PDF —— 扩展名骗人
+            BizException e = assertThrows(BizException.class,
+                    () -> service.uploadFile(
+                            new MockMultipartFile("file", "假的.pdf", "application/pdf",
+                                    new byte[]{0x50, 0x4B, 0x03, 0x04, 0x00, 0x00})));
+            assertEquals(ResponseCodeEnum.FILE_CONTENT_MISMATCH.getErrorCode(), e.getErrorCode());
+
+            assertEquals(filesBefore, countFiles(), "被拒的上传不该在磁盘上留下文件");
         }
     }
 
@@ -318,9 +432,9 @@ class CustomerServiceTests {
             // ① 整个文件里有 NUL 字节 —— 典型的二进制
             byte[] withNul = new byte[]{0x50, 0x4B, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00};
             BizException e1 = assertThrows(BizException.class,
-                    () -> service.uploadMarkdownFile(
+                    () -> service.uploadFile(
                             new MockMultipartFile("file", "假的.md", "text/markdown", withNul)));
-            assertEquals(ResponseCodeEnum.MD_FILE_NOT_TEXT.getErrorCode(), e1.getErrorCode());
+            assertEquals(ResponseCodeEnum.FILE_NOT_TEXT.getErrorCode(), e1.getErrorCode());
 
             // ② ⚠️ 一个 NUL 都没有、但控制字符占满的文件 ——
             //    只看「文件头」的实现会把这个放过去(小随机文件里没有 NUL 的概率很高),
@@ -328,9 +442,9 @@ class CustomerServiceTests {
             byte[] allControl = new byte[256];
             java.util.Arrays.fill(allControl, (byte) 0x01);
             BizException e2 = assertThrows(BizException.class,
-                    () -> service.uploadMarkdownFile(
+                    () -> service.uploadFile(
                             new MockMultipartFile("file", "还是假的.md", "text/markdown", allControl)));
-            assertEquals(ResponseCodeEnum.MD_FILE_NOT_TEXT.getErrorCode(), e2.getErrorCode());
+            assertEquals(ResponseCodeEnum.FILE_NOT_TEXT.getErrorCode(), e2.getErrorCode());
 
             // ③ 混合型:大部分是可打印字符,但控制字符占 10% —— 真实二进制文件的长相
             byte[] mixed = new byte[1000];
@@ -339,9 +453,9 @@ class CustomerServiceTests {
                 mixed[i * 10] = 0x01;
             }
             BizException e3 = assertThrows(BizException.class,
-                    () -> service.uploadMarkdownFile(
+                    () -> service.uploadFile(
                             new MockMultipartFile("file", "混合的.md", "text/markdown", mixed)));
-            assertEquals(ResponseCodeEnum.MD_FILE_NOT_TEXT.getErrorCode(), e3.getErrorCode());
+            assertEquals(ResponseCodeEnum.FILE_NOT_TEXT.getErrorCode(), e3.getErrorCode());
 
             assertEquals(filesBefore, countFiles(), "被拒的二进制上传不该在磁盘上留下文件");
         }
@@ -361,7 +475,7 @@ class CustomerServiceTests {
 
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session, 1024 * 1024);
-            Response<MdUploadRspVO> resp = service.uploadMarkdownFile(
+            Response<MdUploadRspVO> resp = service.uploadFile(
                     new MockMultipartFile("file", "正常.md", "text/markdown", content));
             session.commit();
             createdIds.add(resp.getData().getId());
@@ -378,7 +492,7 @@ class CustomerServiceTests {
             long filesBefore = countFiles();
 
             BizException e = assertThrows(BizException.class,
-                    () -> service.uploadMarkdownFile(mdFile("大文件.md", "这".repeat(100))));
+                    () -> service.uploadFile(mdFile("大文件.md", "这".repeat(100))));
             assertEquals(ResponseCodeEnum.UPLOAD_FILE_TOO_LARGE.getErrorCode(), e.getErrorCode());
             assertEquals(filesBefore, countFiles(), "超限的文件不该落盘");
         }
@@ -391,7 +505,7 @@ class CustomerServiceTests {
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session, 1024 * 1024);
 
-            Response<MdUploadRspVO> resp = service.uploadMarkdownFile(
+            Response<MdUploadRspVO> resp = service.uploadFile(
                     mdFile("../../../../evil.md", content));
             session.commit();
             createdIds.add(resp.getData().getId());
@@ -419,7 +533,7 @@ class CustomerServiceTests {
     void listFiles() {
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session, 1024 * 1024);
-            Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("常见问题.md", """
+            Response<MdUploadRspVO> uploaded = service.uploadFile(mdFile("常见问题.md", """
                 # 常见问题
                 
                 内容
@@ -470,7 +584,7 @@ class CustomerServiceTests {
             // 造 3 条(内容各不相同,别被判重挡掉)
             List<Long> ids = new ArrayList<>();
             for (int i = 1; i <= 3; i++) {
-                Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("分页" + i + ".md",
+                Response<MdUploadRspVO> uploaded = service.uploadFile(mdFile("分页" + i + ".md",
                         "# 分页 " + i + "\n\n第 " + i + " 条内容\n"));
                 session.commit();
                 ids.add(uploaded.getData().getId());
@@ -514,11 +628,11 @@ class CustomerServiceTests {
             CustomerService service = service(session, 1024 * 1024);
 
             // 三个文件名各不相同(内容也不同,别被判重挡掉)
-            Response<MdUploadRspVO> jia = service.uploadMarkdownFile(mdFile("条件查询甲.md", "# 甲\n\nA\n"));
+            Response<MdUploadRspVO> jia = service.uploadFile(mdFile("条件查询甲.md", "# 甲\n\nA\n"));
             session.commit();
-            Response<MdUploadRspVO> yi = service.uploadMarkdownFile(mdFile("条件查询乙.md", "# 乙\n\nB\n"));
+            Response<MdUploadRspVO> yi = service.uploadFile(mdFile("条件查询乙.md", "# 乙\n\nB\n"));
             session.commit();
-            Response<MdUploadRspVO> caseProbe = service.uploadMarkdownFile(mdFile("CaseProbe.md", "# C\n\nC\n"));
+            Response<MdUploadRspVO> caseProbe = service.uploadFile(mdFile("CaseProbe.md", "# C\n\nC\n"));
             session.commit();
             Long jiaId = jia.getData().getId();
             Long yiId = yi.getData().getId();
@@ -630,7 +744,7 @@ class CustomerServiceTests {
     void updateRemark() {
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session, 1024 * 1024);
-            Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("常见问题.md", """
+            Response<MdUploadRspVO> uploaded = service.uploadFile(mdFile("常见问题.md", """
                 # 常见问题
                 
                 内容
@@ -672,7 +786,7 @@ class CustomerServiceTests {
         try (SqlSession session = factory.openSession()) {
             VectorStore vectorStore = VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024));
             CustomerService service = service(session, 1024 * 1024, vectorStore);
-            Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("待删除.md", """
+            Response<MdUploadRspVO> uploaded = service.uploadFile(mdFile("待删除.md", """
                 # 待删除
 
                 内容
@@ -710,7 +824,7 @@ class CustomerServiceTests {
     void deleteProcessingFileRejected() throws IOException {
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session, 1024 * 1024);
-            Response<MdUploadRspVO> uploaded = service.uploadMarkdownFile(mdFile("处理中.md", """
+            Response<MdUploadRspVO> uploaded = service.uploadFile(mdFile("处理中.md", """
                 # 处理中
 
                 内容

@@ -240,6 +240,46 @@ class FileChunkTests {
     }
 
     @Test
+    @DisplayName("分片传一个 PDF → 合并后落盘的后缀也是 .pdf(别一律存成 .md)")
+    void uploadAndMergePdf() throws Exception {
+        // ⚠️ 内容只要有 PDF 的文件头就行(合并这一步只查签名,不解析)
+        byte[] content = "%PDF-1.7\n% 假的手册内容\n%%EOF\n".getBytes(StandardCharsets.UTF_8);
+        String md5 = md5(content);
+        int chunkSize = 16;
+        List<byte[]> pieces = split(content, chunkSize);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerService service = service(session);
+
+            for (int i = 0; i < pieces.size(); i++) {
+                uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "客服手册.pdf");
+            }
+            session.commit();
+
+            Response<MergeFileRspVO> merged = service.mergeFile(
+                    MergeFileReqVO.builder().fileMd5(md5).build());
+            session.commit();
+
+            MergeFileRspVO vo = merged.getData();
+            assertNotNull(vo.getMdStorageId(), "合并后要有知识库文件 id");
+            createdMdIds.add(vo.getMdStorageId());
+
+            AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(vo.getMdStorageId());
+            assertEquals("客服手册.pdf", record.getOriginalFileName());
+            // ⚠️ 落盘的文件名后缀得跟着格式走 —— 磁盘上躺一个「.pdf」内容却是别的,
+            //    以后谁按后缀去判断格式就全错了
+            assertTrue(record.getNewFileName().endsWith(".pdf"),
+                    "落盘后缀应该是 .pdf,实际:" + record.getNewFileName());
+
+            Path stored = tempDir.resolve("md").resolve(record.getFilePath()).normalize();
+            assertTrue(Files.isRegularFile(stored), "合并后的文件应该落盘了");
+            assertEquals(new String(content, StandardCharsets.UTF_8),
+                    Files.readString(stored, StandardCharsets.UTF_8), "拼出来的内容要和原文件一字不差");
+        }
+    }
+
+    @Test
     @DisplayName("分片没传完就合并 → 报错(别拼出半截文件)")
     void mergeIncompleteRejected() {
         byte[] content = content("没传完");

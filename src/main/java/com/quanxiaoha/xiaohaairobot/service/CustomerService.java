@@ -8,6 +8,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdRemarkReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdReVectorizeReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileRspVO;
@@ -24,15 +25,19 @@ import org.springframework.web.multipart.MultipartFile;
 public interface CustomerService {
 
     /**
-     * 上传 Markdown 问答文件。
+     * 上传知识库问答文件。
+     *
+     * <p><b>支持的格式</b>:Markdown({@code .md} / {@code .markdown})、
+     * PDF({@code .pdf})、Word({@code .doc} / {@code .docx})、TXT({@code .txt})
+     * —— 白名单统一在 {@link com.quanxiaoha.xiaohaairobot.support.KnowledgeFileType}。
      *
      * <p>只做「存文件 + 记一条待处理记录」,不切分、不向量化 ——
      * 那两件事耗时是秒级到分钟级,放在同步请求里 HTTP 早超时了。
      *
-     * @param file 上传的 {@code .md} 文件
+     * @param file 上传的问答文件
      * @return 刚落库那条记录的信息(id / 文件名 / 大小 / hash / 状态)
      */
-    Response<MdUploadRspVO> uploadMarkdownFile(MultipartFile file);
+    Response<MdUploadRspVO> uploadFile(MultipartFile file);
 
     /**
      * 文件检查 —— <b>秒传 / 断点续传</b>的前置查询。
@@ -100,6 +105,23 @@ public interface CustomerService {
      * @return true = 改到了;false = 文件不存在
      */
     Response<Boolean> updateRemark(MdRemarkReqVO req);
+
+    /**
+     * 重新切分 + 重新向量化 —— 按<b>当前的</b>切分参数把这个文件重来一遍。
+     *
+     * <p>⚠️ <b>为什么需要它</b>:切分参数({@code app.customer-service.vectorize.*})
+     * 是启动时加载的,改了配置只影响<b>之后</b>上传的文件 ——
+     * 已经入库的那些,向量还是按老参数切出来的,不会自己变。
+     * 「删了重传」当然也行,但那是把整条上传流程(上传 → 落盘 → 判重 → 排队)重走一遍,
+     * 而这里只需要重新调一次 embedding。
+     *
+     * <p>⚠️ <b>「待处理」「向量化中」的文件不许重建</b>:异步线程正拿着它干活,
+     * 再打回「待处理」就是让它被处理两遍(embedding 白花钱,向量表里多一份重复的向量)。
+     *
+     * @param req 文件 ID
+     * @return true = 已经重新排队了(向量化是异步的,稍后状态会变成「已完成」)
+     */
+    Response<Boolean> reVectorize(MdReVectorizeReqVO req);
 
     /**
      * 删除问答文件 —— <b>物理删除</b>:文件行、磁盘上的文件、这个文件下的向量,全清掉。

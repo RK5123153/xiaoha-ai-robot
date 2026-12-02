@@ -12,7 +12,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  *
  * <p>⚠️ {@code @EnableScheduling} 是给「问答文件异步向量化」用的(见 {@code MdVectorizeService#poll})。
  *
- * <p>⚠️ {@code @EnableAsync} 是给「事件订阅者异步执行」用的(见 {@code AiCustomerServiceMdUploadedListener})——
+ * <p>⚠️ {@code @EnableAsync} 是给「事件订阅者异步执行」用的(见 {@code AiCustomerServiceMdReadyListener})——
  * 没有它,{@code @Async} 是个哑注解,方法照样跑在发布方(HTTP)线程上,上传接口会被向量化拖住。
  */
 @SpringBootApplication

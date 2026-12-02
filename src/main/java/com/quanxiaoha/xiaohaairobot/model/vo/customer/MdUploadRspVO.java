@@ -8,7 +8,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * Markdown 问答文件上传的出参 —— 刚落库的那条记录。
+ * 知识库问答文件上传的出参 —— 刚落库的那条记录。
  *
  * <p>⚠️ <b>把 id 回给前端</b>:上传只是第一步,后面还有异步的切分+向量化,
  * 前端要靠这个 id 去轮询「处理好了没」,也要靠它做后续的改备注 / 删除。
