@@ -6,18 +6,21 @@ import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
-import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.DistanceControlEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.KeywordChunkSearch;
 import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.pgvector.PgVectorStore;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,12 +32,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@link RagService} 的集成测试 —— 连的是真 PostgreSQL + 真 PgVectorStore,embedding 用桩。
  *
- * <p>重点验两件事:
+ * <p>重点验五件事:
  * <ul>
  *   <li>检索能命中(向量距离算得对);</li>
  *   <li><b>距离阈值真的把不相关的挡掉了</b> —— 这是 RAG 质量的命门:
- *       不相关的知识块喂给模型,它会拿它当依据编答案。</li>
+ *       不相关的知识块喂给模型,它会拿它当依据编答案;</li>
+ *   <li><b>相对门槛</b>(跟「这次最好的那条」比)能把「问不着的」那几块挡掉;</li>
+ *   <li><b>同节去重</b> —— 一节长内容的几块不能把 top-k 占满;</li>
+ *   <li><b>关键词召回</b>能把「型号 / 错误码」这种精确查询捞回来 ——
+ *       光靠语义是捞不回来的(「A3052」和「A3053」的向量几乎重合)。</li>
  * </ul>
+ *
+ * <p>⚠️ embedding 用的是 {@link DistanceControlEmbeddingClient}:它能把每个块的
+ * 「距离」摆到指定位置(距离 = 1 - 相似度),门槛规则才验得准。
  */
 class RagServiceTests {
 
@@ -43,43 +53,69 @@ class RagServiceTests {
 
     private static SqlSessionFactory factory;
 
-    /** 向量库(真 PgVectorStore,连真库) */
-    private static PgVectorStore vectorStore;
+    /** 本次测试造出来的文件 id(一个测试可能造好几份,收尾时要全清掉) */
+    private final List<Long> seededFileIds = new ArrayList<>();
 
-    /** 本次测试造出来的文件 id */
+    /** 最后一份造出来的文件 id */
     private Long mdStorageId;
 
+    /** 向量库(真 PgVectorStore,连真库) */
+    private PgVectorStore vectorStore;
+
+    /** embedding(距离可控) */
+    private DistanceControlEmbeddingClient embedding;
+
+    /** 关键词召回(查测试专用的向量表) */
+    private KeywordChunkSearch keywordChunkSearch;
+
     @BeforeAll
-    static void setUp() throws Exception {
+    static void setUpClass() throws Exception {
+        factory = MybatisTestSupport.sessionFactory();
+    }
+
+    @BeforeEach
+    void setUp() {
         // ⚠️ 先把测试向量表删掉:里面不能有上一次跑剩下来的东西
         //    (表结构也得跟着这次的维度重建 —— 生产表换了维度,老表就对不上了)
         VectorStoreTestSupport.dropTestTable();
-        factory = MybatisTestSupport.sessionFactory();
-        vectorStore = VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(DIMENSIONS));
+        embedding = new DistanceControlEmbeddingClient(DIMENSIONS);
+        vectorStore = VectorStoreTestSupport.vectorStore(embedding);
+        keywordChunkSearch = new KeywordChunkSearch(MybatisTestSupport.dataSource(),
+                VectorStoreTestSupport.TEST_TABLE_NAME);
     }
 
     @AfterAll
-    static void tearDown() {
+    static void tearDownClass() {
         // ⚠️ 用完把测试向量表删掉 —— 不在用户的库里留东西
         VectorStoreTestSupport.dropTestTable();
     }
 
     @AfterEach
     void cleanUp() {
-        if (mdStorageId == null) {
+        if (seededFileIds.isEmpty()) {
             return;
         }
         try (SqlSession session = factory.openSession()) {
-            VectorStoreTestSupport.deleteByMdStorageId(vectorStore, mdStorageId);
-            session.getMapper(AiCustomerServiceMdStorageMapper.class).deleteById(mdStorageId);
+            for (Long id : seededFileIds) {
+                VectorStoreTestSupport.deleteByMdStorageId(vectorStore, id);
+                session.getMapper(AiCustomerServiceMdStorageMapper.class).deleteById(id);
+            }
             session.commit();
         } finally {
+            seededFileIds.clear();
             mdStorageId = null;
         }
     }
 
-    /** 造一条文件 + 它的向量(模拟已完成的向量化) */
-    private void seedVector(String content) {
+    /**
+     * 造一条文件 + 它的向量(模拟已完成的向量化)。
+     *
+     * @param content    块的内容
+     * @param heading    块所属的小节(标题路径);null = 没有标题
+     * @param similarity 相似度(和查询向量的相似度;距离 = 1 - 相似度)
+     */
+    private void seedVector(String content, String heading, double similarity) {
+        embedding.register(content, similarity);
         try (SqlSession session = factory.openSession()) {
             AiCustomerServiceMdStorageDO record = AiCustomerServiceMdStorageDO.builder()
                     .originalFileName("知识.md")
@@ -93,12 +129,13 @@ class RagServiceTests {
             session.getMapper(AiCustomerServiceMdStorageMapper.class).insert(record);
             session.commit();
             mdStorageId = record.getId();
+            seededFileIds.add(mdStorageId);
 
             // ⚠️ 走真的向量库写入(内部会调桩 embedding 向量化 + upsert)
             Map<String, Object> metadata = new HashMap<>();
             metadata.put("mdStorageId", mdStorageId);
             metadata.put("chunkIndex", 0);
-            metadata.put("heading", "");
+            metadata.put("heading", heading == null ? "" : heading);
             metadata.put("originalFileName", "知识.md");
             metadata.put("embeddingModel", "stub-model");
             vectorStore.add(List.of(Document.builder()
@@ -110,27 +147,48 @@ class RagServiceTests {
     }
 
     /** 造一个 RagService */
-    private RagService ragService(SqlSession session, double maxDistance) {
+    private RagService ragService(SqlSession session, double maxDistance, double distanceMargin) {
+        return ragService(session, maxDistance, distanceMargin, 2, true);
+    }
+
+    /** 造一个 RagService(把几个开关都摆出来) */
+    private RagService ragService(SqlSession session, double maxDistance, double distanceMargin,
+                                  int maxChunksPerSection, boolean keywordRecall) {
         CustomerServiceProperties properties = new CustomerServiceProperties();
         properties.getVectorize().setTopK(5);
         properties.getVectorize().setMaxDistance(maxDistance);
+        properties.getVectorize().setDistanceMargin(distanceMargin);
+        properties.getVectorize().setMaxChunksPerSection(maxChunksPerSection);
+        properties.getVectorize().setKeywordRecall(keywordRecall);
         return new RagService(vectorStore,
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
+                keywordChunkSearch,
                 properties);
+    }
+
+    /**
+     * 把问题登记成「查询的方向」—— 之后每个块的距离正好是「1 - 它登记的相似度」。
+     *
+     * @param question 查询文本
+     * @return 原样返回(方便直接塞进 search())
+     */
+    private String query(String question) {
+        embedding.asReference(question);
+        return question;
     }
 
     @Test
     @DisplayName("检索 → 命中并且距离很小")
     void searchHits() {
         String content = "常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。";
-        seedVector(content);
+        seedVector(content, "常见问题 > 退款政策", 1.0D);
         try (SqlSession session = factory.openSession()) {
-            RagService ragService = ragService(session, 0.85);
+            RagService ragService = ragService(session, 0.85D, 0.12D);
 
-            // 用同样的文本去查 → 距离 0 → 稳命中
             List<RagHitVO> hits = ragService.search(content, null, 5);
             assertFalse(hits.isEmpty(), "同样的内容应该命中");
-            assertTrue(hits.get(0).getDistance() < 0.01, "同样的内容距离应该接近 0,实际 " + hits.get(0).getDistance());
+            assertTrue(hits.get(0).getDistance() < 0.01,
+                    "同样的内容距离应该接近 0,实际 " + hits.get(0).getDistance());
             assertEquals(mdStorageId, hits.get(0).getMdStorageId(), "命中要带上所属文件");
             assertEquals("知识.md", hits.get(0).getOriginalFileName(), "命中要带上来源文件名");
         }
@@ -140,11 +198,12 @@ class RagServiceTests {
     @DisplayName("不相关的问题 → 全部被距离阈值挡掉(一条都不喂给模型)")
     void irrelevantHitsFilteredOut() {
         String content = "常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。";
-        seedVector(content);
+        // 相似度 0.1 → 距离 0.9,离得很远
+        seedVector(content, "常见问题 > 退款政策", 0.1D);
         try (SqlSession session = factory.openSession()) {
-            RagService ragService = ragService(session, 0.85);
+            RagService ragService = ragService(session, 0.85D, 0.12D);
 
-            List<RagHitVO> hits = ragService.search("北京今天天气怎么样", null, 5);
+            List<RagHitVO> hits = ragService.search(query("北京今天天气怎么样"), null, 5);
             assertTrue(hits.isEmpty(), "不相关的问题不该有命中,实际 " + hits.size() + " 条");
         }
     }
@@ -153,11 +212,11 @@ class RagServiceTests {
     @DisplayName("阈值放宽 → 不相关的问题也能命中(证明是阈值挡的,不是检索本身)")
     void relaxedThresholdLetsItThrough() {
         String content = "常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。";
-        seedVector(content);
+        seedVector(content, "常见问题 > 退款政策", 0.1D);
         try (SqlSession session = factory.openSession()) {
-            RagService ragService = ragService(session, 2.0);
+            RagService ragService = ragService(session, 2.0D, 0.12D);
 
-            List<RagHitVO> hits = ragService.search("北京今天天气怎么样", null, 5);
+            List<RagHitVO> hits = ragService.search(query("北京今天天气怎么样"), null, 5);
             assertFalse(hits.isEmpty(), "阈值放宽后应该能命中 —— 说明确实是阈值在挡");
         }
     }
@@ -166,10 +225,10 @@ class RagServiceTests {
     @DisplayName("文件被删了 → 它的向量不再参与检索(向量库不知道文件状态,得回文件表核对)")
     void deletedFileVectorsAreIgnored() {
         String content = "常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。";
-        seedVector(content);
+        seedVector(content, "常见问题 > 退款政策", 1.0D);
         try (SqlSession session = factory.openSession()) {
             // 先确认能命中
-            assertFalse(ragService(session, 2.0).search(content, null, 5).isEmpty(), "先确认能命中");
+            assertFalse(ragService(session, 2.0D, 0.12D).search(content, null, 5).isEmpty(), "先确认能命中");
 
             // 把文件软删掉
             session.getMapper(AiCustomerServiceMdStorageMapper.class)
@@ -177,12 +236,104 @@ class RagServiceTests {
                             .eq(AiCustomerServiceMdStorageDO::getId, mdStorageId));
             session.commit();
 
-            List<RagHitVO> hits = ragService(session, 2.0).search(content, null, 5);
+            List<RagHitVO> hits = ragService(session, 2.0D, 0.12D).search(content, null, 5);
             // ⚠️ 断言的是「<b>这个文件</b>的向量不再出现」,不是「一条都不剩」:
             //    连的是开发库(和线上同一套数据),库里还躺着别的知识文件,
             //    它们的向量照样会被检索到 —— 那是正常的。
             assertTrue(hits.stream().noneMatch(hit -> mdStorageId.equals(hit.getMdStorageId())),
                     "文件都删了,它的向量不该再被检索出来,实际命中了 " + hits.size() + " 条");
+        }
+    }
+
+    @Test
+    @DisplayName("相对门槛 → 跟「最好的那条」差太远的命中被丢掉")
+    void relativeMarginDropsFarHits() {
+        seedVector("近的:退款政策是什么？", "常见问题 > 退款政策", 0.95D);   // 距离 0.05
+        seedVector("中的:怎么加入星球？", "关于星球", 0.70D);                  // 距离 0.30
+        seedVector("远的:星球的价格是多少？", "关于星球", 0.40D);              // 距离 0.60
+        try (SqlSession session = factory.openSession()) {
+            // 相对门槛 0.12:最好的一条是 0.05 → 超过 0.17 的一律丢掉
+            RagService ragService = ragService(session, 0.9D, 0.12D);
+
+            List<RagHitVO> hits = ragService.search(query("退款政策"), null, 5);
+            assertEquals(1, hits.size(), "只有最近的那条该留下,实际 " + hits.size() + " 条");
+            assertTrue(hits.get(0).getContent().contains("退款政策"));
+        }
+    }
+
+    @Test
+    @DisplayName("相对门槛关掉 → 绝对门槛之内的都留下")
+    void relativeMarginCanBeDisabled() {
+        seedVector("近的:退款政策是什么？", "常见问题 > 退款政策", 0.95D);   // 距离 0.05
+        seedVector("中的:怎么加入星球？", "关于星球", 0.70D);                  // 距离 0.30
+        seedVector("远的:星球的价格是多少？", "关于星球", 0.40D);              // 距离 0.60
+        try (SqlSession session = factory.openSession()) {
+            RagService ragService = ragService(session, 0.9D, 0.0D);
+
+            List<RagHitVO> hits = ragService.search(query("退款政策"), null, 5);
+            assertEquals(3, hits.size(), "绝对门槛(0.9)之内的三条都该留下,实际 " + hits.size() + " 条");
+        }
+    }
+
+    @Test
+    @DisplayName("同一个小节的几块 → 不能把名额占满,别的知识点才有位置")
+    void sameSectionChunksDoNotFillAllSlots() {
+        seedVector("退款政策第一片:7 天内可无理由退款。", "常见问题 > 退款政策", 0.95D);
+        seedVector("退款政策第二片:退款怎么操作？", "常见问题 > 退款政策", 0.92D);
+        seedVector("退款政策第三片:退款要多久到账？", "常见问题 > 退款政策", 0.90D);
+        seedVector("加入方式:微信扫码即可加入。", "关于星球", 0.88D);
+        try (SqlSession session = factory.openSession()) {
+            // 只给 2 个名额:同一个小节最多占 1 个,另一个名额留给别的小节
+            RagService ragService = ragService(session, 0.9D, 0.5D, 1, true);
+
+            List<RagHitVO> hits = ragService.search(query("退款政策"), null, 2);
+            assertEquals(2, hits.size(), "名额要填满,实际 " + hits.size() + " 条");
+            assertTrue(hits.get(0).getContent().contains("退款政策"), "第一条是最相关的");
+            assertTrue(hits.get(1).getContent().contains("加入方式"),
+                    "第二个名额该给别的小节,实际 " + hits.get(1).getContent());
+        }
+    }
+
+    @Test
+    @DisplayName("多样性不够数 → 放开限制补齐(知识优先,不能少给模型)")
+    void diversityIsRelaxedWhenNotEnoughHits() {
+        seedVector("退款政策第一片:7 天内可无理由退款。", "常见问题 > 退款政策", 0.95D);
+        seedVector("退款政策第二片:退款怎么操作？", "常见问题 > 退款政策", 0.92D);
+        seedVector("退款政策第三片:退款要多久到账？", "常见问题 > 退款政策", 0.90D);
+        try (SqlSession session = factory.openSession()) {
+            // 只有一个小节,同节限 1 条 → 第一轮只能挑出 1 条,后面要放开限制补齐
+            RagService ragService = ragService(session, 0.9D, 0.5D, 1, true);
+
+            List<RagHitVO> hits = ragService.search(query("退款政策"), null, 3);
+            assertEquals(3, hits.size(), "只有一个小节时也要把名额填满,实际 " + hits.size() + " 条");
+        }
+    }
+
+    @Test
+    @DisplayName("型号这类精确查询 → 语义召不回来时,靠关键词召回捞回来")
+    void keywordRecallFindsExactCode() {
+        // 这块和问题的语义几乎不搭(相似度 0.2 → 距离 0.8,被绝对门槛挡掉),
+        // 但内容里白纸黑字写着 A3052 —— 靠字面匹配才能捞回来
+        seedVector("A3052 支持蓝牙和 WiFi,标配 8GB 内存。", "产品规格", 0.2D);
+        try (SqlSession session = factory.openSession()) {
+            RagService ragService = ragService(session, 0.55D, 0.12D);
+
+            List<RagHitVO> hits = ragService.search(query("A3052 支持蓝牙吗"), null, 5);
+            assertFalse(hits.isEmpty(), "精确型号应该能被关键词召回捞回来");
+            assertTrue(hits.get(0).getContent().contains("A3052"),
+                    "命中的应该是写着 A3052 的那块,实际 " + hits.get(0).getContent());
+        }
+    }
+
+    @Test
+    @DisplayName("关掉关键词召回 → 精确查询退回纯向量(捞不回来)")
+    void keywordRecallCanBeDisabled() {
+        seedVector("A3052 支持蓝牙和 WiFi,标配 8GB 内存。", "产品规格", 0.2D);
+        try (SqlSession session = factory.openSession()) {
+            RagService ragService = ragService(session, 0.55D, 0.12D, 2, false);
+
+            List<RagHitVO> hits = ragService.search(query("A3052 支持蓝牙吗"), null, 5);
+            assertTrue(hits.isEmpty(), "关掉关键词召回就只剩向量那一路,实际 " + hits.size() + " 条");
         }
     }
 }

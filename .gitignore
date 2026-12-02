@@ -10,7 +10,10 @@ logs/
 !**/src/test/**/target/
 
 ### 本机个人配置(不进版本库)###
-# 配合 SPRING_PROFILES_ACTIVE=local 使用,见 src/main/resources/application-local.yml
+# application-local.yml:本机覆盖(地址 / 密钥 / 开发期开关),
+# 由 application.yml 的 spring.config.import 自动加载 → IDEA 里直接点运行就能用。
+# 新机器:cp src/main/resources/application-example.yml src/main/resources/application-local.yml
+# ⚠️ 下面这条按文件名匹配,任意层级的 application-local.yml 都不进版本库
 application-local.yml
 
 ### STS ###

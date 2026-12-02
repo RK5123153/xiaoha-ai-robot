@@ -1,0 +1,90 @@
+# ══════════════════════════════════════════════════════════════════════
+# 本机覆盖的**模板** —— 新机器照着它改
+# ══════════════════════════════════════════════════════════════════════
+#
+# 用法:
+#     cp application-example.yml application-local.yml
+#     然后把下面每一项换成你自己的值,再启动应用。
+#
+# ⚠️ application-local.yml **不进版本库**(已在 .gitignore 里)——
+#    密钥写进版本库 = 送到别人手上(仓库一旦公开,扫 GitHub 密钥的机器人
+#    立刻就能拿它刷你的余额;实测两天烧光过 10 元)。
+#    所以 application.yml 里所有密钥都**没有默认值**。
+#
+# ⚠️ 这里只写「和 application.yml 里的默认值不一样」的项;
+#    全部配置项和默认值都在 application.yml 里(那是唯一一份完整配置)。
+#
+# ⚠️ 换 key 时记得**轮换**:老 key 还留在 git 历史里,光改文件不作数,
+#    必须去厂商控制台把旧 key 作废。
+
+spring:
+  # ── PostgreSQL(会话留档 / 模型清单 / 客服知识库)──
+  # ⚠️ 生产用真实的 org.postgresql.Driver;本机想看 SQL 就用 p6spy 代理驱动
+  #    (URL 必须带 jdbc:p6spy: 前缀,p6spy 3.9 的 P6SpyDriver 只认这个前缀)。
+  datasource:
+    driver-class-name: com.p6spy.engine.spy.P6SpyDriver
+    url: jdbc:p6spy:postgresql://<你的库地址>:5432/robot
+    username: <你的库账号>
+    password: <你的库密码>
+
+  # ── Cassandra(聊天记忆存储)──
+  cassandra:
+    contact-points: <你的 Cassandra 地址>
+
+  # ── MCP Client(高德地图)──
+  # ⚠️ 打开后应用启动期会真的去连 MCP Server(拉起 node 子进程 + 握手),
+  #    连不上就启动失败;本机没装 Node 就保持 false。
+  ai:
+    mcp:
+      client:
+        enabled: false
+        stdio:
+          connections:
+            amap:
+              env:
+                AMAP_MAPS_API_KEY: <你的高德 Key>
+
+  # 开发期把异常细节暴露出来(生产是 never / false)
+  web:
+    error:
+      include-message: always
+      include-exception: true
+
+logging:
+  level:
+    com.quanxiaoha.xiaohaairobot: DEBUG
+
+app:
+  # TTS 按量计费(每次点「朗读」都真的调 MiniMax),不需要就保持 false
+  tts:
+    enabled: false
+    api-key: <你的 MiniMax Key>
+
+  customer-service:
+    embedding:
+      # 阿里云百炼的向量模型专用 key —— 与聊天模型的 key 不是同一把,别混用
+      # ⚠️ 这把没有 → 应用启动就失败(报「没有可用的 embedding API key」)
+      api-key: <你的百炼向量 Key>
+
+  models:
+    minimax:
+      api-key: <你的 MiniMax Key>
+
+  # 数据落 ./data(生产建议指到挂载卷)
+  chat-memory:
+    storage-path: ./data/chat-memory
+  feedback:
+    storage-path: ./data/feedback/feedback.jsonl
+
+  # 开发期放开所有来源(生产收紧成具体域名)
+  cors:
+    allowed-origin-patterns:
+      - "*"
+
+# 接口文档开发期全开:UI http://localhost:8080/scalar,spec http://localhost:8080/v3/api-docs
+springdoc:
+  api-docs:
+    enabled: true
+
+scalar:
+  enabled: true

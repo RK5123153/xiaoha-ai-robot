@@ -20,6 +20,7 @@ import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -212,5 +213,43 @@ class CustomerServiceAdvisorTests {
         assertNotSame(original, augmented, "没命中也要重建(要把「没检索到」写进提示词)");
         assertTrue(augmented.prompt().getUserMessage().getText().contains("没有检索到"),
                 "上下文那一段要说明没检索到");
+    }
+
+    @Test
+    @DisplayName("检索到的知识 → 通知外面(前端要展示「依据哪几条」)")
+    void hitsArePublished() {
+        List<List<RagHitVO>> received = new ArrayList<>();
+        CustomerServiceAdvisor advisor = new CustomerServiceAdvisor(
+                ragService(List.of(HIT), "知识内容"), null, 3, received::add);
+
+        advise(advisor, request());
+
+        assertEquals(1, received.size(), "回调要被调一次");
+        assertEquals(HIT, received.get(0).get(0), "回调要拿到命中的那几条");
+    }
+
+    @Test
+    @DisplayName("没给回调 → 照样能问答(来源只是补充信息)")
+    void worksWithoutListener() {
+        CustomerServiceAdvisor advisor = new CustomerServiceAdvisor(ragService(List.of(HIT), "知识内容"), null, 3);
+
+        ChatClientRequest augmented = advise(advisor, request());
+
+        assertTrue(augmented.prompt().getUserMessage().getText().contains("知识内容"),
+                "没有回调也要照常把知识拼进提示词");
+    }
+
+    @Test
+    @DisplayName("回调抛异常 → 不影响这一轮问答(来源只是补充信息)")
+    void listenerFailureDoesNotBreakTheTurn() {
+        CustomerServiceAdvisor advisor = new CustomerServiceAdvisor(
+                ragService(List.of(HIT), "知识内容"), null, 3, hits -> {
+                    throw new RuntimeException("推送失败");
+                });
+
+        ChatClientRequest augmented = advise(advisor, request());
+
+        assertTrue(augmented.prompt().getUserMessage().getText().contains("知识内容"),
+                "回调炸了也要把知识拼进提示词");
     }
 }

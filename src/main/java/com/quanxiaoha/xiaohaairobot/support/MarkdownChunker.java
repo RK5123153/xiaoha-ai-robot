@@ -130,9 +130,14 @@ public class MarkdownChunker {
                 currentHeading = "";
                 current = new StringBuilder(text);
             } else {
-                // ── 代码块 / 引用块:并进当前块 ──────────────────
+                // ── 代码块 / 引用块 / 行内代码:并进当前块 ──────────
                 if (current == null) {
-                    currentHeading = "";
+                    // ⚠️ **行内代码会把小节的 category 冲掉**(官方 Reader 的 visit(Code)
+                    //    就这么写的),但标题文字还在 title 元数据里 ——
+                    //    这一节仍然是「某个标题下的内容」,不能把标题丢了:
+                    //    标题一丢,块就少了上下文,检索时更容易被别的块挤掉
+                    //    (实测:FAQ 里带二维码的那一节就是这么「查不到」的)。
+                    currentHeading = title(section);
                     current = new StringBuilder();
                 }
                 current.append("\n\n").append(text);

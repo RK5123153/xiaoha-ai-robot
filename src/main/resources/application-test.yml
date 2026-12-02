@@ -1,24 +1,29 @@
 # 测试 / 联调环境 —— 启动:SPRING_PROFILES_ACTIVE=test java -jar app.jar
-# 特点:不烧 token(不真的调模型)、数据落到 target/ 不污染真实数据、日志安静。⚠️ api-key 是占位串(调真模型会 401)。
+#
+# 特点:不烧 token(不真的调模型)、数据落到 target/ 不污染真实数据、日志安静。
+#
+# ⚠️ **和 application.yml 的关系**:这里只写「和默认不一样」的项 ——
+#    全部配置项在 application.yml 里(唯一一份完整配置)。
+# ⚠️ ⚠️ **注意**:application.yml 会自动 import application-local.yml(本机覆盖),
+#    所以这个 profile **必须把自己要用假值的地方再覆盖一遍** ——
+#    否则测试环境会拿着真 key 去调厂商(烧钱),还会去连 MCP。
 
 spring:
   # ── PostgreSQL(MyBatis Plus 持久层)──
   # ⚠️ 没有独立的测试库 —— 这些表只建在 robot 库的 public schema 下,所以测试环境连的是同一个库。
   #    测试里请用带前缀的 chatId(比如 test-xxx),别和开发数据混在一起;断言前先清掉自己写的那几行。
+  # ⚠️ URL 必须带 jdbc:p6spy: 前缀(p6spy 3.9 的 P6SpyDriver 只认这个前缀)
   datasource:
-    # 同 dev:测试环境也用 p6spy 代理驱动,方便看实际执行的 SQL
     driver-class-name: com.p6spy.engine.spy.P6SpyDriver
-    # ⚠️ URL 必须带 jdbc:p6spy: 前缀(p6spy 3.9 的 P6SpyDriver 只认这个前缀)
-    url: ${POSTGRES_URL:jdbc:p6spy:postgresql://192.168.100.101:5432/robot}
-    username: ${POSTGRES_USERNAME:postgres}
-    password: ${POSTGRES_PASSWORD:postgres}
+    url: jdbc:p6spy:postgresql://192.168.100.101:5432/robot
+    username: postgres
+    password: postgres
 
   # ── Cassandra(聊天记忆存储)──
   # 测试环境连同一台 Cassandra,但用独立的键空间,不碰开发环境的存量数据。
   cassandra:
-    contact-points: ${CASSANDRA_CONTACT_POINTS:192.168.100.101}
-    port: ${CASSANDRA_PORT:9042}
-    local-datacenter: ${CASSANDRA_LOCAL_DATACENTER:datacenter1}
+    contact-points: 192.168.100.101
+
   ai:
     chat:
       memory:
@@ -26,6 +31,11 @@ spring:
           cassandra:
             # 独立键空间:测试产生的数据不会污染开发库(反之亦然)
             keyspace: xiaoha_ai_robot_test
+
+    # 测试环境不连 MCP(本机覆盖文件里可能是开着的,这里强制关掉 —— 连 MCP 要起 node 子进程)
+    mcp:
+      client:
+        enabled: false
 
 logging:
   level:
@@ -38,21 +48,18 @@ app:
     enabled: false
     api-key: test-dummy-key
 
+  customer-service:
+    embedding:
+      # 占位 key:测试环境不真的去向量化(但这把没有的话**应用起不来** —— 向量模型是 RAG 的必需品)
+      api-key: test-dummy-key
+
   models:
     minimax:
       # 占位 key:避免没配环境变量时启动就失败(测试环境不真的发请求)
-      api-key: ${MINIMAX_API_KEY:test-dummy-key}
+      api-key: test-dummy-key
 
   # 数据落到 target/ 下,mvn clean 一起清掉,不污染 ./data
   chat-memory:
     storage-path: ./target/test-data/chat-memory
   feedback:
     storage-path: ./target/test-data/feedback/feedback.jsonl
-
-# 文档在测试环境也关掉:省内存、免得测试环境的端口被外部扫到
-springdoc:
-  api-docs:
-    enabled: false
-
-scalar:
-  enabled: false

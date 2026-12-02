@@ -1,5 +1,7 @@
 package com.quanxiaoha.xiaohaairobot.support;
 
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
+
 import java.util.List;
 
 /**
@@ -48,6 +50,42 @@ public final class StreamPayload {
             sb.append("{\"title\":").append(jsonString(source.title()))
                     .append(",\"url\":").append(jsonString(source.url()))
                     .append('}');
+        }
+        return sb.append(']').toString();
+    }
+
+    /**
+     * 把「知识库命中的那几条」包成 JSON:
+     * {@code [{"file":"常见问题.md","heading":"常见问题 > 退款政策","distance":0.13}]}。
+     *
+     * <p>和 {@link #sources(List)} 一样<b>不走 JSON 信封</b> —— 它是数组,不是一段文本,
+     * 前端按 {@code event: knowledge} 单独解析。
+     *
+     * <p>⚠️ <b>distance 可能是 null</b>(关键词召回命中的块没算过向量距离)——
+     * 那就写成 {@code null},前端显示成「字面命中」而不是「距离未知」。
+     *
+     * @param hits 命中的知识块
+     * @return 可直接作为 SSE data 值的字符串
+     */
+    public static String knowledge(List<RagHitVO> hits) {
+        if (hits == null || hits.isEmpty()) {
+            return "[]";
+        }
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < hits.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            RagHitVO hit = hits.get(i);
+            sb.append("{\"file\":").append(jsonString(hit.getOriginalFileName()))
+                    .append(",\"heading\":").append(jsonString(hit.getHeading()))
+                    .append(",\"distance\":");
+            if (hit.getDistance() == null) {
+                sb.append("null");
+            } else {
+                sb.append(hit.getDistance());
+            }
+            sb.append('}');
         }
         return sb.append(']').toString();
     }

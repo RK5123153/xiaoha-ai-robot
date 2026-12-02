@@ -252,6 +252,27 @@ class MarkdownChunkerTests {
     }
 
     @Test
+    @DisplayName("小节里有行内代码 → 标题(面包屑)不能丢)")
+    void keepsHeadingWhenInlineCodeClobbersCategory() {
+        // ⚠️ 官方 Reader 的 visit(Code) 会把小节的 category 改成 code_inline,
+        //    把「这一节属于哪个标题」冲掉了 —— 标题一丢,块就少了上下文,
+        //    检索时更容易被别的块挤掉(实测:FAQ 里带二维码的那一节就这么查不到)。
+        MarkdownChunker chunker = chunker(500, 0, 0);
+        String markdown = """
+                ## 如何加入星球呢？
+
+                微信扫描下面的优惠券就能加入：`扫码加入`
+                """;
+
+        List<MarkdownChunker.Chunk> chunks = chunk(chunker, markdown);
+        assertEquals(1, chunks.size());
+        assertTrue(chunks.get(0).heading().contains("如何加入星球呢"),
+                "行内代码不该把标题挤掉,实际面包屑: " + chunks.get(0).heading());
+        assertTrue(chunks.get(0).content().contains("如何加入星球呢"),
+                "块正文里要带上面包屑,实际: " + chunks.get(0).content());
+    }
+
+    @Test
     @DisplayName("setext 标题(文字 + 下面的 --- / ===)→ 也算标题")
     void supportsSetextHeading() {
         MarkdownChunker chunker = chunker(500, 0, 0);

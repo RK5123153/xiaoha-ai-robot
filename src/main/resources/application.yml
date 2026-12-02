@@ -1,31 +1,52 @@
-# 公共配置 —— 所有环境共享的部分;环境差异一律放 application-{profile}.yml。
-# ⚠️ 用 spring.profiles.default 而不是 active:active 写进 jar 后生产忘覆盖就会以 dev 启动;default 只在没指定 profile 时兜底。
+# ══════════════════════════════════════════════════════════════════════
+# 应用配置 —— **唯一一份「全部配置项」都在这里的文件**
+# ══════════════════════════════════════════════════════════════════════
+#
+# 一件事说清楚:这份文件是「**线上怎么跑**」(生产安全的默认值);
+# 「**我这台机器怎么跑**」全在 application-local.yml(本机覆盖,不在版本库里)。
+#
+#   application.yml          ← 本文件:所有配置项 + 默认值 + 注释(改配置先看这里)
+#   application-local.yml    ← 本机覆盖(不进版本库):地址 / 密钥 / 开发期开关
+#   application-example.yml  ← application-local.yml 的模板(进版本库):新机器照着它改
+#   application-test.yml     ← 测试环境(小):独立 keyspace + 数据落 target/ + 安静日志
+#
+# ⚠️ **application-local.yml 会被自动加载**(见下面 spring.config.import),
+#    所以 IDEA 里直接点运行就行,不用配 SPRING_PROFILES_ACTIVE。
+#    没有它的话,应用**启动就失败**(连接串、密钥都没有默认值)——
+#    这是故意的:宁可不启动,也不要用「猜出来的地址」连到别的库上去。
+#    新机器:cp application-example.yml application-local.yml,照着里面的注释改。
+#
+# ⚠️ 这份文件里的值**一律带环境变量占位**:线上用环境变量覆盖,不改代码不改文件。
+#    需要「线上和本地不一样」的,写进 application-local.yml,不要在这里分叉。
 
 spring:
   application:
     name: xiaoha-ai-robot
 
   profiles:
-    # 没显式指定 profile 时用 dev;生产务必显式传 --spring.profiles.active=prod
+    # 没显式指定 profile 时用 dev(它现在只是「默认名字」,没有 application-dev.yml —— 所有差异都在 application-local.yml 里)
     default: dev
-    # ⚠️ 别用 spring.profiles.group.local: dev —— group 会把 dev 排在 local 后面,
-    #    而靠后的 profile 优先级更高,本机覆盖会失效。正确写法:SPRING_PROFILES_ACTIVE=dev,local
 
-  # 引入业务配置 —— 模型数据单独放在 application-models.yml
-  # 优先级实测:application-{profile}.yml 的值会覆盖这里引入的文件。
   config:
     import:
-      - classpath:application-models.yml
+      # ⚠️ 本机覆盖文件:地址 / 密钥 / 开发期开关都在里面
+      # ⚠️ optional: 文件不在(新机器没配、生产 jar 里没有)时**静默跳过**,不会启动失败
+      #    —— 真正「必须有」的东西(连接串、密钥)在下面是没有默认值的,缺了就启动失败,不会悄悄连错库
+      - optional:classpath:application-local.yml
 
   # 文件上传(Markdown 问答文件等)
   servlet:
     multipart:
       # ⚠️ 容器这一层要比 app.customer-service.max-file-size(10MB)大一点:
       #    留出的余量让应用层的检查先命中,用户拿到的是「文件超过 10MB 上限」,
-      #    而不是容器抛的 MaxUploadSizeExceededException(那个提示笼统,用户不知道怎么改)。
+      #    而不是容器抛的 MaxUploadSizeNotReadableException(那个提示笼统,用户不知道怎么改)。
       max-file-size: 12MB
       # 请求整体上限:比单文件大,给 multipart 边界和其它字段留点空间
       max-request-size: 16MB
+
+  lifecycle:
+    # 优雅停机最多等 30 秒,超时强制退出
+    timeout-per-shutdown-phase: 30s
 
   # 关闭 Spring AI 各 capability 的自动装配(空串 ≠ 任何 provider 值 → 不激活)。
   ai:
@@ -60,11 +81,9 @@ spring:
         # 一批最多写多少个文档
         max-document-batch-size: 100
 
-    # ── MCP Client(高德地图)──
-    # ⚠️ enabled 默认 **false**,各环境文件按需打开:客户端在启动期就要连 MCP Server,连不上 = 应用启动失败。
-
-    # ⚠️ Windows 上不能直接跑 npx(它是个 .cmd 批处理),必须用 cmd /c 包一层,
-    #    否则报 "CreateProcess error=2, 系统找不到指定的文件"。
+    # ── MCP Client(高德地图 / GitHub / QQ)──
+    # ⚠️ enabled 默认 **false**:客户端在启动期就要连 MCP Server,连不上 = 应用启动失败。
+    #    本机要开就在 application-local.yml 里改 true。
     mcp:
       client:
         enabled: false
@@ -99,7 +118,7 @@ spring:
                 #    ("found character '@' that cannot start any token")
                 - "@amap/amap-maps-mcp-server"
               env:
-                # 高德开放平台的 Key(各环境文件里给默认值/环境变量)
+                # 高德开放平台的 Key(本机放在 application-local.yml 里)
                 AMAP_MAPS_API_KEY: ${AMAP_MAPS_API_KEY:}
 
             # ── GitHub MCP Server(官方版)── 官方文档:https://github.com/github/github-mcp-server
@@ -135,7 +154,7 @@ spring:
             #    两个都开工具会重名,Spring AI 抛 "Multiple tools with the same name";PAT 头由 McpPatAuthCustomizer 自动加。
 
     # ── 聊天记忆落 Cassandra ──
-    # /v2/ai/** 的多轮对话上下文存在 Cassandra,服务重启不丢;这里配「存储布局」,数据库地址在各环境文件里配。
+    # /v2/ai/** 的多轮对话上下文存在 Cassandra,服务重启不丢;这里配「存储布局」,数据库地址在下面。
 
     # ⚠️ 键空间/表名只能用小写字母、数字、下划线 —— 别用连接线(-),否则建表报错。
     # ⚠️ 这套表是「每轮写一行快照」,靠 TTL 过期回收,所以 time-to-live 别设太大,否则磁盘会被历史快照吃满。
@@ -148,20 +167,53 @@ spring:
             time-to-live: 1095d # 数据自动过期时间(1095 天 ≈ 3 年)
             initialize-schema: true # 启动时自动建键空间/表
 
-  # ── Cassandra 连接参数(地址在各环境文件里配)──
+  # ── Cassandra 连接参数 ──
+  # ⚠️ **没有默认值**:必须显式给(本机写在 application-local.yml,线上用环境变量)。
+  #    填错 IP 直接起不来,不会悄悄把聊天记录写到别处。
   cassandra:
+    contact-points: ${CASSANDRA_CONTACT_POINTS}
+    port: ${CASSANDRA_PORT:9042}
+    # 本地数据中心名 —— 必须和集群实际配置的一致(大小写敏感),不一致启动直接失败。
+    local-datacenter: ${CASSANDRA_LOCAL_DATACENTER:datacenter1}
+    # ⚠️ 别写空串占位 —— Boot 只判断 username/password 是不是 null,空串会被当成"有账号",
+    #    驱动去做 SASL 握手,没开认证的集群会直接握手失败;开了认证就用 SPRING_CASSANDRA_USERNAME / _PASSWORD。
     request:
       # 单条 CQL 的超时;默认 2s 对「建键空间/改表」这类 schema 操作偏紧,节点有压力时会 AllNodesFailedException(启动随机失败)。
       timeout: 30s
 
-  # 让 500 响应体带上异常信息(Boot 4 的错误页属性挪到了 spring.web.error.*,旧名 server.error.* 已失效)。
-  # ⚠️ include-message 会把异常细节暴露给客户端 —— 生产环境在 application-prod.yml 里关成 never。
+  # ── PostgreSQL(MyBatis Plus 持久层)──
+  # 会话完整留档(t_chat / t_chat_message)+ 模型清单(t_ai_model)+ 客服问答文件(t_ai_customer_service_md_storage);
+  # 向量表 t_vector_store 由 Spring AI 的 PgVectorStore 自己建(见上面 spring.ai.vectorstore)。
+  # ⚠️ **没有默认值**:必须显式给(本机写在 application-local.yml,线上用环境变量)。
+  #    填错 IP 会直接起不来,不会悄悄把会话写进别处的库。
+  datasource:
+    # ⚠️ 生产用真实驱动(本机想看 SQL 就改成 p6spy 代理驱动,见 application-local.yml)
+    driver-class-name: org.postgresql.Driver
+    url: ${POSTGRES_URL}
+    username: ${POSTGRES_USERNAME}
+    password: ${POSTGRES_PASSWORD}
+    hikari: # HikariCP 连接池配置
+      pool-name: Xiaoha-AIRobot-HikariCP # 自定义连接池名称
+      auto-commit: true # 是否自动提交事务
+      connection-timeout: 30000 # 连接超时时间(毫秒)
+      idle-timeout: 600000 # 空闲连接存活最大时间(毫秒)
+      max-lifetime: 1800000 # 连接最大存活时间(毫秒)
+      minimum-idle: 5 # 最小空闲连接数
+      maximum-pool-size: 20 # 最大连接池大小
+      validation-timeout: 5000 # 连接校验超时(毫秒)
+
+  # 500 响应体带不带异常信息(Boot 4 的错误页属性挪到了 spring.web.error.*,旧名 server.error.* 已失效)。
+  # ⚠️ 生产**不外泄**异常细节(公共配置里是 never)—— 本机调试要在 application-local.yml 里改成 always/true。
   web:
     error:
-      include-message: always
-      include-exception: true
+      include-message: never
+      include-exception: false
 
 server:
+  # 云上通常由平台注入 PORT
+  port: ${PORT:8080}
+  # 优雅停机:SIGTERM 后停止收新请求、等存量请求做完再退出(SSE 会等完 app.sse.timeout-ms,别设太短)
+  shutdown: graceful
   servlet:
     encoding:
       charset: UTF-8
@@ -171,13 +223,20 @@ server:
 logging:
   # 用 Log4j2 自己的配置文件(见 resources/log4j2.xml)—— 排版、滚动策略、异步队列都在那儿配。
   # ⚠️ 指定了它之后,Spring Boot 的 logging.pattern.* / logging.file.* / logging.structured.* 全部失效,
-  #    只有 logging.level.* 还能用(各环境的级别在 application-{profile}.yml 里覆盖)。
+  #    只有 logging.level.* 还能用(各环境的级别在 application-local.yml / application-test.yml 里覆盖)。
   config: classpath:log4j2.xml
   level:
-    # 各环境的日志级别在 application-{profile}.yml 里覆盖
+    # ⚠️ 日志文件落在哪儿由 log4j2.xml 决定(见 resources/log4j2.xml 的 LOG_PATH),
+    #    默认是进程工作目录下的 ./logs —— 容器部署时工作目录是临时的,重启就没了。
+    #    生产请显式指定:java -DLOG_DIR=/var/log/xiaoha -jar app.jar
+    #    (归档文件保留 30 天、单个文件 100MB 滚动,规则同样在 log4j2.xml 里)
     root: INFO
+    com.quanxiaoha.xiaohaairobot: INFO
 
 app:
+  # 不传 ?model 时使用哪个 provider
+  default-provider: minimax
+
   # 聊天记忆策略(存储后端是 Cassandra)
   chat-memory:
     # 滑动窗口最多保留多少条消息(用户 + 助手算 2 条 → 50 条 ≈ 25 轮),超出的老消息淘汰。
@@ -185,11 +244,11 @@ app:
 
     # ⚠️ 旧版「文件版记忆」的目录,现在只作一次性迁移的数据源
     #    (POST /admin/chats/migrate-from-files);迁移完这个目录就可以删了(新数据不再落文件)。
-    storage-path: ./data/chat-memory
+    storage-path: ${DATA_DIR:/var/lib/xiaoha}/chat-memory
 
   # 点赞/点踩的落盘路径(JSONL,一行一条)
   feedback:
-    storage-path: ./data/feedback/feedback.jsonl
+    storage-path: ${DATA_DIR:/var/lib/xiaoha}/feedback/feedback.jsonl
 
   # AI 智能客服 —— 知识库问答文件的上传
   customer-service:
@@ -231,8 +290,9 @@ app:
       # ⚠️ 和 chat 模型的 base-url 不是一回事:chat 走各自的兼容端点,embedding 走百炼的
       #    /compatible-mode/v1/embeddings(完全按 OpenAI 的格式来)
       base-url: https://dashscope.aliyuncs.com/compatible-mode/v1
-      # ⚠️ 向量模型专用 —— 和聊天的 DASHSCOPE_API_KEY 是两个环境变量,别混用:
-      #    这把 key 只调向量模型,聊天模型不碰它
+      # ⚠️ **没有默认值**:向量模型是 RAG 的必需品,缺了就启动失败(报「没有可用的 embedding API key」),
+      #    而不是等到上传文件时才报 401。本机把真 key 写在 application-local.yml 里。
+      # ⚠️ 这把 key 只调向量模型,聊天模型不碰它(聊天走 app.models.*.api-key)
       api-key: ${DASHSCOPE_EMBEDDING_API_KEY:}
       model: text-embedding-v3
       # ⚠️ 百炼的 dimensions 只允许 64/128/256/512/768/1024(实测传 1536 会报错)
@@ -260,16 +320,28 @@ app:
       min-chunk-chars: 50
       # 检索时取几条
       top-k: 5
-      # 余弦距离阈值 —— 超过它的命中直接丢掉,不喂给模型。
+      # 余弦距离的绝对门槛 —— 超过它的命中直接丢掉,不喂给模型。
       # ⚠️ 向量检索永远会返回 top-k,哪怕一条都不相关;不相关的块塞进提示词,
       #    模型会拿它当依据编答案 —— 那种带「据知识库」样子的胡话比老实说「没查到」危险得多。
       # ⚠️ 这个数【跟着 embedding 模型走】,别照抄:
-      #    实测(百炼 text-embedding-v3,4 条知识的库):
-      #      问得对的那块   0.13 ~ 0.24
-      #      同一问题里问不着的块 0.43 ~ 0.56
-      #      完全无关的问题   0.58 起
+      #    实测(百炼 text-embedding-v3,本项目知识库):
+      #      问得对的那块   0.13 ~ 0.37
+      #      沾点边的(问的是爬虫,库里只有磁盘/排序)  0.46
+      #      完全无关的问题   0.64 起
       #    0.4 落在中间的缝隙里(相似度 ≥ 0.6)。换模型/换语料都值得重新量一遍。
       max-distance: 0.4
+      # 余弦距离的相对门槛 —— 比「这次最好的那条命中」差这么多的一律丢掉。
+      # ⚠️ 绝对门槛是固定值,可「相关」的距离在不同语料上差很多;拿最相关的当尺子,
+      #    门槛就跟着语料、跟着 embedding 模型自己适应了。
+      # ⚠️ 取值大了会漏内容(问得准的时候,0.12 会把 0.25 那条也相关的一起拦掉);
+      #    设成 0 = 关掉(只留绝对门槛)。
+      distance-margin: 0.12
+      # 同一个小节最多保留几条 —— 一节长内容切出来的几块面包屑一样,会把 top-k 占满,
+      #    别的知识点就没机会露头(表现就是「知识库里有答案,回答却漏了一截」)。
+      # ⚠️ 这是偏好不是硬上限:按它挑完还不够数时会放开限制补齐(宁可多给几条,也不能少给知识)。
+      max-chunks-per-section: 2
+      # 要不要启用关键词召回(型号/错误码这类「一个字都不能差」的查询,光靠语义不靠谱)
+      keyword-recall: true
 
   # MCP 客户端的补充配置
   mcp:
@@ -351,8 +423,11 @@ app:
     lang: zh
 
   # TTS 语音合成(可选功能:前端默认用浏览器内置 TTS;enabled=false 时 /v2/ai/speech 返回 501,前端退回浏览器 TTS)
-  # ⚠️ 打开后每次点「朗读」都会调一次 MiniMax(按量计费),改回 false 就立刻停;enabled / api-key 在各环境文件里配。
+  # ⚠️ 按量计费 —— 每次点「朗读」都会真的调一次 MiniMax;默认关闭(本机要开就在 application-local.yml 里改)。
+  # ⚠️ api-key 留空就借 app.models.minimax.api-key 的那个。
   tts:
+    enabled: false
+    api-key: ${MINIMAX_API_KEY:}
     base-url: https://api.minimaxi.com
     model: speech-02-hd
     # 音色 id(MiniMax 的 voice_id,不是音色名字);⚠️ 是 presenter_female(带 e)——
@@ -461,10 +536,11 @@ app:
         description: message
 
   # 跨域(CORS)配置 —— 被 CorsConfig 读取
-  # 开发环境放开所有来源;生产环境在 application-prod.yml 里收紧成具体域名。
+  # ⚠️ 生产**收紧成具体域名**(别偷懒写 "*":生产开放跨域等于把接口暴露给任意站点);
+  #    本机开发要在 application-local.yml 里放开。
   cors:
     allowed-origin-patterns:
-      - "*"
+      - ${CORS_ALLOWED_ORIGINS:https://app.example.com}
     allowed-methods:
       - GET
       - POST
@@ -479,6 +555,125 @@ app:
     # 预检请求缓存时长(秒),减少 OPTIONS 噪音
     max-age-seconds: 3600
 
+  # ══════════════════════════════════════════════════════════════════════
+  # 模型清单 —— 多 AI provider 统一登记
+  # ══════════════════════════════════════════════════════════════════════
+  # 加 alias / 加 model 只需在 app.models.<provider>.aliases 加一行(Java 不动);
+  # 加全新 provider 还要在 ChatModelRegistry.buildChatModel 加一个 case(厂商 SDK 协议不同)。
+  # 模型 ID 必须与各厂商文档完全一致。
+  models:
+
+    # ─── provider: MiniMax (Anthropic 兼容协议) ───
+    minimax:
+      type: anthropic
+      base-url: https://api.minimaxi.com/anthropic
+      # ⚠️ 密钥在 application-local.yml / 环境变量里;留空时应用能起,但一发请求就报
+      #    「provider 'minimax' 没有配置 API key」(见 ChatModelRouter#chatModelOf)
+      api-key: ${MINIMAX_API_KEY:}
+      temperature: 0.8
+      # max_tokens 是「思考 + 正文」的**总**预算(硬上限);⚠️ 历史故障:max-tokens 和 thinking-budget-tokens 都写 4096 →
+      #    思考链把额度吃光,模型以 stop_reason=max_tokens 结束、正文一个字没输出。实测 M3 思考一次要 5k~8k tokens。
+      max-tokens: 32768
+      # 上游 HTTP 请求超时(秒);⚠️ Spring AI 的 Anthropic 客户端默认只有 60 秒,M3 长回答要 100s+ 会直接掐断连接;
+      #    这个值要小于 app.sse.timeout-ms,让上游先超时,SSE 还有时间把错误事件发给前端。
+      timeout-seconds: 240
+      # Anthropic extended thinking(M3.1-Flash 这类支持深度思考的模型会用,不支持的忽略);设 0 或删掉即关闭。
+      # ⚠️ minimax 把它当「软提示」(给 2048 也会思考 5k~8k tokens),且必须显著小于 max-tokens,否则正文被挤掉(启动期会校验)。
+      thinking-budget-tokens: 4096
+      default-model: MiniMax-M3
+      aliases:
+        m3: MiniMax-M3
+        m2.7: MiniMax-M2.7
+        m3.1-flash: MiniMax-M3.1-Flash-Preview
+
+      # ─── 联网搜索(POST /chat/completion 传 networkSearch=true 时用)──
+      # ⚠️ 早先这里写着「MiniMax 不支持联网搜索,套不上 AnthropicChatOptions」—— **那是错的**,已实测推翻:
+      #    MiniMax 的 Anthropic 兼容端点(/anthropic/v1/messages)原生支持 Anthropic 的 web search 服务端工具
+      #    ({"type":"web_search_20260209","name":"web_search"}),搜索在厂商服务端完成,返回的正文是「查过网」的答案,
+      #    还会附带来源列表(标题 + 链接 + 页面时间,见 ChatSource / SSE 的 event: source)。
+      #    实测(2026-11-25,MiniMax-M3):「LPL 2025 年第三赛段季后赛什么时候开始」→ 答「9 月 7 日正式开打」,附 18 条来源。
+      # ⚠️ 搜索是按量计费的,max-uses 别开太大(一次回答最多搜几次)。
+      web-search:
+        enabled: true
+        # 一次回答里最多允许搜索几次(不配 = 用厂商默认)
+        max-uses: 3
+
+      # ─── 图片生成(文生图 /v10/ai/text2img)──
+      # ⚠️ base-url 必须带 /v1(OpenAI Java SDK 自己拼 /images/generations,不带就 404);图片模型走 OpenAI 兼容协议,不用引 dashscope-sdk-java 那种厂商 SDK。
+      image:
+        base-url: https://api.minimaxi.com/v1
+        model: MiniMax-H3-Image        # 另一个可选:MiniMax-H3-Image-Highspeed(更快)
+        size: 1024x1024                # 默认分辨率(宽x高)
+        n: 1                           # 默认生成张数
+        # 图片模型自己的别名(和上面的聊天别名分开,避免两边撞名)
+        aliases:
+          h3-image: MiniMax-H3-Image
+          h3-image-fast: MiniMax-H3-Image-Highspeed
+
+      # ─── 视频生成(图生视频 /v12/ai/text2video)──
+      # ⚠️ 视频接口不是 OpenAI 兼容协议,Spring AI 没有封装,这里用 MiniMax 原生的 /v1/video_generation(提交)、/v1/query/video_generation(查状态)、/v1/files/retrieve(拿下载地址);base-url 不带 /v1。
+      video:
+        base-url: https://api.minimaxi.com
+        model: I2V-01                # 图生视频模型
+        duration: 6                  # 时长(秒)
+        resolution: 1080P            # 分辨率
+        poll-interval-seconds: 5     # 轮询间隔(前端轮询 / SSE 推进度时用)
+
+    # 临时试一个新模型 ID 又不想动 yml? 直接 ?model=<完整模型ID> 走 passthrough 兜底,
+    # 用 default-provider 的配置动态 build ChatModel;启动日志会打 [model-registry] 便于排查。
+
+    # ─── provider: DeepSeek (OpenAI 兼容协议)──
+    # ⚠️ key 要自己申请(https://platform.deepseek.com/api_keys):export DEEPSEEK_API_KEY=sk-xxx;base-url 要带 /v1(SDK 自己拼 /chat/completions)。
+    deepseek:
+      type: openai
+      base-url: https://api.deepseek.com/v1
+      api-key: ${DEEPSEEK_API_KEY:}
+      temperature: 0.7
+      max-tokens: 4096
+      default-model: deepseek-chat
+      aliases:
+        ds: deepseek-chat
+        ds-r1: deepseek-reasoner
+
+    # ─── provider: 阿里百炼 (OpenAI 兼容协议)—— 多模态 / 视觉模型 ───
+    # base-url 要带 /v1(SDK 自己往后拼 /chat/completions);密钥:export DASHSCOPE_API_KEY=sk-xxx;base-url 也可用环境变量换(走网关 / 代理 / 本地 mock 时用得上)。
+    # ⚠️ 这个 provider 是给 /v9/ai/**(多模态)用的:minimax:M3、deepseek 是**纯文本模型**,发图片过去会被厂商拒。
+    bailian:
+      type: openai
+      base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      api-key: ${DASHSCOPE_API_KEY:}
+      temperature: 0.7
+      max-tokens: 4096
+      # 多模态模型要先「看」图再回答,比纯文本慢;Spring AI 的 OpenAI 客户端默认只给 60 秒
+      timeout-seconds: 240
+      default-model: qwen3.5-omni-flash
+      aliases:
+        qwen-omni: qwen3.5-omni-flash
+        qwen3.5-omni: qwen3.5-omni-flash
+
+      # 联网搜索(POST /chat/completion 的 networkSearch=true 时)。
+      # ⚠️ 阿里百炼的联网搜索是「请求体里带 enable_search:true」,由厂商服务端去搜 —— 走 OpenAI 兼容协议,
+      #    所以这里配成 extraBody。不同厂商的开关名字不一样(百炼是 enable_search,别的平台各有各的写法),
+      #    换厂商时改 body 里的键名即可。
+      # ⚠️ 不是所有百炼模型都支持这个参数:模型不支持时厂商会直接报错(不会忽略)。用之前确认目标模型支持。
+      web-search:
+        enabled: true
+        body:
+          enable_search: true
+
+    # ─── provider: Ollama (本地大模型)──
+    # 跑在本地 http://localhost:11434,不需要真 api key,填个占位即可;模型名按 `ollama list` 里实际显示的填(含 tag)。
+    ollama:
+      type: ollama
+      base-url: http://localhost:11434
+      api-key: ollama                   # 占位,Ollama 不验证
+      temperature: 0.7
+      max-tokens: 4096
+      default-model: qwen3.5:9b
+      aliases:
+        qwen: qwen3.5:9b
+        qwen-9b: qwen3.5:9b
+
 # ── MyBatis Plus(持久层,操作 PostgreSQL)──
 # Mapper 接口在 domain/mapper 包下,由 config/MybatisPlusConfig 的 @MapperScan 扫描。
 mybatis-plus:
@@ -490,13 +685,17 @@ mybatis-plus:
     map-underscore-to-camel-case: true
 
 # ── OpenAPI 接口文档(Springdoc + Scalar UI)──
-# UI http://localhost:8080/scalar(人看的),spec http://localhost:8080/v3/api-docs(OpenAPI 3.1 JSON);enabled 的开关按环境配:开发开、生产关。
+# UI http://localhost:8080/scalar(人看的),spec http://localhost:8080/v3/api-docs(OpenAPI 3.1 JSON)
+# ⚠️ 生产**关闭**:/v3/api-docs 会完整暴露接口清单、参数名、内部路径,本身就是一份攻击面地图。
+#    本机开发要在 application-local.yml 里打开。
 springdoc:
   api-docs:
+    enabled: false
     path: /v3/api-docs
   # 别把 actuator 的端点混进接口文档
   show-actuator: false
 
 scalar:
+  enabled: false
   page-title: 小哈 AI 机器人 API
   dark-mode: true

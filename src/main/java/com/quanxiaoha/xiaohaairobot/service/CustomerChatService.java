@@ -8,12 +8,14 @@ import com.quanxiaoha.xiaohaairobot.config.ChatRetryProperties;
 import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.config.SseProperties;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.CustomerChatReqVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
 import com.quanxiaoha.xiaohaairobot.support.ChatContentSupport;
 import com.quanxiaoha.xiaohaairobot.support.ChatPromptFactory;
 import com.quanxiaoha.xiaohaairobot.support.LogSupport;
 import com.quanxiaoha.xiaohaairobot.support.ModelErrorSupport;
 import com.quanxiaoha.xiaohaairobot.support.PromptOptionsSupport;
 import com.quanxiaoha.xiaohaairobot.support.SseChatSupport;
+import com.quanxiaoha.xiaohaairobot.support.StreamPayload;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
@@ -22,6 +24,7 @@ import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -63,7 +66,11 @@ public class CustomerChatService {
             3. 回答简洁,用中文口语化表达,必要时分点列出；
             4. 不要暴露「知识库」「切片」「向量」这些内部说法,
                就当成自己本来就知道这些信息一样回答；
-            5. 不要用「根据上下文」「所提供的信息」这类生硬说法 —— 直接把内容讲出来。
+            5. 不要用「根据上下文」「所提供的信息」这类生硬说法 —— 直接把内容讲出来；
+            6. 「知识库内容」里的链接和图片要**原样写出来**:
+               图片用 Markdown 图片语法(![说明](图片地址)),链接用 Markdown 链接语法([说明](链接地址));
+               不要改写、不要省略,更不要只说「见上图」——
+               用户点得开、看得见,才算真的答上了。
             """;
 
     /** 知识库检索(advisor 内部用) */
@@ -126,19 +133,24 @@ public class CustomerChatService {
         ChatOptions options = PromptOptionsSupport.merge(chatModel,
                 router.thinkingBudgetOf(resolved.provider()), temperature, null);
 
-        // ── 3. 组装请求:系统提示词(客服身份)+ 本轮提问 ──
+        // ── 3. 建 emitter ──
+        //    ⚠️ **要早于 advisor 的组装**:advisor 要用它把「这次检索到了哪几条知识」
+        //    推给前端(event: knowledge),拿不到 emitter 就推不了。
+        SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
+
+        // ── 4. 组装请求:系统提示词(客服身份)+ 本轮提问 ──
         //    委托给 ChatPromptFactory:「请求长什么样」只有它说了算,
         //    这样客服问答和 /v2/ai/**、/chat/completion 发给模型的请求是同一套。
         ChatClient.ChatClientRequestSpec spec = promptFactory.build(
                 clientOf(resolved, chatModel), options, List.of(), CUSTOMER_ROLE, question, List.of());
 
-        // ── 4. 挂上 RAG advisor:调模型之前去知识库检索,把命中内容拼进本轮提问 ──
+        // ── 5. 挂上 RAG advisor:调模型之前去知识库检索,把命中内容拼进本轮提问 ──
         //    ⚠️ advisor 是「每请求一个」的:知识库 ID、检索条数都是这次请求自己的参数。
-        spec.advisors(new CustomerServiceAdvisor(ragService, req.getKbId(), req.getTopK()));
+        spec.advisors(new CustomerServiceAdvisor(ragService, req.getKbId(), req.getTopK(),
+                hits -> sendKnowledge(emitter, hits)));
 
-        // ── 5. 流式输出 ──
-        SseEmitter emitter = new SseEmitter(sseProps.getTimeoutMs());
-        // ⚠️ 每次调用都是一条全新的流:厂商把这一轮挂起时后端会自动重试
+        // ── 6. 流式输出 ──
+        //    ⚠️ 每次调用都是一条全新的流:厂商把这一轮挂起时后端会自动重试
         //    (见 app.chat-retry.pause-turn-attempts)。
         SseChatSupport.pump(
                 () -> spec.stream().chatResponse()
@@ -150,6 +162,31 @@ public class CustomerChatService {
                 (reason, attempts) -> log.warn("[customer-chat] 没有正文输出,finishReason={} 试了 {} 次 → {}",
                         reason, attempts, ChatContentSupport.emptyAnswerTip(reason, attempts)));
         return emitter;
+    }
+
+    /**
+     * 把「这次检索到了哪几条知识」推给前端 —— {@code event: knowledge}。
+     *
+     * <p>⚠️ <b>为什么要给前端</b>:客服的回答是「照着知识库说的」,
+     * 用户凭什么信?把来源摆出来(哪个文件、哪一节、多近),
+     * 用户自己能判断「这条答案是不是从知识库里来的」——
+     * 顺带也让「检索到了但没答好」这类问题能被发现。
+     *
+     * @param emitter SSE 连接
+     * @param hits   命中的知识块
+     */
+    private void sendKnowledge(SseEmitter emitter, List<RagHitVO> hits) {
+        if (hits == null || hits.isEmpty()) {
+            return;
+        }
+        try {
+            emitter.send(SseEmitter.event().name("knowledge")
+                    .data(StreamPayload.knowledge(hits)));
+            log.info("[customer-chat] 推送知识来源 {} 条", hits.size());
+        } catch (IOException | IllegalStateException e) {
+            // ⚠️ 客户端已经断开 —— 忽略(来源只是补充信息,不影响正文)
+            log.debug("[customer-chat] 知识来源推送失败(客户端可能已断开): {}", e.getMessage());
+        }
     }
 
     /**

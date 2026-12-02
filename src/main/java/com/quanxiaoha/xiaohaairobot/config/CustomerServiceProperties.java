@@ -332,20 +332,75 @@ public class CustomerServiceProperties {
         private int topK = 5;
 
         /**
-         * 余弦距离阈值 —— 超过这个值的命中<b>直接丢掉</b>,不喂给模型。
+         * 余弦距离的<b>绝对</b>门槛 —— 超过这个值的命中<b>直接丢掉</b>,不喂给模型。
          *
-         * <p>⚠️ <b>为什么要有阈值</b>:向量检索<b>永远</b>会返回 top-k,哪怕一条都不相关
+         * <p>⚠️ <b>为什么要有门槛</b>:向量检索<b>永远</b>会返回 top-k,哪怕一条都不相关
          * (「北京今天天气怎么样」在只有 4 条知识的库里也会返回 4 条,距离 0.98~1.01)。
          * 把这些不相关的块塞进提示词,模型会拿它们当答案依据 —— 编出来的答案还带着
          * 「据知识库」的样子,比老实说「没查到」危险得多。
          *
-         * <p>余弦距离越小越像(0 = 完全相同),0.4 相当于「相似度 ≥ 0.6」。
-         * ⚠️ <b>这个数跟着 embedding 模型走</b>,实测(百炼 text-embedding-v3):
-         * 问得对的那块 0.13~0.24、同一问题里问不着的块 0.43~0.56、
-         * 完全无关的问题 0.58 起 —— 0.4 正好落在中间的缝隙里。
-         * 换模型或换语料风格都要重新量一遍。
+         * <p>余弦距离越小越像(0 = 完全相同)。
+         * ⚠️ <b>这个数跟着 embedding 模型和语料走,必须实测</b>。
+         * 本项目知识库(百炼 text-embedding-v3)实测:
+         * <pre>
+         *   问得对的那块                          0.13 ~ 0.37
+         *   沾点边的(问爬虫,库里只有磁盘/排序)      0.46
+         *   完全无关的(北京今天天气)              0.64 起
+         * </pre>
+         * 0.4 正好卡在「对得上」和「沾边」之间 —— 这就是它的来历。
+         *
+         * <p>⚠️ <b>它和 {@link #distanceMargin} 是分工,不是重复</b>:
+         * <ul>
+         *   <li><b>绝对门槛</b>管「完全问不着」的 —— 固定值,靠实测定;</li>
+         *   <li><b>相对门槛</b>管「问到了,但混进来几条挨边的」 ——
+         *       拿「这次最好的那条」当尺子,门槛跟着语料自己适应。</li>
+         * </ul>
          */
         private double maxDistance = 0.4D;
+
+        /**
+         * 余弦距离的<b>相对</b>门槛 —— 比「这次最好的那条命中」差这么多的一律丢掉。
+         *
+         * <p>⚠️ <b>为什么要有它</b>:绝对门槛是固定值,可「相关」的距离在不同语料上差很多
+         * (长文档切出来的块,问得对的那块可能就在 0.3~0.45;短问答则更低),
+         * 一个固定值要么拦掉对的、要么放进来一堆错的。
+         * 拿最相关的当尺子,门槛就跟着语料、跟着 embedding 模型自己适应了。
+         *
+         * <p>⚠️ <b>取值大了会漏内容</b>:问得准的时候(最好那条 0.125),
+         * 0.12 的门槛会把 0.25 那条(<b>也</b>相关)一起拦掉 ——
+         * 这正是「回答不完整」的成因之一。
+         * 0.12 是在「多给几条相关的」和「别混进一堆不相关的」之间取的折中:
+         * 本项目实测,问得准的那几块彼此相差 0.05~0.07(留在门槛内),
+         * 差到 0.12 以上的就基本是「同一个库里别的话题」了。
+         *
+         * <p>⚠️ <b>设成 0 就等于关掉</b>(只留绝对门槛)。
+         */
+        private double distanceMargin = 0.12D;
+
+        /**
+         * 同一个小节最多保留几条 —— 防止「一个长问答的碎片」把 top-k 全占了。
+         *
+         * <p>⚠️ <b>为什么要有它</b>:一节长内容会被切成好几块(见 {@code MarkdownChunker}),
+         * 这几块的<b>标题路径一模一样</b>(面包屑)。问题里出现了那个标题的词时,
+         * 这几块会一起挤进前几名 —— 别的知识点根本没机会露头。
+         * 表现就是「知识库里明明有答案,回答却漏了一截」。
+         *
+         * <p>⚠️ <b>这是偏好,不是硬上限</b>:多样性挑完了还不够数的话,会放开限制再补 ——
+         * 宁可多给几条相关的,也不能少给模型知识。
+         */
+        private int maxChunksPerSection = 2;
+
+        /**
+         * 要不要启用<b>关键词召回</b>(精确查询的那一路)。
+         *
+         * <p>⚠️ <b>什么时候需要它</b>:问题里带型号、错误码这类「一个字都不能差」的词时
+         * (「A3052 支持蓝牙吗」「报错 ERR_0x8007 怎么处理」)——
+         * 向量检索在这类查询上不可靠(「A3052」和「A3053」的向量几乎重合),
+         * 得靠字面匹配兜住。详见 {@code KeywordChunkSearch}。
+         *
+         * <p>关掉之后检索退回纯向量(行为和以前一样)。
+         */
+        private boolean keywordRecall = true;
 
         public boolean isEnabled() {
             return enabled;
@@ -413,6 +468,30 @@ public class CustomerServiceProperties {
 
         public void setMaxDistance(double maxDistance) {
             this.maxDistance = maxDistance;
+        }
+
+        public double getDistanceMargin() {
+            return distanceMargin;
+        }
+
+        public void setDistanceMargin(double distanceMargin) {
+            this.distanceMargin = distanceMargin;
+        }
+
+        public int getMaxChunksPerSection() {
+            return maxChunksPerSection;
+        }
+
+        public void setMaxChunksPerSection(int maxChunksPerSection) {
+            this.maxChunksPerSection = maxChunksPerSection;
+        }
+
+        public boolean isKeywordRecall() {
+            return keywordRecall;
+        }
+
+        public void setKeywordRecall(boolean keywordRecall) {
+            this.keywordRecall = keywordRecall;
         }
 
         public void setTopK(int topK) {

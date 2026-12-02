@@ -29,6 +29,14 @@ public class RagHitVO {
     /** 该切片在原文中的序号 */
     private Integer chunkIndex;
 
+    /**
+     * 该切片所属的小节(标题路径,面包屑)—— 比如「常见问题 &gt; 退款政策」。
+     *
+     * <p>前端展示「这条答案来自哪一节」时用它;只有文件名的话,
+     * 用户看到「来自 常见问题.md」根本不知道是哪一条问答。
+     */
+    private String heading;
+
     private String content;
 
     /** 附加信息(JSON 文本):文件名 / 章节等 */

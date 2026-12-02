@@ -41,7 +41,8 @@
         <mybatis-plus.version>3.5.16</mybatis-plus.version>
         <!--
             p6spy 版本 —— 代理 JDBC 驱动,打印实际执行的 SQL + 耗时(开发/测试环境用)。
-            ⚠️ 有性能开销,生产环境不要开(见 application-prod.yml,那里用真实的 pg 驱动)。
+            ⚠️ 有性能开销,生产环境不要开(生产用 application.yml 里的真实 pg 驱动,
+               开发机在 application-local.yml 里切到代理驱动,配置见 resources/spy.properties)。
         -->
         <p6spy.version>3.9.1</p6spy.version>
         <!--
@@ -277,6 +278,23 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <!--
+                ⚠️ **把 application-local.yml 排除出 jar**。
+                它是本机覆盖(地址 / 密钥),虽然 .gitignore 让它不进版本库,
+                但它就在 src/main/resources 下 —— maven-resources-plugin 会照样把它复制进
+                target/classes,jar 里就带着密钥了(谁拿到 jar 谁就能用你的余额)。
+                排除后:开发机照样能用(target/classes 里有),jar 里干干净净。
+                ⚠️ 只排除 jar、不排除 resources:IDEA 用 target/classes 跑,不受影响。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <excludes>
+                        <exclude>application-local.yml</exclude>
+                    </excludes>
+                </configuration>
             </plugin>
         </plugins>
     </build>

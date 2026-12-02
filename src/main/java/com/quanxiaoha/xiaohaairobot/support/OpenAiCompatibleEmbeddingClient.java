@@ -81,7 +81,9 @@ public class OpenAiCompatibleEmbeddingClient implements EmbeddingClient {
         if (key == null || key.isBlank()) {
             throw new IllegalStateException(
                     "没有可用的 embedding API key:配 app.customer-service.embedding.api-key,或者配 app.models."
-                            + this.props.getProvider() + ".api-key");
+                            + this.props.getProvider() + ".api-key"
+                            + "(本机开发:把 key 写在 src/main/resources/application-local.yml 里,"
+                            + "启动用 dev,local 两个 profile —— 版本库里不放真 key)");
         }
 
         // ⚠️ 建模型的写法和项目里 ChatModelRegistry 一致(同一个 OpenAI 兼容入口)

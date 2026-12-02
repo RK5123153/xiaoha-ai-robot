@@ -22,6 +22,7 @@ import reactor.core.scheduler.Schedulers;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * 智能客服 Advisor —— <b>调模型之前先去知识库检索,把命中内容拼进本轮提问</b>(教程里的
@@ -87,14 +88,34 @@ public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
     private final int topK;
 
     /**
+     * 「这次检索到了什么」的回调 —— 用来把命中内容通知给外面(比如推给前端)。
+     *
+     * <p>⚠️ <b>可以没有</b>(null):不关心来源的话,传 null 就行。
+     * 回调抛异常也不该影响这一轮问答 —— 它只是「顺带告诉用户依据了哪几条」。
+     */
+    private final Consumer<List<RagHitVO>> hitListener;
+
+    /**
      * @param ragService 知识库检索
      * @param kbId       知识库 ID(null = 全部)
      * @param topK       检索条数(null / <=0 = 用默认值)
      */
     public CustomerServiceAdvisor(RagService ragService, Long kbId, Integer topK) {
+        this(ragService, kbId, topK, null);
+    }
+
+    /**
+     * @param ragService  知识库检索
+     * @param kbId        知识库 ID(null = 全部)
+     * @param topK        检索条数(null / <=0 = 用默认值)
+     * @param hitListener 「检索到了什么」的回调(null = 不通知)
+     */
+    public CustomerServiceAdvisor(RagService ragService, Long kbId, Integer topK,
+                                  Consumer<List<RagHitVO>> hitListener) {
         this.ragService = ragService;
         this.kbId = kbId;
         this.topK = (topK == null || topK <= 0) ? 0 : topK;
+        this.hitListener = hitListener;
     }
 
     /**
@@ -132,6 +153,23 @@ public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
     }
 
     /**
+     * 把「检索到了什么」告诉外面 —— 出问题也不该影响这一轮问答。
+     *
+     * @param hits 命中的知识块
+     */
+    private void notifyHits(List<RagHitVO> hits) {
+        if (hitListener == null || hits == null || hits.isEmpty()) {
+            return;
+        }
+        try {
+            hitListener.accept(hits);
+        } catch (RuntimeException e) {
+            // ⚠️ 通知失败只是「前端少显示一份来源」,不该让整个问答失败
+            log.warn("[customer-advisor] 推送检索命中失败: {}", e.getMessage());
+        }
+    }
+
+    /**
      * 检索知识库,把命中内容拼进本轮提问。
      *
      * @param request 原始请求
@@ -142,6 +180,9 @@ public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
         String question = prompt.getUserMessage().getText();
 
         List<RagHitVO> hits = ragService.search(question, kbId, topK);
+        // ⚠️ 通知外面「这次检索到了什么」(前端要展示「依据哪几条知识」)
+        //    —— 放在检索之后、拼提示词之前:失败也不该影响这一轮问答
+        notifyHits(hits);
         // ⚠️ 没命中也要把「上下文」这一段拼进去(见 NO_HIT_CONTEXT 的说明):
         //    模型得看得见「这次没查到」,才会走系统提示词里的兜底话术,
         //    而不是拿自己的知识编一个答案出来。
