@@ -36,7 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ControllerPathTests {
 
-    /** 扫哪个包 */
     private static final String BASE_PACKAGE = "com.quanxiaoha.xiaohaairobot";
 
     @Test
@@ -63,7 +62,6 @@ class ControllerPathTests {
                 "这些接口挂了多个路径(一个接口只留一个路径,理由写在方法注释里):" + offenders);
     }
 
-    /** 取出路径数组,多于一个就记下来 */
     private void check(RequestMapping mapping, String where, List<String> offenders) {
         if (mapping == null) {
             return;

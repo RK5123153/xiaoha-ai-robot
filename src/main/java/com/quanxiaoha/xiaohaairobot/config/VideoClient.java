@@ -39,16 +39,16 @@ public class VideoClient {
     /**
      * 任务状态。
      *
-     * @param taskId  任务 ID
-     * @param status  {@code Preparing} / {@code Processing} / {@code Success} / {@code Fail}
-     * @param fileId  生成完成后的文件 ID(用来换下载地址)
-     * @param width   视频宽
-     * @param height  视频高
+     * @param taskId    任务 ID(轮询状态和取下载地址都用它)
+     * @param status    {@code Preparing} / {@code Processing} / {@code Success} / {@code Fail}
+     * @param fileId    生成完成后的文件 ID(用来换下载地址)
+     * @param width     视频宽度(像素)
+     * @param height    视频高度(像素)
+     * @param statusMsg 状态说明(厂商给的文字;失败时就是失败原因)
      */
     public record VideoTask(String taskId, String status, String fileId,
                             int width, int height, String statusMsg) {
 
-        /** 任务是否已经出结果(成功或失败) */
         public boolean finished() {
             return "Success".equalsIgnoreCase(status) || "Fail".equalsIgnoreCase(status);
         }
@@ -66,7 +66,6 @@ public class VideoClient {
      * @param imageDataUrl 首帧图片:base64 data URL 或网络 URL
      * @param duration     时长(秒,null = 用配置的)
      * @param resolution   分辨率(null = 用配置的)
-     * @return task_id
      * @throws VideoException 上游拒绝(模型名错 / 参数不合法 / 没权限)
      */
     public String submit(String providerName, String prompt, String imageDataUrl,
@@ -108,9 +107,6 @@ public class VideoClient {
 
     /**
      * 查任务状态。
-     *
-     * @param providerName provider 名
-     * @param taskId       任务 ID
      */
     public VideoTask query(String providerName, String taskId) {
         ModelCatalogProperties.ProviderConfig provider = props.getModels().get(providerName);
@@ -135,7 +131,8 @@ public class VideoClient {
     /**
      * 取视频文件的下载地址。
      *
-     * @param fileId 文件 ID(任务成功后才有)
+     * @param providerName provider 名(决定用哪家的签名规则)
+     * @param fileId       文件 ID(任务成功后才有)
      * @return 带签名的下载链接(24 小时有效)
      */
     public String downloadUrl(String providerName, String fileId) {
@@ -216,7 +213,6 @@ public class VideoClient {
         return node;
     }
 
-    /** 视频接口调用失败 */
     public static class VideoException extends RuntimeException {
         public VideoException(String message) {
             super(message);

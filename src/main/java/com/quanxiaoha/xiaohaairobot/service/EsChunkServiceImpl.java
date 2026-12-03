@@ -28,7 +28,6 @@ import java.util.Map;
  * <p><b>索引长什么样</b>(一个 chunk 一条文档):
  * <pre>
  *   _id                 不分词 —— 复用 PGVector 里的块 ID,融合时按 ID 对上
- *   content             text    —— 建索引 ik_max_word,查询 ik_smart
  *   file_id             keyword —— 归属文件 ID(按它清理)
  *   kb_id               keyword —— 归属知识库(按它过滤)
  *   original_file_name  keyword —— 原始文件名(给用户看出处)
@@ -36,19 +35,17 @@ import java.util.Map;
  *   heading             keyword —— 标题路径(面包屑,同节去重用)
  * </pre>
  *
- * <p>⚠️ <b>为什么建索引用 ik_max_word、查询用 ik_smart</b>:
+ * <p>⚠️ <b>建索引用 ik_max_word、查询用 ik_smart</b>:
  * 建索引时切得细一点(「加入星球」会切出「加入」「入星」「星球」……)，
  * 召回时切得干净一点(「加入」「星球」）。细的那份留在索引里当候选，
  * 干净的那份拿去比对 —— 命中面更宽，又不会拿「入星」这种碎片去误命中。
  *
  * <p>⚠️ <b>正文分词器是 IK,得先在 ES 上装好 analysis-ik 插件</b>:
  * 没装的话建索引就失败(analyzer [ik_max_word] not found)。
- * 装不了的话把 {@code analyzer} 改成 {@code standard} 也能跑 ——
- * 但 {@code standard} 把中文按<b>单字</b>切,召回质量差一截,别当成平替。
+ * 改成 {@code standard} 也能跑,但它把中文按<b>单字</b>切,召回质量差一截,别当成平替。
  *
  * <p>⚠️ <b>ES 不可用时不能拖垮别的功能</b>:关键词召回是「锦上添花」的一路,
- * 写失败记日志、读失败当「没命中」—— 向量那一路照常
- * (和 {@code KeywordChunkSearch} 一样的取舍)。
+ * 写失败记日志、读失败当「没命中」—— 向量那一路照常。
  */
 @Service
 @Slf4j
@@ -62,10 +59,8 @@ public class EsChunkServiceImpl implements EsChunkService {
     public static final String FIELD_CHUNK_INDEX = "chunk_index";
     public static final String FIELD_HEADING = "heading";
 
-    /** ES 客户端 */
     private final ElasticsearchClient elasticsearchClient;
 
-    /** ES 相关的配置 */
     private final CustomerServiceProperties.Elasticsearch config;
 
     public EsChunkServiceImpl(ElasticsearchClient elasticsearchClient,
@@ -86,15 +81,14 @@ public class EsChunkServiceImpl implements EsChunkService {
                     // 本地环境:1 个主分片、0 个副本就够(单节点)
                     .settings(s -> s.numberOfShards("1").numberOfReplicas("0"))
                     .mappings(m -> m
-                            // 正文:建索引用 ik_max_word(切得细),查询用 ik_smart(词干净,减少误命中)
                             .properties(FIELD_CONTENT, p -> p.text(t -> t
                                     .analyzer("ik_max_word")
                                     .searchAnalyzer("ik_smart")))
-                            // 归属文件 ID —— 按它清理这个文件的所有块
+                            // 按它清理这个文件的所有块
                             .properties(FIELD_FILE_ID, p -> p.keyword(k -> k))
-                            // 归属知识库 —— 按它过滤(没归到任何知识库的文件存空串)
+                            // 按它过滤(没归到任何知识库的文件存空串)
                             .properties(FIELD_KB_ID, p -> p.keyword(k -> k))
-                            // 原始文件名:给用户看「这句是知识库里哪一条说的」
+                            // 给用户看出处
                             .properties(FIELD_ORIGINAL_FILE_NAME, p -> p.keyword(k -> k))
                             .properties(FIELD_CHUNK_INDEX, p -> p.integer(i -> i))
                             // 标题路径(面包屑):同节去重靠它
@@ -135,15 +129,13 @@ public class EsChunkServiceImpl implements EsChunkService {
                 }
                 bulk.operations(op -> op.index(idx -> idx
                         .index(indexName)
-                        // ⚠️ _id 直接复用 PGVector 里的块 ID:
-                        //    同一个块在两边是同一个标识,融合时按 ID 就能对上;
-                        //    同一份内容重复写会覆盖同一条文档,天然幂等。
+                        // ⚠️ _id 直接复用 PGVector 里的块 ID:同一个块在两边是同一个标识,
+                        //    融合时按 ID 就能对上;重复写会覆盖同一条文档,天然幂等。
                         .id(document.getId())
                         .document(source)));
             }
-            // ⚠️ 最后一批等一次 refresh:文件紧接着就要标记「已完成」,
-            //    不等的话可能出现「文件已完成、但 ES 里还查不到」的窗口
-            //    (ES 默认 1 秒才刷新一次索引)。
+            // ⚠️ 最后一批等一次 refresh:文件紧接着就要标记「已完成」,不等的话可能出现
+            //    「文件已完成、但 ES 里还查不到」的窗口(ES 默认 1 秒才刷新一次索引)。
             if (to >= documents.size()) {
                 bulk.refresh(Refresh.WaitFor);
             }
@@ -169,7 +161,6 @@ public class EsChunkServiceImpl implements EsChunkService {
     public void deleteByFileId(Long fileId) throws IOException {
         String indexName = config.getIndexName();
         if (!indexExists(indexName)) {
-            // 索引都还没有,说明从来没写过东西 —— 没什么可删的
             log.info("[es] 索引 [{}] 还不存在,跳过删除", indexName);
             return;
         }
@@ -229,10 +220,9 @@ public class EsChunkServiceImpl implements EsChunkService {
      * 这个口径必须和向量路({@code eq(kbId, N)})、PG 字面路
      * ({@code m.kb_id = N})一字不差,否则三路看到的文件集合不一样。
      *
-     * @param question 用户的问题
+     * @param question 用户的问句(取字面词去 match 查询)
      * @param kbId     知识库 ID;null = 不按知识库过滤(查全部)
-     * @param limit    最多取几条
-     * @return 检索请求
+     * @param limit    最多取几块(写进 ES 的 size)
      */
     private SearchRequest buildSearchRequest(String question, Long kbId, int limit) {
         SearchRequest.Builder builder = new SearchRequest.Builder()
@@ -259,7 +249,6 @@ public class EsChunkServiceImpl implements EsChunkService {
         return builder.build();
     }
 
-    /** 索引在不在 */
     private boolean indexExists(String indexName) throws IOException {
         return elasticsearchClient.indices().exists(e -> e.index(indexName)).value();
     }
@@ -270,10 +259,8 @@ public class EsChunkServiceImpl implements EsChunkService {
      * <p>⚠️ <b>相对门槛是主力</b>:BM25 的绝对分数跟着语料走(实测:相关的问句最低 1.06 分,
      * 无关的问句最高 1.87 分 —— 两段是重叠的,固定门槛根本分不开),
      * 但「这次最好的那条是它的几分之几」这个比例是稳的。
-     * (道理和向量那边的 {@code distanceMargin} 一样:拿最好的那条当尺子。)
      *
      * @param hits 命中(按分数从高到低)
-     * @return 分数下限
      */
     private double scoreFloor(List<Hit<Map>> hits) {
         double floor = config.getMinScore();
@@ -291,7 +278,6 @@ public class EsChunkServiceImpl implements EsChunkService {
     /**
      * 文档块 → ES 文档体(字段名和建索引时的映射一一对应)。
      *
-     * @param document 文档块
      * @return 文档体;没有 {@code mdStorageId} 就返回 null(这块没法按文件清理,不能写进去)
      */
     private Map<String, Object> toSource(Document document) {
@@ -322,7 +308,6 @@ public class EsChunkServiceImpl implements EsChunkService {
      * {@code originalFileName} / {@code chunkIndex} / {@code heading})——
      * 融合和拼上下文都按这些键取值(见 {@code RagService})。
      *
-     * @param hit ES 命中
      * @return 文档块;正文为空就返回 null
      */
     @SuppressWarnings("unchecked")
@@ -341,8 +326,7 @@ public class EsChunkServiceImpl implements EsChunkService {
         if (fileId != null) {
             metadata.put(KnowledgeMetadata.MD_STORAGE_ID, fileId);
         }
-        // ⚠️ 知识库 ID 也要还原回来:这一路命中的块要和向量路的块「长得一样」,
-        //    融合、拼上下文、算引用出处都按同一套元数据键取值
+        // ⚠️ 知识库 ID 也要还原回来:这一路命中的块要和向量路的块「长得一样」
         Long kbId = longValue(source.get(FIELD_KB_ID));
         if (kbId != null) {
             metadata.put(KnowledgeMetadata.KB_ID, kbId);
@@ -360,7 +344,7 @@ public class EsChunkServiceImpl implements EsChunkService {
             metadata.put(KnowledgeMetadata.HEADING, heading);
         }
         // ES 的相关度分数 —— 留着方便排查「这条为什么被捞上来」
-        // ⚠️ 没有分数就不能放(和不带过滤器的其它字段一个道理:Document 不接受 null 值)
+        // ⚠️ 没有分数就不放(Document 不接受 null 的元数据值)
         if (hit.score() != null) {
             metadata.put(KnowledgeMetadata.ES_SCORE, hit.score());
         }
@@ -371,7 +355,6 @@ public class EsChunkServiceImpl implements EsChunkService {
                 .build();
     }
 
-    /** 元数据里的字符串;null 就是 null */
     private static String asString(Object value) {
         if (value == null) {
             return null;
@@ -380,12 +363,11 @@ public class EsChunkServiceImpl implements EsChunkService {
         return text.isEmpty() ? null : text;
     }
 
-    /** 元数据里的字符串;null 变成空串(写进 ES 时用) */
+    /** null 变成空串(写进 ES 时用) */
     private static String text(Object value) {
         return value == null ? "" : String.valueOf(value);
     }
 
-    /** 元数据里的数字 → long */
     private static Long longValue(Object value) {
         if (value instanceof Number number) {
             return number.longValue();
@@ -400,7 +382,6 @@ public class EsChunkServiceImpl implements EsChunkService {
         }
     }
 
-    /** 元数据里的数字 → int */
     private static Integer intValue(Object value) {
         if (value instanceof Number number) {
             return number.intValue();

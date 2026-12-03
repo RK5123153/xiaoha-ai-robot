@@ -22,10 +22,7 @@ public final class StreamPayload {
     }
 
     /**
-     * 把分片文本包成 JSON 信封:{@code {"v":"文本"}}。
-     *
-     * @param text 分片原文,一个字符都不改
-     * @return 可直接作为 SSE data 值的字符串
+     * 把分片文本包成 JSON 信封:{@code {"v":"文本"}}(分片原文一个字符都不改)。
      */
     public static String envelope(String text) {
         return "{\"v\":" + jsonString(text) + "}";
@@ -36,9 +33,6 @@ public final class StreamPayload {
      *
      * <p>和 {@link #envelope(String)} 分开:来源是<b>数组</b>,不是一段文本 ——
      * 前端按 {@code event: source} 单独解析。
-     *
-     * @param sources 来源列表
-     * @return 可直接作为 SSE data 值的字符串
      */
     public static String sources(List<ChatSource> sources) {
         StringBuilder sb = new StringBuilder("[");
@@ -63,9 +57,6 @@ public final class StreamPayload {
      *
      * <p>⚠️ <b>distance 可能是 null</b>(关键词召回命中的块没算过向量距离)——
      * 那就写成 {@code null},前端显示成「字面命中」而不是「距离未知」。
-     *
-     * @param hits 命中的知识块
-     * @return 可直接作为 SSE data 值的字符串
      */
     public static String knowledge(List<RagHitVO> hits) {
         if (hits == null || hits.isEmpty()) {
@@ -111,8 +102,8 @@ public final class StreamPayload {
                 case '\b' -> sb.append("\\b");
                 case '\f' -> sb.append("\\f");
                 default -> {
-                    // 其余控制字符(0x00~0x1F)一律转义成「反斜杠 + u + 4 位十六进制」
-                    // ⚠️ 注释里也不能出现「单个反斜杠 + u」:Java 在词法分析之前就处理 Unicode 转义,会直接编译报错
+                    // ⚠️ 其余控制字符(0x00~0x1F)一律转义成「反斜杠 + u + 4 位十六进制」;
+                    //    注释里也不能出现「单个反斜杠 + u」:Java 在词法分析之前就处理 Unicode 转义,会直接编译报错
                     if (c < 0x20) {
                         appendUnicodeEscape(sb, c);
                     } else {
@@ -125,7 +116,6 @@ public final class StreamPayload {
         return sb.toString();
     }
 
-    /** 把一个控制字符写成「反斜杠 + u + 4 位小写十六进制」 */
     private static void appendUnicodeEscape(StringBuilder sb, char c) {
         sb.append("\\u")
                 .append(HEX[(c >> 12) & 0xF])

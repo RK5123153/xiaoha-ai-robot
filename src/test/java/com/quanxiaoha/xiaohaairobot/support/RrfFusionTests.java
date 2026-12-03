@@ -34,9 +34,8 @@ class RrfFusionTests {
     /**
      * 造一个块。
      *
-     * @param id       块 ID
+     * @param id       块 ID(融合时靠它认出「同一个块」)
      * @param distance 距离(越小越像);null = 没有距离元数据
-     * @return 文档块
      */
     private static Document chunk(String id, Double distance) {
         Map<String, Object> metadata = new LinkedHashMap<>();
@@ -53,9 +52,6 @@ class RrfFusionTests {
 
     /**
      * 造几块(依次是第 1、2、3…名)。
-     *
-     * @param ids 块 ID(按名次从前往后)
-     * @return 文档块列表
      */
     private static List<Document> route(String... ids) {
         List<Document> documents = new ArrayList<>();
@@ -66,7 +62,7 @@ class RrfFusionTests {
     }
 
     /**
-     * 造几路召回结果。
+     * 造几路召回结果 —— 参数是「路名, 命中列表」成对传的。
      *
      * @return 路名 → 命中列表(按名次从前往后)
      */
@@ -86,7 +82,6 @@ class RrfFusionTests {
 
         assertEquals(List.of("a", "b", "c"),
                 result.documents().stream().map(Document::getId).toList());
-        // 第 1 名 1/61,第 2 名 1/62,第 3 名 1/63
         assertEquals(1.0D / 61, result.scoreOf("a"), 1e-12);
         assertEquals(1.0D / 62, result.scoreOf("b"), 1e-12);
         assertEquals(1.0D / 63, result.scoreOf("c"), 1e-12);
@@ -104,7 +99,6 @@ class RrfFusionTests {
         assertEquals(1.0D / 68 + 1.0D / 61, result.scoreOf("services"), 1e-12);
         // 只被向量认的第 1 名:1/61 —— 比分两路都命中的那块低
         assertEquals(1.0D / 61, result.scoreOf("v1"), 1e-12);
-        // 两路都命中的块排第一
         assertEquals("services", result.documents().get(0).getId());
         assertEquals("V8+E1", result.sourceOf("services"));
     }

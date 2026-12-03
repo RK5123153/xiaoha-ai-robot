@@ -13,7 +13,7 @@ public interface TurnHandler {
     /**
      * 流正常结束,而且有正文 —— 这一轮算成功。
      *
-     * @param answer    完整正文
+     * @param answer    本轮的完整正文(思考链不在这里)
      * @param reasoning 完整思考链(没有推理模型时是空串,不会是 null)
      */
     void onAnswer(String answer, String reasoning);

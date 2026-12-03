@@ -77,10 +77,8 @@ class FileChunkTests {
     @TempDir
     static Path tempDir;
 
-    /** 本次测试造出来的上传会话 id */
     private final List<Long> createdSessionIds = new ArrayList<>();
 
-    /** 本次测试造出来的知识库文件 id */
     private final List<Long> createdMdIds = new ArrayList<>();
 
     @BeforeAll
@@ -154,7 +152,6 @@ class FileChunkTests {
         }
     }
 
-    /** 把内容切成若干片 */
     private static List<byte[]> split(byte[] content, int chunkSize) {
         List<byte[]> chunks = new ArrayList<>();
         for (int from = 0; from < content.length; from += chunkSize) {
@@ -168,7 +165,6 @@ class FileChunkTests {
         return ("# " + seed + "\n\n## 常见问题\n\n" + seed.repeat(60) + "\n").getBytes(StandardCharsets.UTF_8);
     }
 
-    /** 传一片 */
     private ChunkUploadRspVO uploadChunk(CustomerService service, String md5, byte[] content,
                                           int chunkNumber, int totalChunks, int chunkSize, String fileName) {
         ChunkUploadReqVO req = ChunkUploadReqVO.builder()
@@ -206,7 +202,6 @@ class FileChunkTests {
             }
             session.commit();
 
-            // 合并
             MergeFileReqVO mergeReq = MergeFileReqVO.builder().fileMd5(md5).build();
             Response<MergeFileRspVO> merged = service.mergeFile(mergeReq);
             session.commit();
@@ -217,7 +212,6 @@ class FileChunkTests {
             assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), vo.getStatus());
             createdMdIds.add(vo.getMdStorageId());
 
-            // 库里的记录
             AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
                     .selectById(vo.getMdStorageId());
             assertNotNull(record);
@@ -225,7 +219,6 @@ class FileChunkTests {
             assertEquals((long) content.length, record.getFileSize());
             assertEquals("完整链路.md", record.getOriginalFileName());
 
-            // 磁盘上的文件 = 原始内容
             Path stored = tempDir.resolve("md").resolve(record.getFilePath()).normalize();
             assertTrue(Files.isRegularFile(stored), "合并后的文件应该落盘了");
             assertEquals(new String(content, StandardCharsets.UTF_8),
@@ -237,7 +230,6 @@ class FileChunkTests {
             assertNull(sessionDO, "合并完成后不该再有活跃会话(否则前端会拿它去续传)");
             createdSessionIds.addAll(sessionIdsByMd5(session, md5));
 
-            // 分片清掉了
             assertEquals(0L, session.getMapper(FileChunkInfoMapper.class)
                     .countByFileId(createdSessionIds.get(createdSessionIds.size() - 1)));
             assertFalse(Files.exists(tempDir.resolve("chunks").resolve(session.getMapper(
@@ -296,7 +288,6 @@ class FileChunkTests {
 
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session);
-            // 只传一半
             uploadChunk(service, md5, content, 0, total, chunkSize, "没传完.md");
             session.commit();
             createdSessionIds.addAll(sessionIdsByMd5(session, md5));
@@ -306,7 +297,6 @@ class FileChunkTests {
             assertEquals(ResponseCodeEnum.CHUNK_INCOMPLETE.getErrorCode(), e.getErrorCode());
             session.commit();
 
-            // 知识库里不能有半截文件
             assertNull(session.getMapper(AiCustomerServiceMdStorageMapper.class).selectByMd5(md5));
         }
     }
@@ -351,7 +341,6 @@ class FileChunkTests {
 
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session);
-            // 片传齐了,但 MD5 报的是另一个文件 → 合并后校验对不上
             for (int i = 0; i < pieces.size(); i++) {
                 ChunkUploadReqVO req = ChunkUploadReqVO.builder()
                         .fileMd5(claimedMd5)
@@ -371,7 +360,6 @@ class FileChunkTests {
             assertEquals(ResponseCodeEnum.CHUNK_CHECKSUM_MISMATCH.getErrorCode(), e.getErrorCode());
             session.commit();
 
-            // 知识库里不能有这条记录
             assertNull(session.getMapper(AiCustomerServiceMdStorageMapper.class).selectByMd5(claimedMd5));
         }
     }
@@ -498,7 +486,6 @@ class FileChunkTests {
             ChunkUploadRspVO first = uploadChunk(service, md5, content, 0, pieces.size(), chunkSize, "重传.md");
             assertEquals(1, first.getUploadedChunks());
 
-            // 同一片再传一次
             ChunkUploadRspVO again = uploadChunk(service, md5, content, 0, pieces.size(), chunkSize, "重传.md");
             session.commit();
             assertEquals(1, again.getUploadedChunks(), "同一片重传,已传片数不该变");
@@ -545,7 +532,6 @@ class FileChunkTests {
             assertEquals(existing.getId(), merged.getMdStorageId(), "要复用那一条,不能再建一条");
             createdSessionIds.addAll(sessionIdsByMd5(session, md5));
 
-            // 库里只有一条
             long count = session.getMapper(AiCustomerServiceMdStorageMapper.class)
                     .selectList(new LambdaQueryWrapper<AiCustomerServiceMdStorageDO>()
                             .eq(AiCustomerServiceMdStorageDO::getFileMd5, md5)).size();
@@ -564,7 +550,6 @@ class FileChunkTests {
             session.commit();
             createdSessionIds.addAll(sessionIdsByMd5(session, md5));
 
-            // 把过期时间往前拨
             session.getMapper(AiCustomerServiceFileStorageMapper.class).update(null,
                     Wrappers.<AiCustomerServiceFileStorageDO>lambdaUpdate()
                             .eq(AiCustomerServiceFileStorageDO::getFileMd5, md5)
@@ -674,7 +659,6 @@ class FileChunkTests {
         }
     }
 
-    /** 内容 SHA-256 */
     private static String sha256(byte[] content) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
@@ -683,7 +667,6 @@ class FileChunkTests {
         }
     }
 
-    /** 按 MD5 找出这次测试造出来的会话 id */
     private static List<Long> sessionIdsByMd5(SqlSession session, String md5) {
         return session.getMapper(AiCustomerServiceFileStorageMapper.class).selectListByMd5(md5)
                 .stream().map(AiCustomerServiceFileStorageDO::getId).toList();
@@ -744,10 +727,8 @@ class FileChunkTests {
 
             assertNotNull(rsp.getUploadId(), "应该建出一条新的会话");
             assertNotEquals(stale.getUploadId(), rsp.getUploadId(), "不该继续用那条过期的会话");
-            // 过期的老会话被清掉了(否则它会一直占着坑位)
             assertNull(session.getMapper(AiCustomerServiceFileStorageMapper.class)
                     .selectById(stale.getId()), "占坑的过期会话该被清掉");
-            // 新会话能一路走到合并
             for (int i = 1; i < pieces.size(); i++) {
                 uploadChunk(service, md5, content, i, pieces.size(), chunkSize, "过期占位.md");
             }
@@ -857,7 +838,6 @@ class FileChunkTests {
             Path chunkDir = tempDir.resolve("chunks").resolve(rsp.getUploadId());
             Path part = chunkDir.resolve("0.part");
             assertTrue(Files.isRegularFile(part), "分片文件应该在");
-            // 内容完整(不是写了一半的)
             assertArrayEquals(content, Files.readAllBytes(part), "分片内容必须完整");
 
             // ⚠️ 临时文件不能留在目录里 —— 它是个没人认领的半截文件
@@ -937,10 +917,8 @@ class FileChunkTests {
             assertTrue(session.getMapper(AiCustomerServiceFileStorageMapper.class)
                             .selectListByMd5(md5).isEmpty(),
                     "会话行该没了 —— 不删的话它会一直占着 uk_file_storage_active_md5 的坑位");
-            // 分片记录没了
             assertEquals(0L, session.getMapper(FileChunkInfoMapper.class)
                     .countByFileId(uploadRow.getId()), "分片记录该清干净");
-            // 磁盘上的分片目录也没了
             assertFalse(Files.exists(chunkDir), "磁盘上的分片目录该被删掉 —— 不删就一直占地方");
         }
     }
@@ -991,7 +969,6 @@ class FileChunkTests {
 
         try (SqlSession session = factory.openSession()) {
             CustomerService service = service(session);
-            // 一个传到一半的会话
             uploadChunk(service, md5, content, 0, total, chunkSize, "筛选.md");
             session.commit();
             createdSessionIds.addAll(sessionIdsByMd5(session, md5));

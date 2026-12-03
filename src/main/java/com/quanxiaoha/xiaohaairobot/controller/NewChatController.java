@@ -24,13 +24,10 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "对话 · 新建会话", description = "/chat/** —— 新建对话(分配会话 uuid + 摘要)")
 public class NewChatController {
 
-    /** 对话业务 */
     @Resource
     private ChatService chatService;
 
     /**
-     * 新建对话 —— 分配会话 uuid,把摘要和 uuid 返回给前端。
-     *
      * @param newChatReqVO 入参(首条提问;空串会被参数校验拦下 → 400)
      */
     @PostMapping("/new")

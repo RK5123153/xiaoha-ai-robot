@@ -25,10 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link StreamAnswerAdvisor} 的单元测试 —— 钉住「打印完整回答」这件事的三个关键行为:
- * 分片要拼起来、思考链不能混进正文、流中断要留下已收到的部分。
- *
- * <p>不起 Spring 上下文、不连模型:直接拿假的分片喂给 advisor。
+ * {@link StreamAnswerAdvisor} 的单元测试 —— 不起 Spring 上下文、不连模型,直接拿假的分片喂给 advisor。
  */
 class StreamAnswerAdvisorTests {
 
@@ -104,7 +101,7 @@ class StreamAnswerAdvisorTests {
 
     // ────────────────────────── 内部方法 ──────────────────────────
 
-    /** 造一个分片;thinking=true 时模拟 Anthropic 协议把思考文本放进正文的情况 */
+    /** 造一个分片;thinking=true 时按 Anthropic 协议把思考文本放进 metadata(不是正文) */
     private static ChatClientResponse chunk(String text, boolean thinking) {
         // ⚠️ 实测(Spring AI 2.0.1 + MiniMax):Anthropic 协议的思考分片**没有正文**,
         //    整条思考链在最后一帧的 metadata["anthropicThinkingContents"] 里 ——
@@ -132,7 +129,6 @@ class StreamAnswerAdvisorTests {
         return ChatClientRequest.builder().prompt(new Prompt("你好")).build();
     }
 
-    /** 假的流式链:直接返回给定的流 */
     private record FakeStreamChain(Flux<ChatClientResponse> flux) implements StreamAdvisorChain {
 
         @Override
@@ -151,7 +147,6 @@ class StreamAnswerAdvisorTests {
         }
     }
 
-    /** 假的同步链:直接返回给定的响应 */
     private record FakeCallChain(ChatClientResponse response) implements CallAdvisorChain {
 
         @Override

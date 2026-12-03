@@ -23,11 +23,6 @@ import lombok.Data;
 @Data
 public class CustomerChatReqVO {
 
-    /**
-     * 用户的问题(标准名)。
-     *
-     * <p>⚠️ 别名 {@code message}:教程里的字段名,前端传哪个都认,后端只有这一个字段。
-     */
     @NotBlank(message = "问题不能为空")
     @JsonAlias("message")
     private String question;

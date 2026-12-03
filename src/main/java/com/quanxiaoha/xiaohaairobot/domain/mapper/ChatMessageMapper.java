@@ -22,17 +22,10 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
      * 列出某个会话的全部消息,按 id 递增(= 时间顺序)。
      *
      * <p>走索引 {@code idx_chat_message_chat_id}(chat_uuid, id)。
-     *
-     * @param chatUuid 会话 uuid
      */
     @Select("SELECT * FROM t_chat_message WHERE chat_uuid = #{chatUuid} ORDER BY id")
     List<ChatMessageDO> listByChatUuid(@Param("chatUuid") String chatUuid);
 
-    /**
-     * 统计某个会话的消息条数。
-     *
-     * @param chatUuid 会话 uuid
-     */
     @Select("SELECT count(*) FROM t_chat_message WHERE chat_uuid = #{chatUuid}")
     long countByChatUuid(@Param("chatUuid") String chatUuid);
 
@@ -46,8 +39,6 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
      *
      * <p>前端分页加载历史时用它把「第几轮」算准(见 {@code ChatMessagePageRspVO#totalTurns}):
      *   前端只装得下最新的一页,不知道这个会话一共多少轮。
-     *
-     * @param chatUuid 会话 uuid
      */
     @Select("SELECT count(*) FROM t_chat_message WHERE chat_uuid = #{chatUuid} AND role = 'user'")
     long countTurnsByChatUuid(@Param("chatUuid") String chatUuid);
@@ -67,8 +58,6 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
      *       加上 id 兜底,顺序才稳定。</li>
      * </ul>
      *
-     * @param chatUuid 会话 uuid
-     * @param limit    最多取多少条
      * @return 消息列表(<b>新的在前</b>);调用方要「先问后答」得自己把这一页倒过来
      * @see #listBefore 配套索引(降序复合索引)的说明
      */
@@ -100,10 +89,8 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
      * 一次扫描出结果。写成升序的话只能反向扫,规划器算出的成本偏高、常常输给
      * {@code idx_chat_message_create_time},行值比较又退化成 Filter + 排序。
      *
-     * @param chatUuid   会话 uuid
      * @param cursorTime 游标的时间锚点(消息的发布时间)
      * @param cursorId   游标的次序锚点(消息 ID)
-     * @param limit      最多取多少条
      * @return 消息列表(<b>新的在前</b>);调用方要「先问后答」得自己把这一页倒过来
      */
     @Select("""
@@ -140,10 +127,6 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessageDO> {
      *
      * <p>⚠️ 方法名带 {@code InChat}:MyBatis-Plus 自己有个 {@code deleteByIds(Collection)},
      * 只按主键删、不带会话限制 —— 名字别撞,免得以后有人顺手调错。
-     *
-     * @param chatUuid 会话 uuid
-     * @param ids      要删的消息 id(不能为空)
-     * @return 影响行数(0 = 没有可删的)
      */
     default int deleteByIdsInChat(String chatUuid, List<Long> ids) {
         if (ids == null || ids.isEmpty()) {

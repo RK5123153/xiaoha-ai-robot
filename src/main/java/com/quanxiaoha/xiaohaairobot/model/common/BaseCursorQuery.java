@@ -15,10 +15,8 @@ import lombok.Data;
 @Data
 public class BaseCursorQuery {
 
-    /** 默认一页多少条 */
     public static final int DEFAULT_SIZE = 10;
 
-    /** 一页最多多少条 */
     public static final int MAX_SIZE = 100;
 
     /**
@@ -39,9 +37,6 @@ public class BaseCursorQuery {
      */
     private String cursor;
 
-    /**
-     * 实际生效的一页条数 —— 显式传了 null 时退回默认值。
-     */
     public int sizeOrDefault() {
         return (size == null) ? DEFAULT_SIZE : size;
     }

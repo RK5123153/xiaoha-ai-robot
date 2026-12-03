@@ -97,7 +97,6 @@ public class Text2ImgController {
      */
     @PostMapping("/text2img")
     public Map<String, Object> text2imgPost(@RequestBody Text2ImgRequest request) {
-        // 空校验统一放在 generate 里(GET / POST 两个入口共用,避免写两遍)
         return generate(request == null ? null : request.prompt(),
                 request == null ? null : request.provider(),
                 request == null ? null : request.model(),
@@ -106,7 +105,6 @@ public class Text2ImgController {
                 request == null ? null : request.persist());
     }
 
-    /** POST 请求体 */
     public record Text2ImgRequest(String prompt, String provider, String model,
                                    String size, Integer n, Boolean persist) {
     }
@@ -147,7 +145,6 @@ public class Text2ImgController {
 
     // ────────────────────────── 内部方法 ──────────────────────────
 
-    /** 生成流程:解析模型 → 调模型 → 下载落盘 → 组装返回值 */
     private Map<String, Object> generate(String prompt, String providerParam, String modelParam,
                                          String sizeParam, Integer nParam, Boolean persistParam) {
         if (prompt == null || prompt.isBlank()) {
@@ -170,7 +167,6 @@ public class Text2ImgController {
         Integer n = (nParam != null) ? nParam : imgCfg.getN();
         boolean persist = (persistParam != null) ? persistParam : imgProps.isPersist();
 
-        // 本次请求的选项 = 模型默认选项 + 本次覆盖。
         // ⚠️ 必须 from(默认选项) 再改:new 一个空 options 会把 apiKey / baseUrl / model 全丢掉,请求直接废掉。
         OpenAiImageOptions.Builder optionsBuilder = OpenAiImageOptions.builder()
                 .from(imageModel.getOptions());

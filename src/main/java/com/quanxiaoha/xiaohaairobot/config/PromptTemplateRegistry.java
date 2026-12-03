@@ -35,16 +35,13 @@ public class PromptTemplateRegistry {
 
     private static final Logger log = LoggerFactory.getLogger(PromptTemplateRegistry.class);
 
-    /** 模板文件所在位置(classpath) */
     private static final String LOCATION = "classpath*:prompts/*";
 
-    /** 指令行前缀 */
     private static final String DIRECTIVE = "#!";
 
-    /** 默认角色:没有 #!role= 指令时的角色 */
     private static final String DEFAULT_ROLE = "user";
 
-    /** 模板名 → 模板定义(LinkedHashMap 保留扫描顺序,接口返回的列表顺序稳定) */
+    /** LinkedHashMap 保留扫描顺序,接口返回的列表顺序稳定 */
     private final Map<String, TemplateDefinition> templates = new LinkedHashMap<>();
 
     /** 变量别名配置(app.prompt-templates.aliases.*) */
@@ -55,7 +52,6 @@ public class PromptTemplateRegistry {
         load();
     }
 
-    /** 启动期把 classpath:prompts/ 下的模板全读进来 */
     private void load() {
         Resource[] resources;
         try {
@@ -102,9 +98,6 @@ public class PromptTemplateRegistry {
 
     /**
      * 解析一个模板文件:剥掉指令行、切分角色段、建好各自的 PromptTemplate。
-     *
-     * @param name    模板名
-     * @param content 文件全文
      */
     private static TemplateDefinition parse(String name, String content) {
         String[] lines = content.split("\n", -1);
@@ -149,7 +142,7 @@ public class PromptTemplateRegistry {
                     sectionStarted = false;
                     currentRole = parts[1].toLowerCase();
                 }
-                continue; // 指令行本身不进正文
+                continue;
             }
             current.append(line).append('\n');
             sectionStarted = true;
@@ -161,7 +154,6 @@ public class PromptTemplateRegistry {
             throw new IllegalStateException("模板内容为空");
         }
 
-        // 变量清单 = 各段变量的并集
         List<String> variables = new ArrayList<>();
         for (TemplateDefinition.Section section : sections) {
             for (String variable : section.variables()) {
@@ -173,7 +165,6 @@ public class PromptTemplateRegistry {
         return new TemplateDefinition(name, effectiveDelimiters, sections, List.copyOf(variables));
     }
 
-    /** 拆指令行:{@code #!key=value} → {@code [key, value]} */
     private static String[] splitDirective(String trimmedLine) {
         String directive = trimmedLine.substring(DIRECTIVE.length()).trim();
         int eq = directive.indexOf('=');
@@ -214,7 +205,6 @@ public class PromptTemplateRegistry {
         };
     }
 
-    /** 建一段:内容 + 该段的 PromptTemplate + 该段用到的变量 */
     static TemplateDefinition.Section buildSection(String role, String content, char[] delimiters) {
         char[] delims = (delimiters == null) ? new char[]{'{', '}'} : delimiters;
         TemplateRenderer renderer = StTemplateRenderer.builder()
@@ -233,11 +223,6 @@ public class PromptTemplateRegistry {
      *
      * <p>缺变量(IllegalStateException)→ 放过;解析不了(IllegalArgumentException)→ 正文里有裸的定界符
      * (比如用 {@code <>} 定界符时写了 {@code i < n}、{@code List<String>}),直接让服务起不来。
-     *
-     * @param role      角色(只为了报错时好定位)
-     * @param content   段落原文
-     * @param delimiters 定界符
-     * @param template  该段的 PromptTemplate
      */
     static void validateSyntax(String role, String content, char[] delimiters, PromptTemplate template) {
         try {
@@ -274,9 +259,6 @@ public class PromptTemplateRegistry {
     /**
      * 从一段内容里扫出占位符名 —— 用正则(ST 的变量扫描是私有的,拿不到),顺带排除了 ST 的列表表达式
      * ({@code {items; separator=", "}})和转义写法({@code \{}})。
-     *
-     * @param content   段落内容
-     * @param delimiters 定界符(起始符 + 结束符)
      */
     private static List<String> extractVariables(String content, char[] delimiters) {
         Pattern pattern = Pattern.compile("(?<!\\\\)"
@@ -297,7 +279,6 @@ public class PromptTemplateRegistry {
 
     // ────────────────────────── 对外 API ──────────────────────────
 
-    /** 全部模板名 */
     public List<String> names() {
         return List.copyOf(templates.keySet());
     }
@@ -318,9 +299,6 @@ public class PromptTemplateRegistry {
      * 变量别名:模板里叫 {@code description} 的变量,yml 里配了 {@code aliases.<模板名>.description: message}
      * 时,调用方传 {@code ?message=xxx} 也能填上它(同名参数优先)。
      *
-     * @param name      模板名
-     * @param variables 变量表
-     * @return 渲染结果(每段一个角色 + 文本 + 对应的 Message)
      * @throws TemplateNotFoundException  模板不存在
      * @throws MissingVariableException   少了必填变量
      */
@@ -353,7 +331,6 @@ public class PromptTemplateRegistry {
         return new RenderedTemplate(name, List.copyOf(rendered), definition.variables());
     }
 
-    /** 角色 → 对应的 Message 类型 */
     private static Message toMessage(String role, String text) {
         return switch (role) {
             case "system" -> new SystemMessage(text);
@@ -365,11 +342,6 @@ public class PromptTemplateRegistry {
     /**
      * 把「调用方传的参数」归一化成「模板要的变量」——补上别名的值。
      *
-     * <p>同名参数优先:调用方同时传了 {@code description} 和 {@code message} 时,以 {@code description} 为准。
-     *
-     * @param name      模板名
-     * @param variables 调用方传的参数
-     * @return 归一化后的变量表(模板里每个变量都有值)
      * @throws TemplateNotFoundException 模板不存在
      */
     public Map<String, Object> resolve(String name, Map<String, Object> variables) {
@@ -410,7 +382,7 @@ public class PromptTemplateRegistry {
          * 模板的一段(一个角色)。
          *
          * @param role           角色:system / user / assistant
-         * @param content        段落原文
+         * @param content        该段的原文(模板文件里这一段的文本)
          * @param promptTemplate 该段的 PromptTemplate(渲染器已按定界符配好)
          * @param variables      该段用到的变量
          */
@@ -418,7 +390,6 @@ public class PromptTemplateRegistry {
                               List<String> variables) {
         }
 
-        /** 定界符的人话描述,用于错误提示 */
         public String delimiterHint() {
             return "该模板的占位符定界符是 '"
                     + delimiters[0] + delimiters[1]
@@ -431,10 +402,6 @@ public class PromptTemplateRegistry {
 
     /**
      * 渲染结果。
-     *
-     * @param name      模板名
-     * @param sections  各段的渲染结果
-     * @param variables 模板需要的变量清单
      */
     public record RenderedTemplate(String name, List<RenderedSection> sections, List<String> variables) {
     }
@@ -442,21 +409,19 @@ public class PromptTemplateRegistry {
     /**
      * 一段的渲染结果。
      *
-     * @param role    角色
-     * @param text    渲染后的文本
+     * @param role    角色:system / user / assistant
+     * @param text    渲染后的正文(变量已替换)
      * @param message 对应的消息对象(可直接塞进 Prompt)
      */
     public record RenderedSection(String role, String text, Message message) {
     }
 
-    /** 模板不存在 */
     public static class TemplateNotFoundException extends RuntimeException {
         public TemplateNotFoundException(String name, List<String> available) {
             super("提示词模板 '" + name + "' 不存在。可用模板: " + String.join("、", available));
         }
     }
 
-    /** 模板缺少必填变量 */
     public static class MissingVariableException extends RuntimeException {
         public MissingVariableException(String name, List<String> missing, String hint) {
             super("提示词模板 '" + name + "' 缺少变量: " + String.join("、", missing)

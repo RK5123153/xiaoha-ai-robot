@@ -37,7 +37,6 @@ public class PromptTemplateProperties {
     /**
      * 取某个模板的别名表(公共别名 + 该模板自己的别名,后者覆盖前者)。
      *
-     * @param templateName 模板名
      * @return 「模板变量名 → 别名参数名」的映射;没有就是空表
      */
     public Map<String, String> aliasesOf(String templateName) {

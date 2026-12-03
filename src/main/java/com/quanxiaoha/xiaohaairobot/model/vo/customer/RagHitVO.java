@@ -23,7 +23,6 @@ public class RagHitVO {
     /** 所属的问答文件 ID */
     private Long mdStorageId;
 
-    /** 原始文件名(展示用) */
     private String originalFileName;
 
     /** 该切片在原文中的序号 */

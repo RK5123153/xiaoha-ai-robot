@@ -26,7 +26,6 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "对话 · 回滚最后一轮", description = "/chat/** —— 回滚最后一轮(重新生成的前置动作)")
 public class ChatTurnController {
 
-    /** 对话业务 */
     @Resource
     private ChatService chatService;
 

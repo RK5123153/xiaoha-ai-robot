@@ -34,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class OpenAiCompatibleEmbeddingClientTests {
 
-    /** 本地假服务 */
     private static HttpServer server;
 
     /** 每次请求带了几条文本(用来断言切批行为) */
@@ -79,7 +78,6 @@ class OpenAiCompatibleEmbeddingClientTests {
         batchSizes.clear();
     }
 
-    /** 造一个指向本地假服务的客户端 */
     private static OpenAiCompatibleEmbeddingClient client(int dimensions) {
         CustomerServiceProperties properties = new CustomerServiceProperties();
         properties.getEmbedding().setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
@@ -90,7 +88,6 @@ class OpenAiCompatibleEmbeddingClientTests {
         return new OpenAiCompatibleEmbeddingClient(properties, null);
     }
 
-    /** 造 N 条文本 */
     private static List<String> texts(int n) {
         return IntStream.range(0, n).mapToObj(i -> "文本" + i).toList();
     }

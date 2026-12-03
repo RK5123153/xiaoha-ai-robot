@@ -68,8 +68,7 @@ public class ManualChatMemoryStore {
      *
      * <p>返回副本:调用方随便改都不会污染仓库,也不会和别的线程正在写的列表打架。
      *
-     * @param chatId 对话唯一标识
-     * @return 历史消息(没有这个会话时返回空列表)
+     * @return 没有这个会话时返回空列表
      */
     public List<Message> history(String chatId) {
         synchronized (chatMemoryStore) {
@@ -86,8 +85,8 @@ public class ManualChatMemoryStore {
      *
      * <p>助手消息只写正文:把思考草稿存进去,下一轮模型就会跟着英文推理流说话。
      *
-     * @param chatId          对话唯一标识
-     * @param userMessage     用户本轮提问
+     * @param chatId          会话 ID(记忆按它分桶)
+     * @param userMessage     本轮用户提问(原文)
      * @param assistantAnswer 助手本轮回复(纯正文)
      */
     public void appendTurn(String chatId, String userMessage, String assistantAnswer) {
@@ -100,7 +99,6 @@ public class ManualChatMemoryStore {
         }
     }
 
-    /** 滑动窗口:只保留最近 maxMessages 条,超出的从最老的地方丢 */
     private void trim(List<Message> messages) {
         while (messages.size() > maxMessages) {
             messages.remove(0);
@@ -108,8 +106,6 @@ public class ManualChatMemoryStore {
     }
 
     /**
-     * 清空某个会话(释放内存)。
-     *
      * @return true = 这个会话本来存在,已经被清掉;false = 本来就没有
      */
     public boolean clear(String chatId) {
@@ -119,8 +115,6 @@ public class ManualChatMemoryStore {
     }
 
     /**
-     * 全部会话的概览。
-     *
      * @return chatId → 消息条数 / 轮数 / 最后活跃时间
      */
     public List<Snapshot> snapshots() {
@@ -140,7 +134,6 @@ public class ManualChatMemoryStore {
         return out;
     }
 
-    /** 当前会话总数 */
     public int conversationCount() {
         synchronized (chatMemoryStore) {
             return chatMemoryStore.size();
@@ -148,9 +141,9 @@ public class ManualChatMemoryStore {
     }
 
     /**
-     * 一个会话的概览。
+     * 某个会话的概览快照 —— 会话列表用它渲染。
      *
-     * @param chatId       对话唯一标识
+     * @param chatId       会话 ID
      * @param messageCount 消息总条数(user + assistant)
      * @param turnCount    对话轮数(用户提问的条数)
      * @param updatedAt    最后活跃时间(毫秒时间戳)

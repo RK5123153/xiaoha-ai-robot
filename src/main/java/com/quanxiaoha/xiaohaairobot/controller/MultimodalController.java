@@ -111,8 +111,6 @@ public class MultimodalController {
     /**
      * 流式对话:<b>上传</b>图片(而不是给个路径)—— 浏览器的 {@code EventSource} 只支持 GET,
      * 发不了 multipart,前端要用 {@code fetch} + FormData 再用 ReadableStream 读 SSE。
-     *
-     * @param file 上传的图片
      */
     @PostMapping(value = "/generateStream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter uploadAndGenerateStream(
@@ -165,7 +163,6 @@ public class MultimodalController {
 
     // ────────────────────────── 内部方法 ──────────────────────────
 
-    /** 解析图片来源;参数为空时用内置示例图 */
     private Media resolveMedia(String image) {
         String ref = (image == null || image.isBlank()) ? multimodal.getDefaultImage() : image;
         return toMedia(() -> MediaSupport.fromReference(ref));
@@ -226,7 +223,6 @@ public class MultimodalController {
                 temperature, maxTokens);
     }
 
-    /** 日志里描述图片来源 */
     private static String describe(String requested, Media media) {
         if (requested == null || requested.isBlank()) {
             return "内置示例图";

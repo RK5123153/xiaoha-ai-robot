@@ -142,7 +142,6 @@ class MarkdownReaderTests {
                 "裸链接只该出现一次,实际解析出: " + text);
     }
 
-    /** 数一数某段文本在字符串里出现了几次 */
     private static int countOf(String text, String target) {
         int count = 0;
         int index = text.indexOf(target);

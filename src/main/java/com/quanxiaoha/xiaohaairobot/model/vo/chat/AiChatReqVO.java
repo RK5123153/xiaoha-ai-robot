@@ -13,11 +13,10 @@ import lombok.NoArgsConstructor;
  * <p><b>为什么用 POST 而不是 GET</b>:GET 的参数长度有上限(各网关还不一样),
  * 用户贴一大段代码或长文时会被截断、直接 414;对话接口天生就是「长文本进」,POST + JSON 才靠谱。
  *
- * <p>⚠️ <b>{@code @Builder.Default} 不能省</b>:Lombok 的 {@code @Builder} 会丢掉字段的初始值
- * (只在 builder 里补默认值),不写 {@code @Builder.Default} 的话,「前端不传 networkSearch」
- * 拿到的就是 {@code null} 而不是 {@code false}。所以下面两个「有默认值」的字段都标了它,
- * 并且各自配一个 null 兜底的读法({@link #networkSearchEnabled()} / {@link #temperatureOrDefault()})——
- * 前端显式传 {@code null} 时也不会炸。
+ * <p>⚠️ <b>{@code @Builder.Default} 不能省</b>:Lombok 的 {@code @Builder} 会丢掉字段的初始值,
+ * 不写它的话「前端不传 networkSearch」拿到的就是 {@code null} 而不是 {@code false}。
+ * 所以下面两个「有默认值」的字段都标了它,并各配一个 null 兜底的读法
+ * ({@link #networkSearchEnabled()} / {@link #temperatureOrDefault()})—— 前端显式传 {@code null} 时也不会炸。
  *
  * <p>校验由控制器上的 {@code @Valid} 触发,失败走 {@code ApiExceptionHandler} → 400。
  */
@@ -27,12 +26,8 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class AiChatReqVO {
 
-    /** 温度默认值 —— 前端不传时用它 */
     public static final double DEFAULT_TEMPERATURE = 0.7;
 
-    /**
-     * 用户消息。
-     */
     @NotBlank(message = "用户消息不能为空")
     @Size(max = 20000, message = "用户消息过长")
     private String message;
@@ -56,9 +51,7 @@ public class AiChatReqVO {
     private String modelName;
 
     /**
-     * 是否开启联网搜索。
-     *
-     * <p>⚠️ 只有「provider 配了 {@code web-search}」的模型才支持;不支持的模型传 {@code true}
+     * ⚠️ 只有「provider 配了 {@code web-search}」的模型才支持;不支持的模型传 {@code true}
      * 会直接 400,不会静默降级(静默降级会让用户以为搜过了)。
      */
     @Builder.Default
@@ -77,16 +70,10 @@ public class AiChatReqVO {
      */
     private String tools;
 
-    /**
-     * 本次请求是否联网搜索 —— 前端没传这个字段 = 不联网。
-     */
     public boolean networkSearchEnabled() {
         return Boolean.TRUE.equals(networkSearch);
     }
 
-    /**
-     * 本次请求的温度 —— 前端没传(或者传了 null)= 默认温度。
-     */
     public double temperatureOrDefault() {
         return (temperature == null) ? DEFAULT_TEMPERATURE : temperature;
     }

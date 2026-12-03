@@ -61,7 +61,6 @@ public final class MediaSupport {
         }
     }
 
-    /** 图片大小上限检查 */
     private static void requireSize(long size) {
         if (size > MAX_IMAGE_BYTES) {
             throw new IllegalArgumentException(String.format(
@@ -117,7 +116,6 @@ public final class MediaSupport {
             return new Media(guessMimeType(path, null), resource);
         }
 
-        // 简写:当成 classpath 下 images/ 目录里的文件
         ClassPathResource resource = new ClassPathResource(DEFAULT_IMAGE_DIR + s);
         if (!resource.exists()) {
             throw new IllegalArgumentException("classpath 里没有这个图片:images/" + s);
@@ -180,7 +178,7 @@ public final class MediaSupport {
     /**
      * 推断图片的 MIME 类型。
      *
-     * @param filename 文件名(用来按后缀猜)
+     * @param filename 文件名(按扩展名猜类型)
      * @param declared 上报的类型(优先用;不可信时传 null)
      */
     private static MimeType guessMimeType(String filename, String declared) {

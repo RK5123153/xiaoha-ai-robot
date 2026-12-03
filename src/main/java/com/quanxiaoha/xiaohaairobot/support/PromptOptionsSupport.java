@@ -16,13 +16,10 @@ public final class PromptOptionsSupport {
     }
 
     /**
-     * 在模型默认选项的基础上叠加本次请求指定的采样参数。
-     *
      * @param chatModel     模型(提供默认选项)
      * @param thinkingBudget 该 provider 的思考预算(Anthropic 才有;null / 0 = 没开思考链)
      * @param temperature   本次请求的温度(null = 不覆盖)
      * @param maxTokens     本次请求的输出上限(null = 不覆盖)
-     * @return 生效中的选项
      * @throws ResponseStatusException maxTokens 小于等于思考预算(400)
      */
     public static ChatOptions merge(ChatModel chatModel, Long thinkingBudget,

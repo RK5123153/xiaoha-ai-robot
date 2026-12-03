@@ -26,9 +26,6 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      *
      * <p>⚠️ <b>不过滤</b>软删:写记录前要先看看这个会话是不是已经被删过,
      * 已被软删的会话在这一轮对话里应该「复活」(把 deleted 改回 false),而不是报唯一键冲突。
-     *
-     * @param uuid 会话 uuid
-     * @return 查不到返回 null
      */
     @Select("SELECT * FROM t_chat WHERE uuid = #{uuid}")
     ChatDO selectByUuid(@Param("uuid") String uuid);
@@ -38,9 +35,6 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      *
      * <p>和 {@link #selectByUuid} 的区别只在一个 {@code deleted = false}:
      * 详情/历史接口用它,会话列表({@code listLatestChats})也不显示软删的会话 —— 两边口径一致。
-     *
-     * @param uuid 会话 uuid
-     * @return 查不到(或已软删)返回 null
      */
     @Select("SELECT * FROM t_chat WHERE uuid = #{uuid} AND deleted = false")
     ChatDO selectVisibleByUuid(@Param("uuid") String uuid);
@@ -69,7 +63,6 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      * </pre>
      *
      * @param scene 场景(见 {@code ChatSessionService#SCENE_CHAT})
-     * @param limit 最多返回多少条
      */
     @Select("""
             SELECT c.id, c.uuid, c.scene, c.summary, c.model, c.web_search, c.create_time, c.update_time,
@@ -92,7 +85,6 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      * @param scene      场景(见 {@code ChatSessionService#SCENE_CHAT})
      * @param cursorTime 游标的时间锚点(会话的更新时间)
      * @param cursorId   游标的次序锚点(会话 ID)
-     * @param limit      最多返回多少条
      */
     @Select("""
             SELECT c.id, c.uuid, c.scene, c.summary, c.model, c.web_search, c.create_time, c.update_time,
@@ -119,10 +111,6 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      *
      * <p>⚠️ {@code update_time} 也刷新:侧边栏按更新时间倒序排,重命名算一次改动 ——
      * 改完的会话会排到前面(和「刚聊完一轮」的效果一致)。
-     *
-     * @param id      会话主键
-     * @param summary 新的摘要
-     * @return 影响行数(0 = 会话不存在,或者已被软删)
      */
     @Update("""
             UPDATE t_chat
@@ -144,9 +132,6 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      * 同一个 uuid 再来对话会建一行<b>新的</b>会话头。
      *
      * <p>⚠️ <b>不过滤软删</b>:软删过的会话行还在,照样能被彻底删除(用户就是想把它连数据一起清掉)。
-     *
-     * @param uuid 会话 uuid
-     * @return 影响行数(0 = 没有这个会话)
      */
     @Delete("DELETE FROM t_chat WHERE uuid = #{uuid}")
     int hardDeleteByUuid(@Param("uuid") String uuid);
@@ -186,10 +171,8 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
      * <p>和 {@link #accumulate} 分成两个方法,就是为了这个差别 —— 合成一个的话
      * 每次调用都要传「model 保持不变 / web_search 保持不变」这种空值语义,容易传错。
      *
-     * @param uuid         会话 uuid
      * @param messageDelta 消息条数增量(回滚传负数)
      * @param tokenDelta   token 增量(回滚传负数)
-     * @return 影响行数
      */
     @Update("""
             UPDATE t_chat
@@ -204,9 +187,6 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
 
     /**
      * 软删一个会话(连带记下删除时间)。
-     *
-     * @param uuid 会话 uuid
-     * @return 影响行数(0 = 本来就不存在或已经删过了)
      */
     @Update("""
             UPDATE t_chat
@@ -217,9 +197,6 @@ public interface ChatMapper extends BaseMapper<ChatDO> {
 
     /**
      * 把软删的会话「复活」—— 同一个 chatId 又来对话了。
-     *
-     * @param uuid 会话 uuid
-     * @return 影响行数
      */
     @Update("""
             UPDATE t_chat

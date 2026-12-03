@@ -49,7 +49,6 @@ public final class VectorStoreTestSupport {
      * 删表交给 {@link #dropTestTable()},由测试类在 {@code @BeforeAll} / {@code @AfterAll} 里调。
      *
      * @param embeddingClient 向量化客户端(测试里用桩)
-     * @return 向量库
      */
     public static PgVectorStore vectorStore(EmbeddingClient embeddingClient) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate(MybatisTestSupport.dataSource());
@@ -94,9 +93,6 @@ public final class VectorStoreTestSupport {
 
     /**
      * 清掉某个文件的向量 —— 测试之间互相不干扰。
-     *
-     * @param vectorStore 向量库
-     * @param mdStorageId 文件 ID
      */
     public static void deleteByMdStorageId(PgVectorStore vectorStore, long mdStorageId) {
         vectorStore.delete("mdStorageId == " + mdStorageId);
@@ -104,9 +100,6 @@ public final class VectorStoreTestSupport {
 
     /**
      * 数一数某个文件下面有几条向量。
-     *
-     * @param mdStorageId 文件 ID
-     * @return 向量条数
      */
     public static long countVectors(long mdStorageId) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate(MybatisTestSupport.dataSource());
@@ -119,7 +112,6 @@ public final class VectorStoreTestSupport {
     /**
      * 列出某个文件下面的向量 ID —— 用来验「向量表里的块」和「ES 里的块」是同一批。
      *
-     * @param mdStorageId 文件 ID
      * @return 向量 ID(已排序)
      */
     public static List<String> vectorIds(long mdStorageId) {

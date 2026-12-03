@@ -30,7 +30,6 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "对话 · 删除", description = "/chat/delete —— 彻底删除会话(会话行 + 消息 + 记忆窗口)")
 public class ChatDeleteController {
 
-    /** 对话业务 */
     @Resource
     private ChatService chatService;
 
@@ -42,8 +41,6 @@ public class ChatDeleteController {
      * <p>出参:{@code {"success":true,"message":null,"errorCode":null,"data":{"uuid":"...","deleted":true}}}
      *
      * <p>会话不存在 → 404,错误码 20001(和查历史、软删的接口口径一致)。
-     *
-     * @param req 入参(会话 UUID)
      */
     @PostMapping("/delete")
     @ApiOperationLog(description = "删除对话")

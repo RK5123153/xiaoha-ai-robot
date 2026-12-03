@@ -30,28 +30,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 改用 JDK 自带的 {@link HttpServer} 起一个本地假接口:
  * 请求体原样记下来(好断言「送出去的是什么」),响应由测试自己摆。
  *
- * <p><b>重点验这几件事</b>:
- * <ul>
- *   <li><b>请求体里的中文必须转义成 {@code \\uXXXX}</b> —— 百炼网关直接拒收裸 UTF-8 的请求体
- *       (报的还是「Required body invalid」,看不出是编码问题),这个坑必须有测试守着;</li>
- *   <li>开关关掉 / 候选只有一条 → <b>一次接口都不调</b>;</li>
- *   <li>接口报错 → <b>退回融合顺序</b>,不抛异常(检索链路不能被精排拖垮);</li>
- *   <li>同样的问题 + 同样的候选 → <b>命中缓存,不再调接口</b>(省钱);</li>
- *   <li>候选池有上限、池子外面的块<b>不丢</b>。</li>
- * </ul>
+ * <p>⚠️ <b>请求体里的中文必须转义成 {@code \\uXXXX}</b> —— 百炼网关直接拒收裸 UTF-8 的请求体
+ * (报的还是「Required body invalid」,看不出是编码问题),这个坑必须有测试守着。
  */
 class RerankServiceTests {
 
-    /** 本地假接口 */
     private static HttpServer server;
 
-    /** 假接口收到的请求体(每次一条) */
     private static final List<String> requestBodies = new ArrayList<>();
 
-    /** 假接口这轮返回什么 */
     private static volatile String responseBody = "";
 
-    /** 假接口这轮返回的 HTTP 状态码 */
     private static volatile int responseCode = 200;
 
     @BeforeAll
@@ -96,12 +85,10 @@ class RerankServiceTests {
         return properties;
     }
 
-    /** 造一个块 */
     private Document document(String id, String text) {
         return Document.builder().id(id).text(text).build();
     }
 
-    /** 造三个候选 */
     private List<Document> candidates() {
         return List.of(
                 document("d1", "退款政策:7 天内可无理由退款。"),
@@ -109,7 +96,7 @@ class RerankServiceTests {
                 document("d3", "价格:星球年费 89 元。"));
     }
 
-    /** 假接口返回:index 2 最相关,其次 index 0,最后 index 1 */
+    /** 造假接口的响应 —— indexes 就是「相关性从高到低」的顺序 */
     private void respondOrder(int... indexes) {
         StringBuilder sb = new StringBuilder("{\"output\":{\"results\":[");
         for (int i = 0; i < indexes.length; i++) {

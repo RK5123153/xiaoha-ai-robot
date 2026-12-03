@@ -20,10 +20,8 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class MdUploadRspVO {
 
-    /** 记录 ID —— 后续接口(改备注 / 删除 / 查处理状态)都用它定位 */
     private Long id;
 
-    /** 运营上传时的原始文件名 */
     private String originalFileName;
 
     /** 落盘后的文件名(服务端生成的 UUID) */
@@ -41,15 +39,8 @@ public class MdUploadRspVO {
     /** 处理状态码:0待处理 1向量化中 2已完成 3失败 */
     private Integer status;
 
-    /** 处理状态的中文说明 */
     private String statusDesc;
 
-    /**
-     * DO → VO。
-     *
-     * @param record 刚落库的那行
-     * @return 出参
-     */
     public static MdUploadRspVO of(AiCustomerServiceMdStorageDO record) {
         AiCustomerServiceMdStatusEnum status = AiCustomerServiceMdStatusEnum.of(record.getStatus());
         return MdUploadRspVO.builder()

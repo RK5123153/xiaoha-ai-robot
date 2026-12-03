@@ -18,8 +18,6 @@ public interface TurnStore {
      * 存一轮对话。
      *
      * <p>实现方自己决定收不收这一轮(比如记忆只收成功的轮次)。
-     *
-     * @param turn 这一轮的事实
      */
     void store(TurnRecord turn);
 }

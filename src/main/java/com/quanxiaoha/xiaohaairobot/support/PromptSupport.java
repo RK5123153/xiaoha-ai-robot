@@ -20,21 +20,16 @@ public final class PromptSupport {
     /**
      * Prompt 里的一条消息。
      *
-     * @param index      在 Prompt 里的位置(从 0 开始)
-     * @param role       角色名:system / user / assistant / tool
+     * @param index       在 Prompt 里的位置(从 0 开始)
+     * @param role        角色名:system / user / assistant / tool
      * @param messageType 消息类型:SYSTEM / USER / ASSISTANT / TOOL
-     * @param content    消息正文
+     * @param content     消息正文
      */
     public record MessageView(int index, String role, String messageType, String content) {
     }
 
     /**
      * 一种角色的说明。
-     *
-     * @param role        角色名(发给模型时用的就是这个值)
-     * @param messageType 枚举名
-     * @param name        中文名
-     * @param purpose     这个角色是干什么的
      */
     public record RoleDoc(String role, String messageType, String name, String purpose) {
     }
@@ -42,7 +37,6 @@ public final class PromptSupport {
     /**
      * 把 Prompt 里的消息列表摊平成视图。
      *
-     * @param prompt 提示词容器
      * @return 按原始顺序排列的消息视图(空 Prompt 返回空列表)
      */
     public static List<MessageView> describe(Prompt prompt) {
@@ -64,7 +58,6 @@ public final class PromptSupport {
         return (type == null) ? "unknown" : type.getValue();
     }
 
-    /** 消息类型名:SYSTEM / USER / ASSISTANT / TOOL */
     public static String typeOf(Message message) {
         MessageType type = (message == null) ? null : message.getMessageType();
         return (type == null) ? "UNKNOWN" : type.name();

@@ -21,7 +21,6 @@ import java.util.List;
 @Order(1)
 public class CassandraMemoryStore implements TurnStore {
 
-    /** 聊天记忆(滑动窗口,后端是 Cassandra) */
     private final ChatMemory chatMemory;
 
     public CassandraMemoryStore(ChatMemory chatMemory) {

@@ -85,10 +85,7 @@ public class PromptTemplateController {
      * 模板化对话(流式)—— 除保留参数外的所有 query 参数都会当作模板变量,
      * 换模板只要改 {@code template},变量名跟着模板走(比如 translator 模板要的是 sourceLang / targetLang / text)。
      *
-     * @param template 模板名(默认 code-assistant)
      * @param model    模型标识,与其他路径同一套路由规则
-     * @param system   系统角色(可选):临时替换身份;不传则用模板自带的系统角色段,再没有就用默认身份
-     * @param params   其余 query 参数 = 模板变量
      */
     @GetMapping(value = "/generateStream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter generateStream(
@@ -256,7 +253,6 @@ public class PromptTemplateController {
         return new Prompt(messages);
     }
 
-    /** 把 query 参数转成模板变量(剔除保留参数) */
     private Map<String, Object> variablesOf(Map<String, String> params) {
         Map<String, Object> variables = new LinkedHashMap<>();
         params.forEach((key, value) -> {
@@ -284,7 +280,6 @@ public class PromptTemplateController {
         }
     }
 
-    /** 定界符的人话描述 */
     private static String delimiterLabel(TemplateDefinition definition) {
         char[] delimiters = definition.delimiters();
         return String.valueOf(delimiters[0]) + delimiters[1];

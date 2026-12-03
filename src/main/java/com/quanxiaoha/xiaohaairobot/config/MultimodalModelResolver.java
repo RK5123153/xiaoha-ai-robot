@@ -20,13 +20,11 @@ public class MultimodalModelResolver {
 
     private static final Logger log = LoggerFactory.getLogger(MultimodalModelResolver.class);
 
-    /** 模型路由:把 {@code ?model=} 解析成 (provider, 模型 ID) */
     private final ChatModelRouter router;
 
-    /** 所有 provider 的配置(查 api-key / default-model) */
+    /** provider 配置(查 api-key / default-model) */
     private final ModelCatalogProperties catalog;
 
-    /** 多模态的配置(默认模型 + 白名单) */
     private final MultimodalProperties multimodal;
 
     public MultimodalModelResolver(ChatModelRouter router, ModelCatalogProperties catalog,
@@ -60,14 +58,12 @@ public class MultimodalModelResolver {
         }
         if (!hasApiKey(cfg)) {
             if (explicit) {
-                // 用户点名要它 —— 不偷偷换,直接说清楚缺什么
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, String.format(
                         "provider '%s' 没有配置 API key(app.models.%s.api-key),厂商会直接拒绝(401)。"
                                 + "请设置对应的环境变量后重试;或者用 ?model= 换一个已配好 key 的多模态模型"
                                 + "(支持图片的 provider:%s)",
                         r.provider(), r.provider(), multimodal.getVisionProviders()));
             }
-            // 默认模型 —— 自动换一个能用的,别让整个功能瘫掉
             Resolved fallback = fallbackVisionModel();
             if (fallback == null) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, String.format(

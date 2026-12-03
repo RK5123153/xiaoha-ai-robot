@@ -49,7 +49,6 @@ import static org.mockito.Mockito.when;
  */
 class CustomerServiceAdvisorTests {
 
-    /** 检索命中的那条知识 */
     private static final RagHitVO HIT = RagHitVO.builder()
             .id("v1")
             .mdStorageId(25L)
@@ -59,7 +58,6 @@ class CustomerServiceAdvisorTests {
             .distance(0.13D)
             .build();
 
-    /** 一个只认「检索结果」的 RagService 桩 */
     private static RagService ragService(List<RagHitVO> hits, String context) {
         RagService ragService = mock(RagService.class);
         when(ragService.search(anyString(), any(), anyInt())).thenReturn(hits);
@@ -67,7 +65,6 @@ class CustomerServiceAdvisorTests {
         return ragService;
     }
 
-    /** 原始请求:一条系统提示词 + 一条用户提问 */
     private static ChatClientRequest request() {
         return ChatClientRequest.builder()
                 .prompt(new Prompt(List.of(
@@ -78,7 +75,6 @@ class CustomerServiceAdvisorTests {
                 .build();
     }
 
-    /** 跑一次 adviseCall,把链子那边收到的请求截下来 */
     private static ChatClientRequest advise(CustomerServiceAdvisor advisor, ChatClientRequest request) {
         AtomicReference<ChatClientRequest> captured = new AtomicReference<>();
         CallAdvisorChain chain = new CallAdvisorChain() {

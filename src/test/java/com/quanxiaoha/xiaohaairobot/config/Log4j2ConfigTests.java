@@ -123,9 +123,6 @@ class Log4j2ConfigTests {
 
     /**
      * 等文件里出现某段内容 —— 异步写入,写完要一会儿。
-     *
-     * @param file   日志文件
-     * @param needle 要等的内容
      */
     private static void awaitContains(Path file, String needle) throws IOException, InterruptedException {
         Instant deadline = Instant.now().plus(Duration.ofSeconds(10));
@@ -138,7 +135,6 @@ class Log4j2ConfigTests {
         fail("等了 10 秒,文件 " + file + " 里还是找不到 \"" + needle + "\"。当前内容:\n" + read(file));
     }
 
-    /** 读文件;文件还不存在就当空串 */
     private static String read(Path file) {
         try {
             return Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : "";
@@ -147,7 +143,6 @@ class Log4j2ConfigTests {
         }
     }
 
-    /** 数一段内容在文件里出现了几次 */
     private static int countOccurrences(String text, String needle) {
         int count = 0;
         int index = text.indexOf(needle);

@@ -20,12 +20,9 @@ import java.util.regex.Pattern;
  * 不自己写正则去解析 Markdown:围栏代码块、setext 标题(文字下面跟一排 {@code ---})、
  * 水平线、列表嵌套这些坑 commonmark 早就踩平了,自己搓一遍只会再写出一堆边界 bug。
  *
- * <p>解析出来的每个 {@code Document} 带这些元数据:
- * <ul>
- *   <li>{@code category}:{@code header_2} / {@code header_3}…(标题层级)、{@code code_block}、
- *       {@code blockquote},没有就是普通段落;</li>
- *   <li>{@code title}:该节标题的文字(普通段落没有)。</li>
- * </ul>
+ * <p>解析出来的每个 {@code Document} 带这些元数据:{@code category}
+ * ({@code header_2} / {@code header_3}…标题层级、{@code code_block}、{@code blockquote},
+ * 没有就是普通段落)、{@code title}(该节标题的文字,普通段落没有)。
  */
 @Component
 public class MarkdownReader {
@@ -45,13 +42,9 @@ public class MarkdownReader {
     /**
      * 链接语法:{@code [文字](地址 "标题")} 和图片语法:{@code ![说明](地址 "标题")}。
      *
-     * <p>⚠️ <b>为什么图片和链接要一起处理</b>:官方 Reader 对这两种语法是同一个毛病 ——
-     * 地址都存在节点的属性里(不是子节点),它只收集文字,于是地址整个丢了:
-     * <ul>
-     *   <li>图片:{@code ![二维码](https://…/qr.png)} → 只剩下「二维码」这三个字,
-     *       模型压根不知道图片在哪(客服页发不出二维码);</li>
-     *   <li>链接:{@code [试读](https://…)} → 只剩下「试读」两个字,地址同样没了。</li>
-     * </ul>
+     * <p>⚠️ <b>图片和链接要一起处理</b>:官方 Reader 对这两种语法是同一个毛病 ——
+     * 地址都存在节点的属性里(不是子节点),它只收集文字,于是地址整个丢了
+     * (图片只剩「二维码」三个字,模型压根不知道图片在哪,客服页发不出二维码)。
      * 见 {@link #keepUrls(String)}。
      */
     private static final Pattern LINK_PATTERN = Pattern.compile(
@@ -74,19 +67,11 @@ public class MarkdownReader {
      */
     private static final Pattern FRONT_MATTER_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.\\-]*\\s*:.*$");
 
-    /**
-     * 把 Markdown 原文读成小节集合。
-     *
-     * @param markdown  Markdown 原文(UTF-8)
-     * @param metadatas 附加到每个小节上的元数据(比如文件 ID、原始文件名)
-     * @return 小节列表(顺序 = 原文顺序)
-     */
     public List<Document> loadMarkdown(String markdown, Map<String, Object> metadatas) {
         String text = stripFrontMatter((markdown == null) ? "" : markdown);
         // ⚠️ 先把链接 / 图片的地址「救回来」再交给 Reader(见 keepUrls 的说明)
         text = keepUrls(text);
 
-        // MarkdownDocumentReader 阅读器配置类
         MarkdownDocumentReaderConfig.Builder configBuilder = MarkdownDocumentReaderConfig.builder()
                 // 遇到水平线 --- → 断一节(很多问答文档拿它分隔一问一答)
                 .withHorizontalRuleCreateDocument(true)
@@ -95,16 +80,13 @@ public class MarkdownReader {
                 // 引用块单独成文档
                 .withIncludeBlockquote(false);
 
-        // 添加自定义元数据，如文件名称
         if (CollUtil.isNotEmpty(metadatas)) {
             configBuilder.withAdditionalMetadata(metadatas);
         }
 
-        // 新建 MarkdownDocumentReader 阅读器
         MarkdownDocumentReader reader = new MarkdownDocumentReader(
                 new ByteArrayResource(text.getBytes(StandardCharsets.UTF_8)), configBuilder.build());
 
-        // 读取并转换为 Document 文档集合
         return reader.get();
     }
 
@@ -112,11 +94,9 @@ public class MarkdownReader {
      * 把链接 / 图片的地址「救回来」—— 官方 Reader 会把它们整个丢掉。
      *
      * <p>⚠️ <b>问题的根子在官方 Reader</b>:{@code MarkdownDocumentReader} 内部是一个
-     * commonmark 的 {@code DocumentVisitor},它只覆写了
-     * {@code visit(Heading / Text / Code / FencedCodeBlock / ThematicBreak …)},
-     * <b>没有 {@code visit(Image)},也没有 {@code visit(Link)}</b>。
-     * 而链接和图片的地址在 commonmark 里是<b>节点的属性</b>(不是子节点) ——
-     * 于是地址整个丢失,只剩下列号里的文字:
+     * commonmark 的 {@code DocumentVisitor},它<b>没有 {@code visit(Image)},也没有
+     * {@code visit(Link)}</b>。而链接和图片的地址在 commonmark 里是<b>节点的属性</b>
+     * (不是子节点)—— 于是地址整个丢失,只剩下列号里的文字:
      * <pre>
      *   ![15元新人优惠券](https://img.quanxiaoha.com/…/176222933164217)
      *   → 官方 Reader 解析出来只有「15元新人优惠券」,地址没了
@@ -131,22 +111,17 @@ public class MarkdownReader {
      *
      * <p>⚠️ <b>为什么不是「用行内代码包起来」</b>(那也是常见做法):
      * 官方 Reader 的 {@code visit(Code)} 会把当前小节的 category 改成
-     * {@code code_inline} —— <b>把小节所属的标题层级冲掉</b>。
-     * 后果是这一节的标题(面包屑)没了,切出来的知识块丢了上下文,
-     * 检索时更容易被别的块挤掉(实测:FAQ 里带二维码的那一节就是这么「查不到」的)。
-     * 转义没有这个问题:Reader 眼里它就是一段普通文字。
+     * {@code code_inline} —— <b>把小节所属的标题层级冲掉</b>,
+     * 切出来的知识块丢了上下文,检索时更容易被别的块挤掉
+     * (实测:FAQ 里带二维码的那一节就是这么「查不到」的)。转义没有这个问题。
      *
      * <p>⚠️ <b>为什么不能只把地址留下来</b>:官方 Reader 只吐纯文字
      * ({@code ![说明](地址)} → 「说明」),模型看到的是<b>文字</b>,不是 Markdown 语法 ——
      * 那它写出来的答案里就只有一句「扫这个二维码」,地址没了,前端渲染不出图片。
-     * 留着整段语法,模型照抄就能输出 {@code ![说明](地址)},
-     * 前端直接渲染成图片(见前端的 markdown 渲染器)。
+     * 留着整段语法,模型照抄就能输出 {@code ![说明](地址)},前端直接渲染成图片。
      *
      * <p>⚠️ <b>代价:语法会进向量</b>。地址对语义没用,却占 token、还会稀释 embedding ——
      * 但这是有意的取舍:模型只有看得见地址,才能把二维码发给用户。
-     *
-     * @param markdown Markdown 原文
-     * @return 补过地址的 Markdown
      */
     private static String keepUrls(String markdown) {
         if (markdown == null || markdown.isEmpty()) {
@@ -155,7 +130,6 @@ public class MarkdownReader {
         Matcher matcher = LINK_PATTERN.matcher(markdown);
         StringBuilder patched = new StringBuilder(markdown.length() + 64);
         while (matcher.find()) {
-            // 尖括号形式(<地址>)和裸地址形式,取到了哪个用哪个
             String url = (matcher.group(1) != null) ? matcher.group(1) : matcher.group(2);
             if (url == null || url.isBlank()) {
                 matcher.appendReplacement(patched, Matcher.quoteReplacement(matcher.group()));
@@ -184,9 +158,6 @@ public class MarkdownReader {
      * <p>⚠️ <b>转义哪些字符</b>:CommonMark 规定可转义的是 ASCII 标点。
      * 这里列的是常用的一批(反斜杠、括号、方括号、星号、下划线等)——
      * 地址里出现它们的概率不低(下划线、星号、点),不转义就可能被当成强调 / 列表。
-     *
-     * @param text 原文
-     * @return 转义后的文字
      */
     private static String escapeMarkdown(String text) {
         StringBuilder sb = new StringBuilder(text.length() + 8);
@@ -206,9 +177,6 @@ public class MarkdownReader {
      * <p>⚠️ <b>别把「以 {@code ---} 开头的普通文档」误当成 front matter</b>:
      * 那圈 {@code ---} 可能是分割线。所以只有当中间的每一行都长得像
      * {@code key: value}(或空行、缩进、列表项)时,才认定它是 front matter。
-     *
-     * @param text 全文
-     * @return 剥掉 front matter 之后的正文;不是 front matter 就原样返回
      */
     private static String stripFrontMatter(String text) {
         String[] lines = text.split("\n", -1);
@@ -219,7 +187,6 @@ public class MarkdownReader {
             String raw = lines[i];
             String line = raw.trim();
             if (line.equals("---")) {
-                // 找到闭合 → 整段丢掉
                 return String.join("\n", java.util.Arrays.copyOfRange(lines, i + 1, lines.length));
             }
             if (line.isEmpty()) {
@@ -229,7 +196,6 @@ public class MarkdownReader {
             if (raw.startsWith(" ") || raw.startsWith("\t") || line.startsWith("- ")) {
                 continue;
             }
-            // 不是 key: value → 这不是 front matter,原样返回
             if (!FRONT_MATTER_KEY.matcher(line).matches()) {
                 return text;
             }

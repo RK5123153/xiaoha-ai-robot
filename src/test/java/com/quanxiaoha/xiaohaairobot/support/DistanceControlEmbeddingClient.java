@@ -30,13 +30,12 @@ import java.util.Map;
  */
 public class DistanceControlEmbeddingClient implements EmbeddingClient {
 
-    /** 向量维度 */
     private final int dimensions;
 
-    /** 文本 → 相似度(和查询向量的相似度) */
+    /** 文本 → 和查询向量的相似度 */
     private final Map<String, Double> similarityByText = new HashMap<>();
 
-    /** 没登记过的文本用这个相似度(默认 = 离得很远) */
+    /** 没登记过的文本用这个相似度(默认 0.1 → 距离 0.9,离得很远) */
     private double defaultSimilarity;
 
     public DistanceControlEmbeddingClient(int dimensions) {
@@ -47,7 +46,7 @@ public class DistanceControlEmbeddingClient implements EmbeddingClient {
     /**
      * 登记一个文本的相似度 —— 距离 = 1 - 相似度。
      *
-     * @param text       文本
+     * @param text       文本(块的正文,或当成「查询方向」的问题本身)
      * @param similarity 相似度(0~1;越大越像查询)
      * @return 自己(方便链式调用)
      */
@@ -66,14 +65,12 @@ public class DistanceControlEmbeddingClient implements EmbeddingClient {
      * 所以测试里把**问题本身**登记成相似度 1.0(距离 0 的那条),
      * 块的距离就正好是「1 - 块登记的相似度」。
      *
-     * @param text 查询文本
      * @return 自己(方便链式调用)
      */
     public DistanceControlEmbeddingClient asReference(String text) {
         return register(text, 1.0D);
     }
 
-    /** 没登记过的文本的距离(默认 0.9 —— 离得很远) */
     public DistanceControlEmbeddingClient defaultSimilarity(double similarity) {
         this.defaultSimilarity = similarity;
         return this;
@@ -90,7 +87,6 @@ public class DistanceControlEmbeddingClient implements EmbeddingClient {
 
     @Override
     public List<float[]> embedQuery(String question) {
-        // 查询向量固定在 (1, 0, 0…) —— 和所有块的距离都是「1 - 相似度」
         float[] vector = new float[dimensions];
         vector[0] = 1.0f;
         return List.of(vector);
@@ -127,7 +123,6 @@ public class DistanceControlEmbeddingClient implements EmbeddingClient {
         return "distance-control-model";
     }
 
-    /** 相似度 → 单位向量 */
     private float[] vectorOf(double similarity) {
         float[] vector = new float[dimensions];
         double s = Math.clamp(similarity, 0.0D, 1.0D);

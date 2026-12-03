@@ -45,7 +45,6 @@ class KnowledgeDocumentReaderTests {
     @TempDir
     Path tempDir;
 
-    /** 被测对象 */
     private final KnowledgeDocumentReader reader = new KnowledgeDocumentReader(new MarkdownReader());
 
     /** 业务元数据 —— 每个文档块都该带上 */
@@ -185,7 +184,6 @@ class KnowledgeDocumentReaderTests {
         assertThrows(IllegalStateException.class, () -> reader.read(missing, "not-there.md", METADATA));
     }
 
-    /** 写一个文本文件 */
     private Path write(String name, String content) throws IOException {
         Path file = tempDir.resolve(name);
         Files.writeString(file, content, StandardCharsets.UTF_8);
@@ -216,7 +214,6 @@ class KnowledgeDocumentReaderTests {
         }
     }
 
-    /** 造一个真的 .docx */
     private void writeDocx(Path file, String text) throws IOException {
         try (XWPFDocument document = new XWPFDocument();
              OutputStream out = Files.newOutputStream(file)) {

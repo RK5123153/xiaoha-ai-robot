@@ -75,8 +75,6 @@ public class ChatClientConfig {
 
     /**
      * 全局 system prompt —— 唯一一份,所有对话路径共用。
-     *
-     * <p>结构 = {@link #DEFAULT_ROLE}(身份)+ {@link #FORMAT_RULES}(输出格式)。
      */
     public static final String DEFAULT_SYSTEM = DEFAULT_ROLE + "\n" + FORMAT_RULES;
 
@@ -110,9 +108,6 @@ public class ChatClientConfig {
      *
      * <p>不传角色 → 用 {@link #DEFAULT_SYSTEM};传了 → 换掉身份、保留格式规则
      * (那几条是跟前端渲染器对着写的,换角色不等于放弃排版约定)。
-     *
-     * @param customRole 调用方指定的角色;空 → 用默认身份
-     * @return 拼好的 system prompt
      */
     public static String composeSystem(String customRole) {
         if (customRole == null || customRole.isBlank()) {
@@ -123,9 +118,6 @@ public class ChatClientConfig {
 
     /**
      * 唯一 ChatClient bean:从 ChatModelRegistry 取默认 provider 的 default-model。
-     *
-     * @param registry  ChatModelRegistry(注入我们已有的工厂)
-     * @param catalog   ModelCatalogProperties(读 default-provider 和它的 defaultModel)
      */
     @Bean
     public ChatClient chatClient(ChatModelRegistry registry, ModelCatalogProperties catalog) {
@@ -148,7 +140,6 @@ public class ChatClientConfig {
         return ChatClient.builder(chatModel)
                 // defaultSystem:调用方没显式设 system 时用这条(与 ChatController 共用同一常量)
                 .defaultSystem(DEFAULT_SYSTEM)
-                // Advisor 链:所有 ChatClient 实例共用这一份(见 defaultAdvisors)
                 .defaultAdvisors(defaultAdvisors())
                 .build();
     }
@@ -160,11 +151,9 @@ public class ChatClientConfig {
      * 两处各写一份 advisor 列表,改一处忘了另一处,日志和 token 统计就会时有时无。
      *
      * <p>四个 advisor 都是无状态的,多个 ChatClient 共用同一批实例没问题。
-     * 不挂 {@code MessageChatMemoryAdvisor} —— 它会把思考链一起写进记忆。
      */
     public static List<Advisor> defaultAdvisors() {
-        // SimpleLoggerAdvisor(DEBUG 全量出入参)、MyLoggerAdvisor(INFO 进出节点标记)、
-        // TokenUsageAdvisor(INFO token usage)、StreamAnswerAdvisor(INFO 完整回答)
+        // SimpleLoggerAdvisor(DEBUG 全量出入参)、MyLoggerAdvisor(INFO 进出节点标记)、TokenUsageAdvisor(INFO token usage)、StreamAnswerAdvisor(INFO 完整回答)
         return List.of(new SimpleLoggerAdvisor(), new MyLoggerAdvisor(),
                 new TokenUsageAdvisor(), new StreamAnswerAdvisor());
     }

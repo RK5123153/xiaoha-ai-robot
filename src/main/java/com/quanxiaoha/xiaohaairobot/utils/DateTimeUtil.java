@@ -23,9 +23,6 @@ public final class DateTimeUtil {
 
     /**
      * 时间点 → 东八区本地时间。
-     *
-     * @param instant 时间点(可传 null)
-     * @return 本地时间;入参为 null 时返回 null
      */
     public static LocalDateTime toLocalDateTime(Instant instant) {
         return (instant == null) ? null : LocalDateTime.ofInstant(instant, DateConstants.DISPLAY_ZONE);
@@ -33,9 +30,6 @@ public final class DateTimeUtil {
 
     /**
      * 东八区本地时间 → 时间点。
-     *
-     * @param localDateTime 本地时间(可传 null)
-     * @return 时间点;入参为 null 时返回 null
      */
     public static Instant toInstant(LocalDateTime localDateTime) {
         return (localDateTime == null) ? null : localDateTime.atZone(DateConstants.DISPLAY_ZONE).toInstant();

@@ -17,7 +17,6 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class DeleteChatRspVO {
 
-    /** 被删的会话 UUID */
     private String uuid;
 
     /** 是否真的删掉了(true = 行已经没了;会话不存在时接口直接 404,不会走到这里) */

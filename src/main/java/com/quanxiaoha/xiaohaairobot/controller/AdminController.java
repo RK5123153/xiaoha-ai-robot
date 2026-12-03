@@ -34,16 +34,13 @@ public class AdminController {
     private ChatMemoryMigration migration;
 
     /**
-     * 列出所有对话 ID —— 看 Cassandra 里有哪些会话分区
+     * 看 Cassandra 里有哪些会话分区
      */
     @GetMapping("/chats")
     public List<String> listChats() {
         return memoryOps.findConversationIds();
     }
 
-    /**
-     * 清空某 chatId 的全部历史
-     */
     @DeleteMapping("/chats/{chatId}")
     public Map<String, Object> clearChat(@PathVariable String chatId) {
         int before = memoryOps.findByConversationId(chatId).size();
@@ -69,8 +66,6 @@ public class AdminController {
     }
 
     /**
-     * 清空所有对话(慎用)
-     *
      * <p>⚠️ Cassandra 版是「逻辑删除」:每个会话写一行空消息,旧行还留在表里,
      * 靠 TTL(default_time_to_live)过期回收 —— 不是真的 DELETE 行。
      */

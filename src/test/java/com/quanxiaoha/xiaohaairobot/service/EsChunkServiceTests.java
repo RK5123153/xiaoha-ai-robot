@@ -41,13 +41,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  */
 class EsChunkServiceTests {
 
-    /** ES 客户端(真的) */
     private static ElasticsearchClient client;
 
-    /** 被测的服务 */
     private static EsChunkServiceImpl service;
 
-    /** 本次造出来的文件 ID(收尾时要清掉) */
     private final Map<Long, String> seededFiles = new HashMap<>();
 
     @BeforeAll
@@ -89,11 +86,10 @@ class EsChunkServiceTests {
     /**
      * 造一个「属于某个文件的块」。
      *
-     * @param fileId   文件 ID
-     * @param chunkIndex 块序号
-     * @param content  正文
-     * @param kbId     知识库 ID;null = 不属于任何知识库
-     * @return 文档块
+     * @param fileId     这个块属于的文件 ID(按文件删块就靠它)
+     * @param chunkIndex 块在文件里的序号(从 0 开始)
+     * @param content    块正文(检索时喂给模型的那一段)
+     * @param kbId       知识库 ID;null = 不属于任何知识库
      */
     private Document chunk(Long fileId, int chunkIndex, String content, Long kbId) {
         Map<String, Object> metadata = new HashMap<>();
@@ -121,7 +117,7 @@ class EsChunkServiceTests {
                 .get(EsTestSupport.TEST_INDEX).mappings();
         assertNotNull(mapping, "索引应该建出来了");
 
-        // 正文:text + 建索引 ik_max_word / 查询 ik_smart
+        // 正文:text 字段,建索引用 ik_max_word、查询用 ik_smart
         var content = mapping.properties().get("content");
         assertNotNull(content, "content 字段应该在映射里");
         assertEquals("ik_max_word", content.text().analyzer(), "建索引应该用 ik_max_word");

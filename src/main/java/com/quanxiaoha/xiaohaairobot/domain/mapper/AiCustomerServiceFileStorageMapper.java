@@ -18,15 +18,10 @@ import java.util.List;
  */
 public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustomerServiceFileStorageDO> {
 
-    /** 状态常量:上传中 */
     int STATUS_UPLOADING = AiCustomerServiceFileStatusEnum.UPLOADING.getCode();
-    /** 状态常量:上传成功,待处理 */
     int STATUS_PENDING = AiCustomerServiceFileStatusEnum.PENDING.getCode();
-    /** 状态常量:向量化中 */
     int STATUS_VECTORIZING = AiCustomerServiceFileStatusEnum.VECTORIZING.getCode();
-    /** 状态常量:已完成 */
     int STATUS_COMPLETED = AiCustomerServiceFileStatusEnum.COMPLETED.getCode();
-    /** 状态常量:失败 */
     int STATUS_FAILED = AiCustomerServiceFileStatusEnum.FAILED.getCode();
 
     /**
@@ -48,7 +43,6 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
      *
      * @param fileMd5 文件 MD5(小写十六进制)
      * @param kbId    知识库 ID;null = 默认知识库
-     * @return 活跃会话;没有返回 null
      */
     @Select("""
             SELECT * FROM t_ai_customer_service_file_storage
@@ -68,9 +62,6 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
      *
      * <p>⚠️ 正常的「文件检查」流程用不上它({@link #selectActiveByMd5} 就够了),
      * 这里留着是因为「这个 MD5 历史上传过几次」是排查重复文件时最常问的问题。
-     *
-     * @param fileMd5 文件 MD5
-     * @return 会话列表(新的在前)
      */
     @Select("""
             SELECT * FROM t_ai_customer_service_file_storage
@@ -138,7 +129,6 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
      *
      * @param fileMd5 文件 MD5(小写十六进制)
      * @param kbId    知识库 ID;null = 默认知识库
-     * @return 占着坑位的会话(一般是最新那条);没有返回 null
      */
     @Select("""
             SELECT * FROM t_ai_customer_service_file_storage
@@ -159,9 +149,6 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
      * {@code fk_file_storage_md}({@code md_storage_id} → 知识库文件 id),
      * <b>ON DELETE SET NULL</b> —— 知识库文件一删,会话上的 {@code md_storage_id}
      * 就被置空了,再查就认不出哪条会话是这次上传留下的。
-     *
-     * @param mdStorageId 知识库文件 ID
-     * @return 对应的上传会话(一般就一条)
      */
     @Select("""
             SELECT * FROM t_ai_customer_service_file_storage
@@ -189,7 +176,6 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
      * 而这条 SQL 是<b>会改数据的</b>(CTE 里那个 UPDATE)—— 缓存命中就等于
      * 「以为自己刷新了进度,其实一行都没改」。
      *
-     * @param fileId 上传会话 ID
      * @return 刷新后的已传分片数;会话行不在了返回 null
      */
     @Select("""
@@ -212,11 +198,8 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
      * 留着「上传中」的话,「文件检查」接口还会把它当成可续传的会话返回,
      * 前端拿着一个「分片都齐了」的会话去续传,会白传一遍。
      *
-     * @param fileId      上传会话 ID
-     * @param mdStorageId 合并后登记进知识库的文件 ID
-     * @param filePath    合并后的文件路径(相对知识库存储根目录)
-     * @param status      新状态(已完成)
-     * @return 影响行数
+     * @param filePath 合并后的文件路径(相对知识库存储根目录)
+     * @param status   新状态(已完成)
      */
     @Update("""
             UPDATE t_ai_customer_service_file_storage
@@ -235,10 +218,8 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
     /**
      * 标记失败 —— 记下原因,前端能看到「为什么没成功」。
      *
-     * @param fileId   上传会话 ID
      * @param status   状态码(失败)
      * @param errorMsg 失败原因(调用方负责截到列宽以内)
-     * @return 影响行数
      */
     @Update("""
             UPDATE t_ai_customer_service_file_storage
@@ -258,9 +239,6 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
      *
      * <p>⚠️ <b>带 LIMIT</b>:一次别扫太多 —— 一轮扫几千条会把磁盘 IO 打满。
      * 剩下的下一轮再扫(过期时间是递增的,不会漏)。
-     *
-     * @param limit 一轮最多取几个
-     * @return 过期的会话
      */
     @Select("""
             SELECT * FROM t_ai_customer_service_file_storage
@@ -282,8 +260,6 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
      * <p>⚠️ <b>走的是 {@code idx_file_storage_expire} 这个部分索引</b>:
      * 它的过滤条件正好是 {@code status IN (0,1) AND deleted = false},
      * 这里再加上 {@code expire_time > now()},正好在索引里取一段,不用全表扫。
-     *
-     * @return 还活着的会话 ID
      */
     @Select("""
             SELECT upload_id FROM t_ai_customer_service_file_storage
@@ -300,9 +276,7 @@ public interface AiCustomerServiceFileStorageMapper extends BaseMapper<AiCustome
      * 中途离开电脑两小时,回来发现会话被清了 → 分片白传。
      * 每传一片就续一次命,清理任务只回收「真的不动了」的会话。
      *
-     * @param fileId 上传会话 ID
-     * @param hours  新的有效期(小时)
-     * @return 影响行数
+     * @param hours 新的有效期(小时)
      */
     @Update("""
             UPDATE t_ai_customer_service_file_storage

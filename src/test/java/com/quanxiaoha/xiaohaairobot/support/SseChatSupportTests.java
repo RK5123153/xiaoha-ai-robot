@@ -239,7 +239,6 @@ class SseChatSupportTests {
         assertTrue(String.join("", sent).contains("max_tokens"), "错误提示要说清原因");
     }
 
-    /** 造一个分片 */
     private static ChatResponse chunk(String text) {
         AssistantMessage message = AssistantMessage.builder()
                 .content(text)
@@ -258,7 +257,6 @@ class SseChatSupportTests {
         return chunkWithFinishReason(ChatContentSupport.FINISH_REASON_PAUSE_TURN);
     }
 
-    /** 造一个「没有正文、但带结束原因」的分片 */
     private static ChatResponse chunkWithFinishReason(String finishReason) {
         AssistantMessage message = AssistantMessage.builder()
                 .content("")
@@ -322,7 +320,6 @@ class SseChatSupportTests {
             super.onTimeout(callback);
         }
 
-        /** 手动触发「整条流超时」 */
         void fireTimeout() {
             if (this.timeoutCallback == null) {
                 throw new IllegalStateException("没有注册超时回调");

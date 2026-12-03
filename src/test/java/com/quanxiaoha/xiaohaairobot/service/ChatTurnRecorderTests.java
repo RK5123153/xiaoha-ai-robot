@@ -101,7 +101,6 @@ class ChatTurnRecorderTests {
         assertEquals(1, received.size(), "后面的目标照写");
     }
 
-    /** 造一轮对话 */
     private static TurnRecord turn(String question, String answer, String status) {
         return new TurnRecord("chat-1", question, answer, ChatSessionService.TurnMeta.empty(), status);
     }

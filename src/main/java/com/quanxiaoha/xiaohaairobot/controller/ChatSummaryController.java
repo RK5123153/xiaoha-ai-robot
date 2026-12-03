@@ -26,7 +26,6 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "对话 · 摘要", description = "/chat/summary/** —— 重命名会话摘要(侧边栏标题)")
 public class ChatSummaryController {
 
-    /** 对话业务 */
     @Resource
     private ChatService chatService;
 
@@ -40,8 +39,6 @@ public class ChatSummaryController {
      * 前端拿它刷新本地标题,别拿用户输入的原文。
      *
      * <p>会话不存在(或者已被软删)→ 404,错误码 20001。
-     *
-     * @param req 入参(会话 ID + 新摘要)
      */
     @PostMapping("/rename")
     @ApiOperationLog(description = "重命名对话摘要")

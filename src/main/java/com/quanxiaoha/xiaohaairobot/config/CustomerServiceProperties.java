@@ -30,8 +30,6 @@ public class CustomerServiceProperties {
      *
      * <p>⚠️ <b>和 {@code mdStoragePath} 分开放</b>:合并好的知识文件是「长期资产」,
      * 分片是「临时垃圾」(合并成功后立刻清掉)。混在一个目录里,清理时容易把知识文件也删了。
-     *
-     * <p>⚠️ 相对路径按<b>进程工作目录</b>解析(和项目里其它落盘路径一个规矩)。
      */
     private String chunkStoragePath = "./data/customer-service/chunks";
 
@@ -72,19 +70,14 @@ public class CustomerServiceProperties {
      */
     private long maxFileSize = 10L * 1024 * 1024;
 
-    /** 向量化(embedding)的配置 */
     private Embedding embedding = new Embedding();
 
-    /** 切分 + 异步向量化的配置 */
     private Vectorize vectorize = new Vectorize();
 
-    /** Elasticsearch(关键词召回那一路)的配置 */
     private Elasticsearch elasticsearch = new Elasticsearch();
 
-    /** 检索策略(混合检索的开关 / 每路候选深度 / RRF 常数) */
     private Retrieval retrieval = new Retrieval();
 
-    /** Rerank 重排序(Cross-Encoder 精排)的配置 */
     private Rerank rerank = new Rerank();
 
     /**
@@ -214,8 +207,6 @@ public class CustomerServiceProperties {
         private String provider = "bailian";
 
         /**
-         * embedding 服务的根地址。
-         *
          * <p>⚠️ 和 chat 模型的 base-url <b>不是一回事</b>:chat 走各自的兼容端点,
          * embedding 走百炼的 {@code /compatible-mode/v1/embeddings}
          * (或者 MiniMax 原生的 {@code /v1/embeddings})。
@@ -234,7 +225,7 @@ public class CustomerServiceProperties {
         /** 模型 ID(百炼:text-embedding-v3 / text-embedding-v4;MiniMax:embo-01) */
         private String model = "text-embedding-v3";
 
-        /** 向量维度 —— 必须和数据库列一致(百炼只允许 64/128/256/512/768/1024) */
+        /** 向量维度(百炼只允许 64/128/256/512/768/1024) */
         private int dimensions = 1024;
 
         /**
@@ -316,7 +307,7 @@ public class CustomerServiceProperties {
     public static class Vectorize {
 
         /**
-         * 开关。关掉时上传的文件一直停在「待处理」,不会有向量入库。
+         * 关掉时上传的文件一直停在「待处理」,不会有向量入库。
          *
          * <p>⚠️ 生产环境建议<b>按需打开</b>:embedding 是<b>按量计费</b>的,
          * 而且每个文件都要等它跑完才进得了检索。
@@ -397,7 +388,6 @@ public class CustomerServiceProperties {
         /** 小于这个字符数的 chunk 会被并回前一块(避免碎块) */
         private int minChunkChars = 50;
 
-        /** 检索时取几条 */
         private int topK = 5;
 
         /**
@@ -792,7 +782,6 @@ public class CustomerServiceProperties {
          */
         private int cacheTtlSeconds = 600;
 
-        /** 缓存最多留多少条结果 */
         private int cacheMaxSize = 256;
 
         public boolean isEnabled() {

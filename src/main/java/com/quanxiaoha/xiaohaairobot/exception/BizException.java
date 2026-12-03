@@ -17,10 +17,8 @@ import org.springframework.http.HttpStatus;
 @Setter
 public class BizException extends RuntimeException {
 
-    /** 异常码 */
     private String errorCode;
 
-    /** 错误信息 */
     private String errorMessage;
 
     /** HTTP 状态码(默认 400;「找不到」是 404、「太频繁」是 429,按需覆盖) */
@@ -44,7 +42,6 @@ public class BizException extends RuntimeException {
         this.errorMessage = errorMessage;
     }
 
-    /** 指定 HTTP 状态码 */
     public BizException(BaseExceptionInterface baseExceptionInterface, HttpStatus httpStatus) {
         this(baseExceptionInterface);
         this.httpStatus = httpStatus;

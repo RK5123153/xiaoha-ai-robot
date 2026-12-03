@@ -19,7 +19,6 @@ import java.io.Serializable;
 @Data
 public class Response<T> implements Serializable {
 
-    /** 是否成功,默认为 true */
     private boolean success = true;
 
     /** 响应消息(失败时是给用户看的中文说明) */
@@ -30,7 +29,6 @@ public class Response<T> implements Serializable {
 
     private T data;
 
-    /** 成功,带数据 */
     public static <T> Response<T> success(T data) {
         Response<T> response = new Response<>();
         response.setData(data);

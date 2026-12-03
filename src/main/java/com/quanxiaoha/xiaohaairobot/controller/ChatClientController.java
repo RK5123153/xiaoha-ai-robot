@@ -55,17 +55,14 @@ public class ChatClientController {
     @Resource
     private ChatMemoryOperations memoryOps;
 
-    /** 点赞/点踩的落盘仓库 */
     @Resource
     private FeedbackRepository feedbackRepository;
 
-    /** 工具注册表 —— 把 {@code ?tools=xxx} 解析成真正要交给模型的工具 */
+    /** 把 {@code ?tools=xxx} 解析成真正要交给模型的工具 */
     @Resource
     private ToolRegistry toolRegistry;
 
     /**
-     * 普通对话:一次性返回结果
-     *
      * @param chatId 对话 ID;相同 ID 共享历史,不同 ID 互不干扰;缺省落 "default",上线建议改必填并用 UUID/用户 ID
      * @param system 系统角色(可选):不传用全局默认身份,传了则本次请求临时换一套角色(只对本次生效,不写进记忆)
      * @param tools  要启用的工具(可选):逗号分隔的短名,{@code all} = 全开,{@code none} = 全关;不传 = 用配置的默认工具(app.tools.default-tools)
@@ -103,7 +100,7 @@ public class ChatClientController {
     }
 
     /**
-     * 可用的工具清单 —— {@code ?tools=} 参数的取值范围。
+     * {@code ?tools=} 参数的取值范围。
      *
      * <p>工具按需开启:不在 {@code ?tools=} 里点名的工具不会发给模型(工具定义要占 token,开多了模型还会动不动就调)。
      */
@@ -124,8 +121,6 @@ public class ChatClientController {
      * 查某个会话的历史消息 —— 前端「分享链接」和「刷新页面恢复对话」用。
      *
      * <p>顺序与记忆库里存的一致:[u1,a1,u2,a2,…];{@code turn} = 第 k 条 user + 第 k 条 assistant,assistant 那条带当前轮次(user 固定 0),前端用它把点赞/点踩关联到具体某条回答;每条还带 {@code messageType}(Spring AI 的 MessageType 枚举名),排查时对日志更直观。
-     *
-     * @param chatId 对话 ID
      */
     @GetMapping("/chats/{chatId}")
     public List<Map<String, Object>> chatHistory(@PathVariable String chatId) {
@@ -141,7 +136,6 @@ public class ChatClientController {
             item.put("role", role);
             item.put("messageType", PromptSupport.typeOf(m));
             item.put("content", PromptSupport.textOf(m));
-            // user 那条给 turn=0,assistant 那条给当前轮次 —— 前端按 role 取用
             item.put("turn", "assistant".equals(role) ? turn : 0);
             out.add(item);
         }

@@ -26,29 +26,24 @@ import java.time.Instant;
 @TableName("t_ai_model")
 public class AiModelDO {
 
-    /** 主键,数据库自增 */
     @TableId(type = IdType.AUTO)
     private Long id;
 
     /** 模型 ID(真实模型名,不是别名);全局唯一 */
     private String code;
 
-    /** 展示名(前端显示用,比如「DeepSeek-V3」) */
     private String name;
 
     /** provider 名 —— 对应 application-models.yml 里的 app.models.&lt;provider&gt; */
     private String provider;
 
-    /** 模型简介(前端模型选择器里的说明文字) */
     private String description;
 
-    /** 是否支持联网搜索 */
     private Boolean webSearch;
 
     /** 排序号,小的排前面 */
     private Integer sortNo;
 
-    /** 是否启用(false = 前端不展示) */
     private Boolean enabled;
 
     /** 创建时间(数据库默认值 CURRENT_TIMESTAMP) */

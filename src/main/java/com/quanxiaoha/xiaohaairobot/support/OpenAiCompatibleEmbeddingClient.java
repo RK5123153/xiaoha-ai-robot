@@ -63,7 +63,6 @@ public class OpenAiCompatibleEmbeddingClient implements EmbeddingClient {
     /** 批处理策略(按厂商的单请求条数上限切批) */
     private final MaxItemsBatchingStrategy batchingStrategy;
 
-    /** 配置 */
     private final CustomerServiceProperties.Embedding props;
 
     public OpenAiCompatibleEmbeddingClient(CustomerServiceProperties properties, ModelCatalogProperties catalog) {
@@ -126,8 +125,6 @@ public class OpenAiCompatibleEmbeddingClient implements EmbeddingClient {
 
     @Override
     public List<float[]> embedQuery(String question) {
-        // ⚠️ 百炼不区分「查询」和「文档」—— 没有 MiniMax 那个 type 参数,
-        //    两种文本用的是同一个向量空间,这里就是普通向量化。
         return embed((question == null) ? List.of() : List.of(question));
     }
 
@@ -139,11 +136,8 @@ public class OpenAiCompatibleEmbeddingClient implements EmbeddingClient {
     @Override
     public EmbeddingResponse call(EmbeddingRequest request) {
         // ⚠️ <b>只取请求里的文本,选项一律用我们自己的</b>:
-        //    向量库那边调过来时传的是「空 options」,而空的 OpenAiEmbeddingOptions
-        //    自带 OpenAI 的默认模型(text-embedding-ada-002)和 null 超时 ——
-        //    框架那边一 merge 就把它们冲掉了:模型变成 OpenAI 的(百炼会报模型不存在),
-        //    超时也退回默认值。
-        //    模型 / 维度 / 地址 / key 一律以本类的配置为准(那是应用侧唯一的事实来源)。
+        //    向量库那边调过来时传的是「空 options」,一 merge 就会把本类配的
+        //    模型 / 维度 / 地址 / key 冲成 OpenAI 的默认值(百炼会报模型不存在,超时也退回默认)。
         try {
             return model.call(new EmbeddingRequest(request.getInstructions(), options));
         } catch (RuntimeException e) {

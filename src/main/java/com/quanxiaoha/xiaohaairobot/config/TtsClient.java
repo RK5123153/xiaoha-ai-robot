@@ -60,13 +60,12 @@ public class TtsClient {
     /**
      * 同步合成。
      *
-     * @param text     要念的文本
+     * @param text     要合成的正文(不能为空)
      * @param voice    音色 id(null = 用配置的默认)
      * @param speed    语速(null = 用配置的默认)
      * @param vol      音量(null = 默认 1)
      * @param pitch    音调(null = 默认 0)
      * @param emotion  情绪(null = 不带这个字段)
-     * @return 合成结果
      * @throws TtsException 上游失败(音色不存在 / 没权限 / key 无效……)
      */
     public TtsResult synthesize(String text, String voice, Float speed, Float vol, Integer pitch, String emotion) {
@@ -176,7 +175,6 @@ public class TtsClient {
             this.upstreamStatus = upstreamStatus;
         }
 
-        /** 上游的业务状态码(没有则为 null) */
         public Integer getUpstreamStatus() {
             return upstreamStatus;
         }

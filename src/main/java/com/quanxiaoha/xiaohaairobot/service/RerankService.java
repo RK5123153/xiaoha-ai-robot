@@ -19,7 +19,7 @@ public interface RerankService {
     /**
      * 对候选块按「与问题的相关性」重新排序。
      *
-     * @param question   用户的问题
+     * @param question   用户的问句(精排就是拿它跟候选块比相关性)
      * @param candidates 候选块(RRF 融合后的顺序)
      * @return 重排后的块(最相关的在前);<b>失败 / 关掉开关 / 候选不足两条时,原样返回入参</b>
      */

@@ -19,7 +19,6 @@ public class MdRemarkReqVO {
     @NotNull(message = "文件 ID 不能为空")
     private Long id;
 
-    /** 新的备注 */
     @Size(max = 200, message = "备注最长 200 字")
     private String remark;
 }

@@ -20,11 +20,9 @@ import java.util.Locale;
 @Component
 public class DateTimeTools implements AiTool {
 
-    /** 日期时间的输出格式:2026年11月16日 11:31:52 */
     private static final DateTimeFormatter DATE_TIME_FORMAT =
             DateTimeFormatter.ofPattern("yyyy年MM月dd日 HH:mm:ss");
 
-    /** 日期的输出格式:2026年11月16日 */
     private static final DateTimeFormatter DATE_FORMAT =
             DateTimeFormatter.ofPattern("yyyy年MM月dd日");
 
@@ -44,8 +42,6 @@ public class DateTimeTools implements AiTool {
     }
 
     /**
-     * 获取当前日期和时间。
-     *
      * <p>返回给人看的中文句子而不是 ISO 串 —— 模型可以直接复述,不用再自己转换(这一步经常做错)。
      */
     @Tool(description = """
@@ -61,8 +57,6 @@ public class DateTimeTools implements AiTool {
     }
 
     /**
-     * 获取今天的日期(不含时间)。
-     *
      * <p>单独拆一个方法:模型问「今天几号」时不需要精确到秒。
      */
     @Tool(description = """

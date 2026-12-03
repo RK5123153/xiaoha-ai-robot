@@ -42,7 +42,7 @@ public class ApiExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
     /**
-     * 业务异常 —— 各控制器主动抛的那些;message 是我们自己写的中文说明,直接透传给客户端。
+     * {@link ResponseStatusException} —— 各控制器主动抛的那些;message 是我们自己写的中文说明,直接透传给客户端。
      */
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String, Object>> handleResponseStatus(ResponseStatusException ex,
@@ -186,8 +186,6 @@ public class ApiExceptionHandler {
      *
      * <p>⚠️ Spring 自己的异常要保留原状态码(缺参数 400、路径不存在 404……),全变成 500 会让前端分不清是参数错还是服务端坏;其余异常响应里不给异常信息(可能是类名、路径、SQL),只给一句笼统说明,完整堆栈进日志。
      *
-     * @param ex       异常
-     * @param request  当前请求
      * @param response 当前响应(用来判断「是不是已经开始写过了」)
      */
     @ExceptionHandler(Exception.class)
@@ -204,7 +202,6 @@ public class ApiExceptionHandler {
             return null;
         }
 
-        // Spring 自己的异常:保留它带的状态码和说明
         if (ex instanceof ErrorResponse errorResponse) {
             HttpStatus status = HttpStatus.resolve(errorResponse.getStatusCode().value());
             status = (status != null) ? status : HttpStatus.INTERNAL_SERVER_ERROR;
@@ -226,22 +223,15 @@ public class ApiExceptionHandler {
      *
      * <p>⚠️ <b>必须显式指定</b>,不能靠 Spring 按请求的 {@code Accept} 头去挑转换器:
      * <ul>
-     *   <li>SSE 接口({@code POST /chat/completion})的客户端会发
-     *       {@code Accept: text/event-stream};</li>
-     *   <li>不显式指定的话,Spring 会按这个 Accept 做内容协商 ——
-     *       <b>没有能把 JSON 写进 text/event-stream 的转换器</b>,
-     *       协商直接失败,抛 {@code HttpMediaTypeNotAcceptableException}:
-     *       响应变成 <b>406 + 空 body</b>(原本想给的 503 也丢了)。</li>
-     *   <li>前端于是只能显示「请求失败(HTTP 406)」这种没有原因的提示 ——
-     *       而这个错误的原因(比如「provider 'deepseek' 没有配置 API key」)恰恰是最该给用户看的。</li>
+     *   <li>SSE 接口({@code POST /chat/completion})的客户端会发 {@code Accept: text/event-stream};
+     *       <b>没有能把 JSON 写进 text/event-stream 的转换器</b>,不显式指定的话协商直接失败,
+     *       抛 {@code HttpMediaTypeNotAcceptableException}:响应变成 <b>406 + 空 body</b>
+     *       (原本想给的 503 也丢了),前端只能显示「请求失败(HTTP 406)」这种没有原因的提示;</li>
+     *   <li>而这个错误的原因(比如「provider 'deepseek' 没有配置 API key」)恰恰是最该给用户看的。</li>
      * </ul>
      * 显式指定 contentType 之后,响应类型就此固定,{@code Accept} 头不再参与协商 ——
      * Spring 的规则是「响应头里已经写死了 Content-Type 就不做协商」
      * ({@code AbstractMessageConverterMethodProcessor} 里的 {@code isContentTypePreset})。
-     *
-     * @param status 状态码
-     * @param body   错误体
-     * @return 装好状态码和响应类型的响应
      */
     private static ResponseEntity<Map<String, Object>> json(HttpStatus status, Map<String, Object> body) {
         return ResponseEntity.status(status)

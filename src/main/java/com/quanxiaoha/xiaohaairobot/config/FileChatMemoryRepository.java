@@ -62,7 +62,6 @@ public class FileChatMemoryRepository implements ChatMemoryRepository {
         synchronized (lock) {
             try {
                 String json = Files.readString(file, StandardCharsets.UTF_8);
-                // 把 TypeReference 拆成两行,匿名类上的 diamond 在某些 IDE 会推断不出
                 TypeReference<List<Map<String, String>>> typeRef = new TypeReference<>() {};
                 List<Map<String, String>> rawList = mapper.readValue(json, typeRef);
                 List<Message> out = new ArrayList<>(rawList.size());
@@ -114,7 +113,6 @@ public class FileChatMemoryRepository implements ChatMemoryRepository {
     /**
      * 回滚最后一轮对话 —— 规则见 {@link ChatMemoryOperations#deleteLastTurn}(本类是旧版实现,只作迁移数据源)。
      *
-     * @param conversationId 对话 ID
      * @return 被删掉的消息条数(0 = 本来就没有可删的)
      */
     public int deleteLastTurn(String conversationId) {
@@ -127,8 +125,7 @@ public class FileChatMemoryRepository implements ChatMemoryRepository {
                 List<Map<String, String>> rawList = mapper.readValue(json, typeRef);
                 if (rawList.isEmpty()) return 0;
 
-                // 从尾部往前找:最后一条是 assistant 就删它和它前面那条 user;不是就只删它自己
-                // (宁可少删,不能把更早的对话删掉)。
+                // 从尾部往前找:最后一条是 assistant 就删它和它前面那条 user;不是就只删它自己(宁可少删,不能把更早的对话删掉)。
                 int end = rawList.size();
                 if ("assistant".equals(rawList.get(end - 1).get("type"))) {
                     end = end - 1;
@@ -139,8 +136,7 @@ public class FileChatMemoryRepository implements ChatMemoryRepository {
                     end = end - 1;
                 }
 
-                // kept 为空(比如文件里只剩一条被中断的 user)时删掉它,否则「重新生成」重发同一个提问后,
-                // 记忆里会留着上一轮那条没答完的提问,模型会看到重复的问题。
+                // kept 为空(比如文件里只剩一条被中断的 user)时删掉它,否则「重新生成」重发同一个提问后,记忆里会留着上一轮那条没答完的提问,模型会看到重复的问题。
                 List<Map<String, String>> kept = rawList.subList(0, end);
                 Files.write(file, mapper.writeValueAsString(kept).getBytes(StandardCharsets.UTF_8));
                 return rawList.size() - kept.size();

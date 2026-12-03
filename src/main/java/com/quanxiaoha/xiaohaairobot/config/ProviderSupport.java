@@ -25,8 +25,6 @@ public class ProviderSupport {
     /**
      * 校验 provider 存在。
      *
-     * @param providerName provider 名
-     * @return 该 provider 的配置
      * @throws ResponseStatusException provider 不存在(400)
      */
     public ProviderConfig requireProvider(String providerName) {
@@ -58,8 +56,8 @@ public class ProviderSupport {
     /**
      * 校验 provider 支持某个能力(配了对应的子节点)。
      *
-     * @param providerName provider 名
-     * @param capability  能力名(用于错误文案,比如「图片生成」「视频生成」)
+     * @param providerName provider 名(配置里要存在该节点)
+     * @param capability   能力名(用于错误文案,比如「图片生成」「视频生成」)
      * @throws ResponseStatusException 不支持该能力(400)
      */
     public void requireCapability(String providerName, String capability) {
@@ -75,7 +73,8 @@ public class ProviderSupport {
     /**
      * 该 provider 支不支持某个能力。
      *
-     * @param capability 能力名:{@code "图片生成"} / {@code "视频生成"} / {@code "聊天"}
+     * @param providerName provider 名(配置里没有它就当不支持)
+     * @param capability   能力名:{@code "图片生成"} / {@code "视频生成"} / {@code "聊天"}
      */
     public boolean supports(String providerName, String capability) {
         ProviderConfig cfg = catalog.getModels().get(providerName);
@@ -89,7 +88,6 @@ public class ProviderSupport {
         };
     }
 
-    /** 当前支持某个能力的 provider 列表(报错时提示用) */
     public List<String> supportedProviders(String capability) {
         List<String> names = new ArrayList<>();
         catalog.getModels().forEach((name, cfg) -> {

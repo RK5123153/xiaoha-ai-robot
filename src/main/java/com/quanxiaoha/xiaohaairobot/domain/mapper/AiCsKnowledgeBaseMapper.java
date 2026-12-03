@@ -23,8 +23,6 @@ public interface AiCsKnowledgeBaseMapper {
 
     /**
      * 列出启用中的知识库 —— 前端下拉框的选项就来自这里。
-     *
-     * @return 启用中的知识库(按 id 升序);一个都没有时返回空列表
      */
     @Select("""
             SELECT id, code, name, description, embedding_model, enabled, create_time, update_time
@@ -36,8 +34,6 @@ public interface AiCsKnowledgeBaseMapper {
 
     /**
      * 查默认知识库的 ID —— 请求没带知识库 ID 时,文件落到它名下。
-     *
-     * @return 默认知识库的 ID;表里没有 {@code default} 那行时返回 null
      */
     @Select("""
             SELECT id

@@ -17,12 +17,8 @@ import java.util.regex.Pattern;
  * 召回的可能是 A3053 的那一条。用户看到的是一个「看着像、其实不对」的答案。
  *
  * <p>这类查询只能靠<b>字面匹配</b>兜住:问题里的 {@code A3052} 原封不动地出现在
- * 知识块里,那它就是对的。所以流程是:
- * <ol>
- *   <li>向量召回(语义) —— 负责「大概相关」的那些;</li>
- *   <li>关键词召回(字面) —— 负责「精确词对得上」的那些(见 {@code KeywordChunkSearch});</li>
- *   <li>两路结果融合(见 {@code RagService})。</li>
- * </ol>
+ * 知识块里,那它就是对的。所以流程是:向量召回(语义)→ 关键词召回(字面,
+ * 见 {@code KeywordChunkSearch})→ 两路结果融合(见 {@code RagService})。
  *
  * <p>⚠️ <b>只挑「字母 + 数字」混在一起的词</b>:纯数字(「89 元」「15 优惠券」)不是精确词 ——
  * 中文里数字太常见了,拿它做字面匹配会命中一堆无关的块。
@@ -41,7 +37,6 @@ public final class PreciseTermSupport {
     /** 一次最多取几个词 —— 防止一句长问题里拎出十几个词,SQL 越写越长 */
     private static final int MAX_TERMS = 5;
 
-    /** 词的最小长度 */
     private static final int MIN_LENGTH = 3;
 
     private PreciseTermSupport() {
@@ -50,7 +45,6 @@ public final class PreciseTermSupport {
     /**
      * 从问题里提取精确词。
      *
-     * @param question 用户的问题
      * @return 精确词(按出现顺序,已去重);没有就是空列表
      */
     public static List<String> extract(String question) {
@@ -76,15 +70,11 @@ public final class PreciseTermSupport {
 
     /**
      * 词的「归一化」形式 —— 用来去重(大小写不同的同一个词只留一个)。
-     *
-     * @param term 词
-     * @return 小写形式
      */
     public static String normalize(String term) {
         return (term == null) ? "" : term.toLowerCase(Locale.ROOT);
     }
 
-    /** 词里有字母吗 */
     private static boolean hasLetter(String term) {
         for (int i = 0; i < term.length(); i++) {
             char c = term.charAt(i);
@@ -95,7 +85,6 @@ public final class PreciseTermSupport {
         return false;
     }
 
-    /** 词里有数字吗 */
     private static boolean hasDigit(String term) {
         for (int i = 0; i < term.length(); i++) {
             char c = term.charAt(i);

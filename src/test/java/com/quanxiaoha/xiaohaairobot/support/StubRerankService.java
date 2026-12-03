@@ -41,27 +41,22 @@ public class StubRerankService implements RerankService {
         return (result == null) ? candidates : result;
     }
 
-    /** 摆好重排后该返回什么(null = 原样返回) */
     public void setResult(List<Document> documents) {
         this.result = documents;
     }
 
-    /** 把候选倒过来返回(验顺序真的跟着重排走) */
     public void reverseOrder(boolean reverse) {
         this.reverse = reverse;
     }
 
-    /** 让重排抛异常 */
     public void fail(boolean fail) {
         this.fail = fail;
     }
 
-    /** 被调了几次 */
     public int callCount() {
         return calls.size();
     }
 
-    /** 最近一次送进来的候选 */
     public List<Document> lastCandidates() {
         return calls.isEmpty() ? List.of() : calls.get(calls.size() - 1);
     }

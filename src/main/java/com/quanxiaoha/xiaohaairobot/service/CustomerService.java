@@ -27,14 +27,14 @@ public interface CustomerService {
     /**
      * 上传知识库问答文件。
      *
-     * <p><b>支持的格式</b>:Markdown({@code .md} / {@code .markdown})、
-     * PDF({@code .pdf})、Word({@code .doc} / {@code .docx})、TXT({@code .txt})
-     * —— 白名单统一在 {@link com.quanxiaoha.xiaohaairobot.support.KnowledgeFileType}。
+     * <p><b>支持的格式</b>:Markdown({@code .md} / {@code .markdown})、PDF({@code .pdf})、
+     * Word({@code .doc} / {@code .docx})、TXT({@code .txt}) —— 白名单统一在
+     * {@link com.quanxiaoha.xiaohaairobot.support.KnowledgeFileType}。
      *
      * <p>只做「存文件 + 记一条待处理记录」,不切分、不向量化 ——
      * 那两件事耗时是秒级到分钟级,放在同步请求里 HTTP 早超时了。
      *
-     * @param file  上传的问答文件
+     * @param file  上传的文件本体(只做落盘,不切分不向量化)
      * @param kbId  所属知识库 ID;null = 默认知识库
      *              (文件归属哪个库,决定它能被哪个库的问题检索到)
      * @return 刚落库那条记录的信息(id / 文件名 / 大小 / hash / 状态)
@@ -44,12 +44,8 @@ public interface CustomerService {
     /**
      * 上传知识库问答文件(不指定知识库)—— 落到默认知识库。
      *
-     * <p>⚠️ 这是给「不关心知识库」的调用方留的:文件落到默认知识库名下,
-     * 而不是「不属于任何知识库」—— 后者按库过滤时会被一起挡掉,
-     * 表现是「刚传上去的知识,选了知识库就问不到了」。
-     *
-     * @param file 上传的问答文件
-     * @return 刚落库那条记录的信息
+     * <p>⚠️ 这是给「不关心知识库」的调用方留的:文件落到默认知识库名下,而不是「不属于任何
+     * 知识库」—— 后者按库过滤时会被一起挡掉,表现是「刚传上去的知识,选了知识库就问不到了」。
      */
     default Response<MdUploadRspVO> uploadFile(MultipartFile file) {
         return uploadFile(file, null);
@@ -68,7 +64,6 @@ public interface CustomerService {
      * <p>⚠️ 这是个<b>只读</b>接口:不建会话、不写库(建会话是「分片上传」接口的事)。
      *
      * @param req 文件 MD5(+ 知识库)
-     * @return 要不要传、已经传了哪几片
      */
     Response<CheckFileRspVO> checkFile(CheckFileReqVO req);
 
@@ -83,7 +78,7 @@ public interface CustomerService {
      * 合并时会按分片序号排好序再拼。
      *
      * @param req  分片的元信息(文件 MD5 / 分片序号 / 总片数 / 文件名……)
-     * @param file 这一片的二进制内容
+     * @param file 这一片的文件内容(合并时按分片序号拼回完整文件)
      * @return 会话 ID + 当前进度
      */
     Response<ChunkUploadRspVO> uploadChunk(ChunkUploadReqVO req, MultipartFile file);
@@ -91,15 +86,13 @@ public interface CustomerService {
     /**
      * 分片合并 —— 把传齐的分片拼成一个完整的文件,登记进知识库。
      *
-     * <p>⚠️ <b>幂等</b>:同一个文件合并两次,第二次直接返回第一次的结果 ——
-     * 前端重试、用户手滑点两下,都不该拼出两个文件、向量化两遍
-     * (embedding 接口照收钱,向量表里还会多出一份重复的向量)。
+     * <p>⚠️ <b>幂等</b>:同一个文件合并两次,第二次直接返回第一次的结果 —— 前端重试、用户手滑
+     * 点两下,都不该拼出两个文件、向量化两遍(embedding 接口照收钱,向量表里还会多一份重复的向量)。
      *
      * <p>⚠️ <b>合并后会校验 MD5 和文件大小</b>:和前端一开始给的值对不上,
      * 说明分片传漏了或传错了 —— 直接报错,别把一份残缺的文件塞进知识库。
      *
      * @param req 文件 MD5(+ 知识库)
-     * @return 合并后的知识库文件信息
      */
     Response<MergeFileRspVO> mergeFile(MergeFileReqVO req);
 
@@ -118,18 +111,16 @@ public interface CustomerService {
      * 改备注 —— 只改 {@code remark} 一列,别的列一律不碰。
      *
      * @param req 文件 ID + 新备注
-     * @return true = 改到了;false = 文件不存在
+     * @return true = 改到了
      */
     Response<Boolean> updateRemark(MdRemarkReqVO req);
 
     /**
      * 重新切分 + 重新向量化 —— 按<b>当前的</b>切分参数把这个文件重来一遍。
      *
-     * <p>⚠️ <b>为什么需要它</b>:切分参数({@code app.customer-service.vectorize.*})
-     * 是启动时加载的,改了配置只影响<b>之后</b>上传的文件 ——
-     * 已经入库的那些,向量还是按老参数切出来的,不会自己变。
-     * 「删了重传」当然也行,但那是把整条上传流程(上传 → 落盘 → 判重 → 排队)重走一遍,
-     * 而这里只需要重新调一次 embedding。
+     * <p>⚠️ <b>为什么需要它</b>:切分参数({@code app.customer-service.vectorize.*})是启动时加载的,
+     * 改了配置只影响<b>之后</b>上传的文件 —— 已经入库的那些,向量还是按老参数切出来的,不会自己变。
+     * 「删了重传」也行,但那要把整条上传流程(上传 → 落盘 → 判重 → 排队)重走一遍。
      *
      * <p>⚠️ <b>「待处理」「向量化中」的文件不许重建</b>:异步线程正拿着它干活,
      * 再打回「待处理」就是让它被处理两遍(embedding 白花钱,向量表里多一份重复的向量)。
@@ -150,23 +141,20 @@ public interface CustomerService {
      * 向量表是框架(PGvector)建的、挂不上外键,也得应用侧自己清。
      *
      * @param req 文件 ID
-     * @return true = 删掉了
      */
     Response<Boolean> deleteFile(MdDeleteReqVO req);
 
     /**
      * 删除一个<b>还没合并完的上传会话</b> —— 连同它的分片文件和分片记录一起清掉。
      *
-     * <p>⚠️ <b>这是给「传到一半被中断」的大文件准备的</b>:用户传了一半就走了,
-     * 会话一直占着唯一索引 {@code uk_file_storage_active_md5} 的坑位
-     * (同一份文件在它过期前传不上去),分片文件还躺在磁盘上。删掉它,坑位让出来,
-     * 碎片也一并清干净 —— 用户下一次传同一份文件就能从头传。
+     * <p>⚠️ <b>这是给「传到一半被中断」的大文件准备的</b>:用户传了一半就走了,会话一直占着
+     * 唯一索引 {@code uk_file_storage_active_md5} 的坑位(同一份文件在它过期前传不上去),
+     * 分片文件还躺在磁盘上。删掉它,坑位让出来,碎片也一并清干净。
      *
      * <p>⚠️ <b>已经合并进知识库的会话不走这条路</b>:那种会话的内容已经是知识库文件了,
      * 要删得走 {@link #deleteFile}(删知识库文件),否则知识库里会留下一个没有源文件的记录。
      *
      * @param req 上传会话 ID
-     * @return true = 删掉了
      */
     Response<Boolean> deleteUpload(UploadDeleteReqVO req);
 }

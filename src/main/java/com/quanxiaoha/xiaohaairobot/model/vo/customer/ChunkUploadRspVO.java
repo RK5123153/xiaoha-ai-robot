@@ -22,7 +22,6 @@ public class ChunkUploadRspVO {
      */
     private String uploadId;
 
-    /** 这一片的序号 */
     private Integer chunkNumber;
 
     /** 整个文件<b>已经传好</b>的分片数 —— 前端拿它显示进度 */

@@ -24,7 +24,7 @@ public class TaskExecutorConfig {
     public static final String MD_VECTORIZE_EXECUTOR = "mdVectorizeExecutor";
 
     /**
-     * 视频轮询用的线程池(core=4 / max=16 / queue=32):够撑住正常并发,又不至于让机器被长任务压垮。
+     * 视频轮询用的线程池:够撑住正常并发,又不至于让机器被长任务压垮。
      */
     @Bean("videoPollExecutor")
     public ThreadPoolTaskExecutor videoPollExecutor() {
@@ -44,9 +44,8 @@ public class TaskExecutorConfig {
     /**
      * 「文件上传 → 向量化」事件处理用的线程池(core=2 / max=4 / queue=16)。
      *
-     * <p>⚠️ <b>拒绝策略不能照抄教程里的 {@code CallerRunsPolicy}</b>:
-     * {@code CallerRunsPolicy} 会把被拒的任务搬回<b>调用线程</b>去跑 —— 这里就是发事件的 HTTP 线程,
-     * 于是上传请求被向量化(调 embedding 接口,秒级到分钟级)卡住,轻则响应变慢,重则直接超时。
+     * <p>⚠️ <b>拒绝策略不能照抄教程里的 {@code CallerRunsPolicy}</b>:它会把被拒的任务搬回<b>调用线程</b>跑 ——
+     * 这里就是发事件的 HTTP 线程,于是上传请求被向量化(调 embedding 接口,秒级到分钟级)卡住,轻则变慢,重则超时。
      *
      * <p>改成「记日志 + 丢弃」:文件在库里还是「待处理」,轮询线程下一轮自然会把它领走 ——
      * 事件只是<b>快车道</b>(把等待从 15 秒压到几乎为零),不是唯一通路。丢一个事件不会丢一份文件。

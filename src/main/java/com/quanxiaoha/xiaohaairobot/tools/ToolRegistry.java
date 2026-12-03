@@ -33,15 +33,10 @@ public class ToolRegistry {
     /** 默认开哪些工具(app.tools.default-tools) */
     private final ToolProperties props;
 
-    /** MCP 服务器分组(每个 MCP Server 一组) */
     private final McpToolGroups mcpGroups;
 
     /**
      * Spring 会把所有 {@link AiTool} bean 收集成 List 注入进来 —— 加工具不用改本类。
-     *
-     * @param toolBeans  本地工具
-     * @param props      默认工具配置
-     * @param mcpGroups  MCP 服务器分组(MCP 客户端没启用时是空的)
      */
     public ToolRegistry(List<AiTool> toolBeans, ToolProperties props, McpToolGroups mcpGroups) {
         this.props = props;
@@ -65,8 +60,6 @@ public class ToolRegistry {
      *
      * <p>支持逗号分隔的多个名字、{@code all}(全开)、{@code none}(全关);不传则用配置的默认工具。
      *
-     * @param spec URL 里的 {@code tools} 参数
-     * @return 工具对象列表(可以直接丢给 {@code ChatClient.prompt().tools(...)})
      * @throws IllegalArgumentException 工具名不存在(会被全局异常处理器翻译成 400)
      */
     public List<Object> resolve(String spec) {
@@ -111,7 +104,6 @@ public class ToolRegistry {
             String canonical = canonicalName(trimmed);
             if (canonical == null) {
                 if (lenient) {
-                    // 默认工具在这台机器上不存在(比如 MCP Server 没连上)→ 跳过,不报错
                     log.warn("[tool-registry] 默认工具 '{}' 当前不可用,已跳过(可用工具:{})",
                             trimmed, String.join(", ", availableNames()));
                     continue;

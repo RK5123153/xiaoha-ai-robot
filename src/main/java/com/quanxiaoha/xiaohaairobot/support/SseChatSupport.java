@@ -19,7 +19,9 @@ import java.util.function.Supplier;
 /**
  * 把模型流统一转成 SSE 事件 —— 全部对话路径共用同一套协议。
  *
- * <p><b>事件分流约定</b>:正文 → {@code event: message}(EventSource.onmessage 自动收到);思考链 → {@code event: thinking}(需显式 addEventListener,不监听就忽略);联网搜索的来源 → {@code event: source}(同上,data 是 JSON 数组 {@code [{"title":"…","url":"…"}]});自动重试 → {@code event: retry}(同上,前端不监听就忽略);错误 → {@code event: error}。data 是 JSON 信封 {@code {"v":"分片原文"}}(见 {@link StreamPayload})。
+ * <p><b>事件分流约定</b>:正文 → {@code event: message}(EventSource.onmessage 自动收到);思考链 → {@code event: thinking}(需显式 addEventListener,不监听就忽略);联网搜索的来源 → {@code event: source}(同上,data 是 JSON 数组 {@code [{"title":"…","url":"…"}]});知识库命中的那几条 → {@code event: knowledge}(同上,数组);自动重试 → {@code event: retry}(同上,前端不监听就忽略);错误 → {@code event: error}。data 是 JSON 信封 {@code {"v":"分片原文"}}(见 {@link StreamPayload})。
+ *
+ * <p>⚠️ <b>协议只认这一处,加事件得前后端一起改</b>(前端在 {@code utils/stream-events.js}):后端多发一种,前端不认就收不到。
  *
  * <p>⚠️ <b>thinking 带的是增量,不是全量</b>:Spring AI 2.0.1 的流式 {@code reasoningContent}
  * 是累积值(每帧带「到目前为止的完整推理」),后端换算成增量再下发 ——
@@ -46,13 +48,12 @@ public final class SseChatSupport {
      * 没有别的地方能聚合分片了(走 ChatClient 的路径由 {@code StreamAnswerAdvisor} 打,
      * 两边不会重复打同一份回答)。
      *
-     * @param chatModel   模型
-     * @param prompt      本次请求
+     * @param chatModel   本次用的模型(直连 ChatModel 的路径)
+     * @param prompt      本次要发出去的提示词(角色和正文都在里面)
      * @param timeoutMs   SSE 超时(毫秒)
      * @param maxAttempts 这一轮最多试几次(厂商挂起时自动重试,见 {@link #pump})
      * @param onAnswer    流正常结束且有正文时的回调(参数是完整正文)
      * @param onEmpty     流正常结束但没有正文时的回调(参数是结束原因 + 这一轮试了几次)
-     * @return 已经开跑的 emitter
      */
     public static SseEmitter stream(ChatModel chatModel, Prompt prompt, long timeoutMs, int maxAttempts,
                                     Consumer<String> onAnswer, BiConsumer<String, Integer> onEmpty) {
@@ -72,8 +73,8 @@ public final class SseChatSupport {
      * 那边能拿到完整的思考链。
      *
      * @param attempts    「一次尝试」的取法 —— 每次调用都重新订阅一条新的模型流
-     * @param maxAttempts 这一轮最多试几次
-     * @param emitter     要往哪个 emitter 上推
+     * @param maxAttempts 这一轮最多试几次(含第一次);1 = 不重试
+     * @param emitter     要往哪个 SSE 连接推分片
      * @param onAnswer    流正常结束<b>且有正文</b>时的回调,参数是拼好的完整正文(思考链不会进来)
      * @param onEmpty     流正常结束但<b>一条正文都没有</b>时的回调,参数是(结束原因, 试了几次)
      */
@@ -93,8 +94,8 @@ public final class SseChatSupport {
      * 各条对话路径不用各写一份。
      *
      * @param attempts    「一次尝试」的取法 —— 每次调用都重新订阅一条新的模型流
-     * @param maxAttempts 这一轮最多试几次
-     * @param emitter     要往哪个 emitter 上推
+     * @param maxAttempts 这一轮最多试几次(含第一次);1 = 不重试
+     * @param emitter     要往哪个 SSE 连接推分片
      * @param handler     这一轮的收尾动作
      */
     public static void pump(Supplier<Flux<ChatResponse>> attempts,
@@ -133,7 +134,7 @@ public final class SseChatSupport {
      * @param attempts    「一次尝试」的取法 —— <b>每次调用都重新订阅一条新的模型流</b>,
      *                    所以重试能真的重新发一遍请求(而不是把上一遍的分片再放一遍)
      * @param maxAttempts 这一轮最多试几次(含第一次);1 = 不重试
-     * @param emitter     要往哪个 emitter 上推
+     * @param emitter     要往哪个 SSE 连接推分片
      * @param onAnswer    流正常结束且有正文时的回调(参数:完整正文 + 完整思考链)
      * @param onEmpty     流正常结束但没有正文时的回调(参数:结束原因 + 这一轮试了几次)
      * @param onError     流异常时的回调(可为 null)
@@ -180,11 +181,11 @@ public final class SseChatSupport {
      * 思考链提取器更是必须重置(它记着「上次拿到多少」,带进下一遍会把新内容当成旧内容丢掉)。
      *
      * @param attempts    「一次尝试」的取法
-     * @param maxAttempts 这一轮最多试几次(含第一次)
-     * @param emitter     要往哪个 emitter 上推
-     * @param onAnswer    有正文时的回调
-     * @param onEmpty     没有正文时的回调
-     * @param onError     出错时的回调
+     * @param maxAttempts 这一轮最多试几次(含第一次);1 = 不重试
+     * @param emitter     要往哪个 SSE 连接推分片
+     * @param onAnswer    流正常结束且有正文时的回调(参数:完整正文 + 完整思考链)
+     * @param onEmpty     流正常结束但没有正文时的回调(参数:结束原因 + 这一轮试了几次)
+     * @param onError     流异常时的回调(可为 null)
      * @param stopped     「已经收尾了」的标记(客户端断开 / 超时)—— 为 true 时不再重试
      * @param attempt     这是第几次尝试(从 1 开始)
      */
@@ -203,7 +204,6 @@ public final class SseChatSupport {
         StreamChunkExtractor chunkExtractor = new StreamChunkExtractor();
         // 记下模型的结束原因(max_tokens 截断时能定位问题)
         AtomicReference<String> finishReason = new AtomicReference<>();
-        // 联网搜索的来源(标题 + 链接)
         AtomicReference<List<ChatSource>> sources = new AtomicReference<>(List.of());
 
         attempts.get()

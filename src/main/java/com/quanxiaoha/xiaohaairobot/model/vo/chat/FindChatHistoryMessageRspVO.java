@@ -65,14 +65,8 @@ public class FindChatHistoryMessageRspVO {
     /** 这条消息消耗的 token 数(提问那条是 0) */
     private Integer tokenCount;
 
-    /** 发布时间(东八区本地时间) */
     private LocalDateTime createTime;
 
-    /**
-     * DO 转 VO。
-     *
-     * @param message 消息 DO
-     */
     public static FindChatHistoryMessageRspVO of(ChatMessageDO message) {
         return FindChatHistoryMessageRspVO.builder()
                 .id(message.getId())

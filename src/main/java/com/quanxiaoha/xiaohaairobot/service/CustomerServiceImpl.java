@@ -55,14 +55,12 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * AI 智能客服业务实现 —— 知识库问答文件的上传。
+ * AI 智能客服业务实现 —— 知识库问答文件的上传(整文件 / 分片)。
  *
- * <p>处理链路:校验 → 落盘(顺带算 hash、判二进制)→ 判重 → 入库 → 发布「上传完成」事件。
+ * <p>⚠️ <b>支持的格式不止 Markdown</b>:白名单统一在 {@link KnowledgeFileType} 里
+ * (上传、落盘、读取三处都以它为准)。
  *
- * <p>⚠️ <b>支持的格式不止 Markdown</b>:Markdown / PDF / Word / TXT 都收,
- * 白名单统一在 {@link KnowledgeFileType} 里(上传、落盘、读取三处都以它为准)。
- *
- * <p>⚠️ <b>落盘和入库之间有回滚</b>:入库失败要把刚写的文件删掉,反之亦然。
+ * <p>⚠️ <b>落盘和入库要配平</b>:入库失败要把刚写的文件删掉。
  * 两边对不上(有文件没记录 / 有记录没文件)都是「谁也管不着」的孤儿数据 ——
  * 前者会在磁盘上越攒越多,后者会让向量化线程拿着一个不存在的文件去干活。
  */
@@ -71,50 +69,43 @@ import java.util.regex.Pattern;
 public class CustomerServiceImpl implements CustomerService {
 
     /**
-     * MD5 的格式 —— 32 位十六进制。
+     * MD5 的格式(32 位十六进制)。
      *
      * <p>⚠️ 数据库里这一列是 {@code varchar(32)},传个 64 位的长串(SHA-256)进去会直接抛数据库错误
      * —— 一个坏请求变成 500。在入口处挡住,前端拿到的是一句「MD5 格式不对」。
      */
     private static final Pattern MD5_PATTERN = Pattern.compile("^[0-9a-f]{32}$");
 
-    /** 问答文件 Mapper */
     private final AiCustomerServiceMdStorageMapper mapper;
 
-    /** 文件上传会话 Mapper —— 分片上传(秒传/断点续传)那套 */
+    /** 文件上传会话 Mapper —— 秒传 / 断点续传那套 */
     private final AiCustomerServiceFileStorageMapper fileStorageMapper;
 
     /** 分片信息 Mapper —— 断点续传靠它回答「哪几片已经传过了」 */
     private final FileChunkInfoMapper chunkInfoMapper;
 
-    /** 文件列表 Mapper —— 把「知识库文件」和「没合并完的上传会话」列成一张表 */
     private final CustomerServiceFileListMapper fileListMapper;
 
-    /** 分片落盘仓库 */
     private final FileChunkStore chunkStore;
 
-    /** 文件落盘仓库 */
     private final MarkdownFileStore fileStore;
 
-    /** 向量库 —— 删文件时要把这个文件的向量一并清掉 */
+    /** 向量库 —— 删文件时要一并清掉这个文件的向量 */
     private final VectorStore vectorStore;
 
-    /** ES 文档块 —— 删文件时要把这个文件在 ES 里的块一并清掉 */
+    /** ES 文档块 —— 删文件时要一并清掉这个文件在 ES 里的块 */
     private final EsChunkService esChunkService;
 
-    /** ES 那一路的配置(开关) */
     private final CustomerServiceProperties.Elasticsearch esConfig;
 
-    /** 事件发布器 —— 上传完成后把「文件已入库」这个事实发出去 */
     private final ApplicationEventPublisher eventPublisher;
 
-    /** 独立事务的那几个写入(失败标记要在外层回滚之后依然留下) */
+    /** 独立事务的写入 —— 失败标记要在外层回滚之后依然留下 */
     private final FileUploadTxService uploadTxService;
 
-    /** 知识库 —— 「这个文件属于哪个库」「没指定时落到哪个库」的答案都在这儿 */
+    /** 知识库 —— 「文件属于哪个库」「没指定时落到默认库」的答案都在这儿 */
     private final KnowledgeBaseService knowledgeBaseService;
 
-    /** 单文件大小上限(字节) */
     private final long maxFileSize;
 
     /** 上传会话的有效期(小时)—— 每次传片都往后推 */
@@ -154,13 +145,11 @@ public class CustomerServiceImpl implements CustomerService {
         if (file == null || file.isEmpty()) {
             throw new BizException(ResponseCodeEnum.UPLOAD_FILE_EMPTY);
         }
-        // 原始文件名:去掉首尾空白;空的话当「没传文件」
         String originalFileName = StrUtil.trim(file.getOriginalFilename());
         if (StrUtil.isBlank(originalFileName)) {
             throw new BizException(ResponseCodeEnum.UPLOAD_FILE_EMPTY);
         }
-        // ⚠️ 格式白名单只看扩展名(Markdown / PDF / Word / TXT)——
-        //    内容对不对得上,落盘之后按文件头再核一道(见下面)
+        // ⚠️ 格式白名单只看扩展名 —— 内容对不对得上,落盘之后按文件头再核一道
         KnowledgeFileType fileType = requireSupportedType(originalFileName);
         long fileSize = file.getSize();
         if (fileSize > maxFileSize) {
@@ -192,9 +181,9 @@ public class CustomerServiceImpl implements CustomerService {
         }
 
         // ── 3. 判重(按内容 hash,不是按文件名)────────────────────
-        //    ⚠️ 判重放在落盘之后:为了算 hash 得先把内容过一遍,而 MultipartFile 的流
-        //    读两遍不一定都安全(取决于容器怎么存临时文件)。先落盘再查库,
-        //    只用一遍流,代价是重复上传会白写一次文件 —— 重复是少数情况,这个取舍划算。
+        //    ⚠️ 判重放在落盘之后:算 hash 得把内容过一遍,而 MultipartFile 的流读两遍
+        //    不一定安全(取决于容器怎么存临时文件)。先落盘再查库,只读一遍流,
+        //    代价是重复上传会白写一次文件 —— 重复是少数情况,这个取舍划算。
         AiCustomerServiceMdStorageDO duplicated = mapper.selectByFileHash(stored.sha256());
         if (duplicated != null) {
             fileStore.delete(stored.relativePath());
@@ -239,9 +228,8 @@ public class CustomerServiceImpl implements CustomerService {
                 originalFileName, fileType, stored.relativePath(), stored.size(), record.getId());
 
         // ── 5. 发布「文件已就绪」事件 ────────────────────────────
-        //    ⚠️ 上传接口只负责「报告事实」,不负责「处理」:
-        //    向量化由订阅方在自己的线程上做(见 AiCustomerServiceMdReadyListener),
-        //    上传请求不会被调 embedding 接口的耗时拖住。
+        //    ⚠️ 上传接口只负责「报告事实」,不负责「处理」:向量化由订阅方在自己的线程上做
+        //    (见 AiCustomerServiceMdReadyListener),上传请求不会被 embedding 的耗时拖住。
         publishReadyEvent(record);
 
         return Response.success(MdUploadRspVO.of(record));
@@ -253,8 +241,6 @@ public class CustomerServiceImpl implements CustomerService {
      * <p>⚠️ <b>发事件失败不能让上传失败</b>:文件已经落盘入库了(状态「待处理」),
      * 用户该拿到的响应一个都不能少。事件只是<b>快车道</b>——
      * 真丢了,轮询线程下一轮也会把这份文件领走(见 {@code MdVectorizeService#poll})。
-     *
-     * @param record 已就绪的记录
      */
     private void publishReadyEvent(AiCustomerServiceMdStorageDO record) {
         try {
@@ -270,12 +256,12 @@ public class CustomerServiceImpl implements CustomerService {
     public Response<CheckFileRspVO> checkFile(CheckFileReqVO req) {
         String fileMd5 = normalizeMd5(req.getFileMd5());
         // ⚠️ 没指定知识库 → 默认知识库:同一个文件在不同知识库下是两条独立的记录
-        //    (秒传/续传都按 (MD5, 知识库) 定位会话)
+        //    (续传按 (MD5, 知识库) 定位会话;秒传那一步是全局按 MD5 查「这个内容有没有入库」,
+        //     和整文件上传按 SHA-256 判重是同一个口径 —— 见 AiCustomerServiceMdStorageMapper#selectByMd5)
         Long kbId = knowledgeBaseService.resolveKbId(req.getKbId());
 
         // ── ① 内容已经在知识库里 → 秒传 ──────────────────────────
-        //    判据是「这个内容有没有入库」,和整文件上传那边的 SHA-256 判重是同一个口径:
-        //    同一份内容在库里已经有了,再传一遍就是重复。
+        //    判据是「这个内容有没有入库」—— 和整文件上传那边按 SHA-256 判重是同一个口径。
         AiCustomerServiceMdStorageDO known = mapper.selectByMd5(fileMd5);
         if (known != null) {
             log.info("[customer-service] 文件检查 md5={} → 秒传(知识库里已有 id={})", fileMd5, known.getId());
@@ -292,7 +278,6 @@ public class CustomerServiceImpl implements CustomerService {
         //    找的是「活跃」会话(上传中 / 待处理),按 (MD5, 知识库) 精确对上。
         AiCustomerServiceFileStorageDO session = fileStorageMapper.selectActiveByMd5(fileMd5, kbId);
         if (session == null) {
-            // 什么都没有:前端从头传
             log.info("[customer-service] 文件检查 md5={} kbId={} → 全新上传", fileMd5, kbId);
             return Response.success(CheckFileRspVO.builder()
                     .exists(false)
@@ -322,12 +307,10 @@ public class CustomerServiceImpl implements CustomerService {
         //    分片都齐了(只差合并)时,前端不用再传任何一片,直接去调合并接口。
         boolean allUploaded = total > 0 && uploaded.size() >= total;
         if (allUploaded) {
-            // ⚠️ **「片全齐了、但从没合并」—— 这是一个真实的中间状态**:
-            //    客户端在「传完最后一片」和「调合并接口」之间刷新了页面/断了网,
-            //    就会留下这样一个会话。文件**还没进知识库**。
-            //    所以这里必须明确告诉前端「去合并」——
-            //    只报 needUpload=false 的话,前端会当成秒传直接收工,
-            //    文件就永远进不了知识库(用户看到的是「上传成功了,列表里却查不到」)。
+            // ⚠️ **「片全齐了、但从没合并」是一个真实的中间状态**:客户端在「传完最后一片」和
+            //    「调合并接口」之间刷新了页面/断了网,就会留下这样一个会话 —— 文件**还没进知识库**。
+            //    所以这里必须明确告诉前端「去合并」:只报 needUpload=false 的话,前端会当成秒传
+            //    直接收工,文件就永远进不了知识库(用户看到的是「上传成功了,列表里却查不到」)。
             log.info("[customer-service] 文件检查 md5={} kbId={} → 分片已齐({}/{}),只差合并",
                     fileMd5, kbId, uploaded.size(), total);
             return Response.success(CheckFileRspVO.builder()
@@ -376,9 +359,8 @@ public class CustomerServiceImpl implements CustomerService {
         if (fileName == null) {
             throw new BizException(ResponseCodeEnum.CHUNK_PARAM_INVALID);
         }
-        // ⚠️ 格式白名单和整文件上传是同一套:分片上传只是把「传」拆成了几片,
-        //    拼出来的还是同一个文件 —— 两边的准入标准必须一致,
-        //    不然就会出现「分片能传、合并后却不是知识库能读的文件」。
+        // ⚠️ 格式白名单和整文件上传是同一套:分片只是把「传」拆成几片,拼出来的还是同一个文件,
+        //    两边准入标准必须一致,不然会出现「分片能传、合并后却不是知识库能读的文件」。
         requireSupportedType(fileName);
         // ⚠️ 没指定知识库 → 默认知识库(会话按 (MD5, 知识库) 定位,两边必须算同一个)
         Long kbId = knowledgeBaseService.resolveKbId(req.getKbId());
@@ -420,11 +402,10 @@ public class CustomerServiceImpl implements CustomerService {
             throw new BizException(ResponseCodeEnum.UPLOAD_FILE_FAILED);
         }
 
-        // ⚠️ <b>这里不挂「事务回滚就删文件」的钩子</b>:
-        //    钩子分不清「这次新建的文件」和「之前就传成功过的文件」——
-        //    后者被删掉的话,库里就成了一条「指向不存在文件」的记录,会话就此卡死。
-        //    留着它最坏只是多占一个分片大小的磁盘空间(路径是确定的,下次传同一片就覆盖掉了),
-        //    而会话合并成功 / 过期清理时整个目录都会被删掉 —— 划不来。
+        // ⚠️ <b>这里不挂「事务回滚就删文件」的钩子</b>:钩子分不清「这次新建的文件」和
+        //    「之前就传成功过的文件」—— 后者被删掉,库里就成了一条「指向不存在文件」的记录,
+        //    会话就此卡死。留着它最坏只是多占一个分片大小的磁盘空间(路径是确定的,下次传同一片
+        //    就覆盖掉了),而会话合并成功 / 过期清理时整个目录都会被删掉 —— 划不来。
 
         // ── 5. 刷新进度 + 给会话续命 ─────────────────────────────
         //    ⚠️ 计数按分片表里实际有几片算(不是自己 +1):分片是并行传的,
@@ -453,8 +434,8 @@ public class CustomerServiceImpl implements CustomerService {
      *
      * <p>⚠️ <b>这里绝不能靠「捕获唯一键异常 → 再查一次」来兜底</b>(本项目踩过的坑):
      * PostgreSQL 里一条语句违反约束后<b>整个事务就被作废了</b>,后面任何语句都报
-     * {@code "current transaction is aborted"}。也就是说那种写法查的不是「对方建好的那条」,
-     * 而是一条<b>必然失败</b>的语句 —— 并行上传时第二个请求必然 500。
+     * {@code "current transaction is aborted"} —— 那种写法查的不是「对方建好的那条」,
+     * 而是一条<b>必然失败</b>的语句,并行上传时第二个请求必然 500。
      * 现在改成 {@code ON CONFLICT DO NOTHING}(见
      * {@code AiCustomerServiceFileStorageMapper#insertSessionIfAbsent}):不抛异常、事务不受影响,
      * 返回 null 就是「没插进去,已经有活跃会话了」,这时候去把那条找出来接着用。
@@ -464,8 +445,8 @@ public class CustomerServiceImpl implements CustomerService {
     private AiCustomerServiceFileStorageDO createSession(String fileMd5, String fileName, long fileSize,
                                                          long chunkSize, int totalChunks, Long kbId) {
         AiCustomerServiceFileStorageDO record = AiCustomerServiceFileStorageDO.builder()
-                // ⚠️ 会话 ID 是服务端生成的 UUID —— 磁盘上的分片目录名就是它。
-                //    不用用户输入(MD5 / 文件名)拼路径:那些是用户可控的,拼进去就是路径穿越漏洞。
+                // ⚠️ 会话 ID 用服务端 UUID —— 磁盘上的分片目录名就是它。
+                //    不用用户输入(MD5 / 文件名)拼路径:那些用户可控,拼进去就是路径穿越漏洞。
                 .uploadId(UUID.randomUUID().toString())
                 .fileName(fileName)
                 .fileMd5(fileMd5)
@@ -532,9 +513,6 @@ public class CustomerServiceImpl implements CustomerService {
 
     /**
      * 会话过期了没 —— 过期时间之前算有效。
-     *
-     * @param session 上传会话
-     * @return true = 已经过期
      */
     private static boolean isExpired(AiCustomerServiceFileStorageDO session) {
         Instant expireTime = session.getExpireTime();
@@ -647,13 +625,11 @@ public class CustomerServiceImpl implements CustomerService {
         AiCustomerServiceMdStorageDO record = AiCustomerServiceMdStorageDO.builder()
                 .originalFileName(session.getFileName())
                 .newFileName(stored.newFileName())
-                // 存相对路径:根目录配在 yml 里,换机器只要改配置
                 .filePath(stored.relativePath())
                 .fileSize(stored.size())
                 .fileHash(stored.sha256())
                 // ⚠️ 这一列是秒传认人的关键:合并后必须记下来,否则以后再传同一份文件认不出来
                 .fileMd5(fileMd5)
-                // 只到「待处理」为止 —— 切分和向量化是异步线程的活
                 .status(AiCustomerServiceMdStatusEnum.PENDING.getCode())
                 .kbId(session.getKbId())
                 .userId(null)
@@ -690,13 +666,10 @@ public class CustomerServiceImpl implements CustomerService {
      *
      * <p>⚠️ <b>清的是碎片,不是知识库里那个完整文件</b> —— 完整文件在 md 存储根目录下,不在这里。
      *
-     * <p>⚠️ <b>磁盘上的文件要等事务提交之后再删</b>:删文件不是事务性的操作,
-     * 删完再回滚的话,库里的分片记录回来了、文件却没了 ——
-     * 「文件检查」告诉前端「这片传过了」,合并时却读不到它,会话就此卡死。
-     * 所以:<b>库里的行</b>在事务里删(跟着一起回滚,不会有问题),
+     * <p>⚠️ <b>磁盘上的文件要等事务提交之后再删</b>:删文件不是事务性的操作,删完再回滚的话,
+     * 库里的分片记录回来了、文件却没了 —— 「文件检查」告诉前端「这片传过了」,
+     * 合并时却读不到它,会话就此卡死。所以:<b>库里的行</b>在事务里删(跟着一起回滚,没问题),
      * <b>磁盘上的文件</b>挂到「提交之后」再删。
-     *
-     * @param session 上传会话
      */
     private void cleanupChunks(AiCustomerServiceFileStorageDO session) {
         chunkInfoMapper.deleteByFileId(session.getId());
@@ -707,9 +680,7 @@ public class CustomerServiceImpl implements CustomerService {
      * 事务提交之后再删磁盘上的分片目录。
      *
      * <p>⚠️ <b>没有事务上下文时直接删</b>:单元测试是手工 new 出 service 调的(没有 Spring 代理),
-     * 拿不到「提交之后」这个时机 —— 这时候直接删,行为和以前一样。
-     *
-     * @param uploadId 上传会话 ID(分片目录名)
+     * 拿不到「提交之后」这个时机 —— 这时候直接删。
      */
     private void deleteChunkFilesAfterCommit(String uploadId) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -724,7 +695,6 @@ public class CustomerServiceImpl implements CustomerService {
         });
     }
 
-    /** 合并结果 → 出参 */
     private static MergeFileRspVO mergeResult(AiCustomerServiceMdStorageDO record, boolean duplicated) {
         AiCustomerServiceMdStatusEnum status = AiCustomerServiceMdStatusEnum.of(record.getStatus());
         return MergeFileRspVO.builder()
@@ -740,11 +710,8 @@ public class CustomerServiceImpl implements CustomerService {
     /**
      * MD5 归一化:去空白 + 转小写 + 校验格式。
      *
-     * <p>⚠️ <b>大小写必须归一</b>:前端可能传大写,库里存的是小写 ——
-     * 不转的话大写 MD5 永远匹配不上,秒传形同虚设(前端还完全看不出为什么)。
-     *
-     * @param raw 前端传来的 MD5
-     * @return 小写的 MD5
+     * <p>⚠️ <b>大小写必须归一</b>:前端可能传大写,库里存的是小写 —— 不转的话大写 MD5
+     * 永远匹配不上,秒传形同虚设(前端还完全看不出为什么)。
      */
     private static String normalizeMd5(String raw) {
         String md5 = StrUtil.trim(raw);
@@ -760,7 +727,6 @@ public class CustomerServiceImpl implements CustomerService {
         return md5;
     }
 
-    /** 分片序号:必须是 0 起的非负数 */
     private static int requireChunkNumber(Integer chunkNumber) {
         if (chunkNumber == null || chunkNumber < 0) {
             throw new BizException(ResponseCodeEnum.CHUNK_PARAM_INVALID);
@@ -768,7 +734,6 @@ public class CustomerServiceImpl implements CustomerService {
         return chunkNumber;
     }
 
-    /** 必须为正数的参数(总片数 / 文件大小 / 分片大小) */
     private static long requirePositive(Long value, String what) {
         if (value == null || value <= 0) {
             log.warn("[customer-service] 分片参数不合法:{}={}", what, value);
@@ -777,7 +742,6 @@ public class CustomerServiceImpl implements CustomerService {
         return value;
     }
 
-    /** 必须为正数的参数(总片数) */
     private static int requirePositive(Integer value, String what) {
         if (value == null || value <= 0) {
             log.warn("[customer-service] 分片参数不合法:{}={}", what, value);
@@ -964,12 +928,9 @@ public class CustomerServiceImpl implements CustomerService {
     /**
      * 清掉一次上传留下的会话 —— 会话行 + 分片记录 + 磁盘上的分片目录。
      *
-     * <p>⚠️ <b>库里的行在事务里删,磁盘上的文件等事务提交之后再删</b>:
+     * <p>⚠️ <b>库里的行在事务里删,磁盘上的文件等事务提交之后再删</b>(和 {@link #cleanupChunks} 同一个道理):
      * 删文件不是事务性的操作,删完再回滚的话,库里的分片记录回来了、文件却没了 ——
      * 「文件检查」告诉前端「这片传过了」,合并时却读不到它,会话就此卡死。
-     * (和 {@link #cleanupChunks} 同一个道理。)
-     *
-     * @param sessions 要清掉的上传会话
      */
     private void cleanupUploadSessions(List<AiCustomerServiceFileStorageDO> sessions) {
         for (AiCustomerServiceFileStorageDO session : sessions) {
@@ -1000,12 +961,12 @@ public class CustomerServiceImpl implements CustomerService {
         }
 
         // ── 2. 清分片记录 + 会话行(跟着事务一起回滚)────────────
-        //    ⚠️ 先删记录再删会话行:反过来的话,中途崩了会剩一条「指向不存在文件」的记录。
+        //    ⚠️ 先删记录再删会话行(顺序理由见 cleanupUploadSessions 的说明)。
         chunkInfoMapper.deleteByFileId(id);
         fileStorageMapper.deleteById(id);
 
         // ── 3. 清磁盘上的分片目录 ───────────────────────────────
-        //    ⚠️ 等事务提交之后再删 —— 理由见 cleanupMergedSession 的说明。
+        //    ⚠️ 等事务提交之后再删 —— 理由见 {@link #deleteChunkFilesAfterCommit} 的说明。
         deleteChunkFilesAfterCommit(session.getUploadId());
 
         log.info("[customer-service] 删除上传会话 id={} uploadId={} name={} 已传 {}/{} 片",
@@ -1022,8 +983,6 @@ public class CustomerServiceImpl implements CustomerService {
      * {@code application/octet-stream}),拿它当判据会把正常的上传拦下来。
      * 内容对不对得上,落盘之后按文件头再核一道(见 {@link KnowledgeFileType#contentMatches})。
      *
-     * @param fileName 原始文件名
-     * @return 文件格式
      * @throws BizException 格式不在白名单里
      */
     private static KnowledgeFileType requireSupportedType(String fileName) {

@@ -19,7 +19,7 @@ public class ModelCatalogProperties {
     /** 不传 ?model 时使用的 provider 名,必须对应 models 里的一个 key。 */
     private String defaultProvider;
 
-    /** key = provider 名,value = provider 详细配置。LinkedHashMap 保留 yml 里的顺序,日志打印更直观。 */
+    /** LinkedHashMap 保留 yml 里的顺序,日志打印更直观。 */
     private Map<String, ProviderConfig> models = new LinkedHashMap<>();
 
     public String getDefaultProvider() {
@@ -73,13 +73,10 @@ public class ModelCatalogProperties {
     public static class ProviderConfig {
         /** Spring AI starter 类型:目前支持 "anthropic" / "openai" / "ollama"。 */
         private String type;
-        /** 厂商 API base URL。 */
         private String baseUrl;
         /** 厂商 API key(生产环境建议挪到 ANTHROPIC_API_KEY / DEEPSEEK_API_KEY 这种环境变量)。 */
         private String apiKey;
-        /** 该 provider 默认采样温度,builder 时塞进 defaultOptions。 */
         private Double temperature;
-        /** 该 provider 默认最大输出 token,builder 时塞进 defaultOptions。 */
         private Integer maxTokens;
         /**
          * 该 provider 的上游 HTTP 请求超时(秒)。
@@ -159,7 +156,6 @@ public class ModelCatalogProperties {
     public static class VideoConfig {
         /** 视频接口的根地址(注意:不带 /v1,路径是 /v1/video_generation) */
         private String baseUrl;
-        /** 视频模型 ID */
         private String model;
         /** 视频时长(秒) */
         private Integer duration;
@@ -198,7 +194,6 @@ public class ModelCatalogProperties {
         private String model;
         /** 默认分辨率,格式「宽x高」(比如 {@code 1024x1024}) */
         private String size;
-        /** 默认生成张数 */
         private Integer n;
         /** 别名 → 真实图片模型 ID(和聊天模型的 aliases 分开,避免两边撞名) */
         private Map<String, String> aliases = new LinkedHashMap<>();

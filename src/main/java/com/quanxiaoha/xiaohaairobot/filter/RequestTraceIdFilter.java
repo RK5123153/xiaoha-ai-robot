@@ -58,16 +58,12 @@ public class RequestTraceIdFilter extends OncePerRequestFilter {
         try {
             filterChain.doFilter(request, response);
         } finally {
-            // 工作线程会被复用,必须清 —— 见类注释里的第一个坑
             MDC.remove(MDC_KEY);
         }
     }
 
     /**
      * 定 traceId:请求头合法就用它,否则自己生成。
-     *
-     * @param incoming 请求头里带的原始值(可能为 null)
-     * @return 一个只含字母数字和下划线横杠、长度可控的 ID
      */
     private String resolveTraceId(String incoming) {
         if (incoming != null && isAcceptable(incoming)) {

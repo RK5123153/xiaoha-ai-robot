@@ -16,9 +16,8 @@ import java.util.stream.Collectors;
 /**
  * 测试用的日志捕获器 —— 把某个 logger 下的日志收进内存,断言「日志里到底写了什么」。
  *
- * <p>项目自己的 log4j2.xml 里,本项目的包是 DEBUG 级(dev)/ INFO 级(prod),
- * 断言「某条内容只出现在 DEBUG、不出现在 INFO」时必须能把级别放下来,所以这里
- * 临时把 logger 的级别改成 DEBUG,测完还原。
+ * <p>项目自己的 log4j2.xml 里,本项目的包是 DEBUG(dev)/ INFO(prod) 级,
+ * 断言「某条内容只出现在 DEBUG、不出现在 INFO」时得先把 logger 的级别放下来,测完还原。
  */
 public final class LogCapture implements AutoCloseable {
 
@@ -37,7 +36,6 @@ public final class LogCapture implements AutoCloseable {
         Configuration configuration = this.context.getConfiguration();
         this.loggerConfig = configuration.getLoggerConfig(loggerName);
         this.originalLevel = this.loggerConfig.getLevel();
-        // 放低一级,DEBUG 的内容才抓得到
         this.loggerConfig.setLevel(Level.DEBUG);
         this.appender.start();
         configuration.addAppender(this.appender);
@@ -45,7 +43,6 @@ public final class LogCapture implements AutoCloseable {
         this.context.updateLoggers();
     }
 
-    /** 某个级别上的全部日志文本 */
     public String textOf(Level level) {
         return this.appender.messages.stream()
                 .filter(e -> e.level() == level)
@@ -61,11 +58,9 @@ public final class LogCapture implements AutoCloseable {
         this.appender.stop();
     }
 
-    /** 一条被捕获的日志 */
     private record Captured(Level level, String text) {
     }
 
-    /** 把日志事件攒在内存里的 appender */
     private static final class CapturingAppender extends AbstractAppender {
 
         private final List<Captured> messages = new CopyOnWriteArrayList<>();

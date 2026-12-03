@@ -36,13 +36,10 @@ import java.util.List;
 @EqualsAndHashCode(callSuper = true)
 public class PageResponse<T> extends Response<List<T>> {
 
-    /** 总条数(所有页加起来) */
     private long total;
 
-    /** 每页条数 */
     private long size;
 
-    /** 当前页号(从 1 开始) */
     private long current;
 
     /** 总页数 —— {@code ceil(total / size)};一条都没有时是 0 */
@@ -50,12 +47,6 @@ public class PageResponse<T> extends Response<List<T>> {
 
     /**
      * 成功响应。
-     *
-     * @param data    本页数据
-     * @param total   总条数
-     * @param current 当前页号(从 1 开始)
-     * @param size    每页条数
-     * @return 装好翻页信息的响应
      */
     public static <T> PageResponse<T> of(List<T> data, long total, long current, long size) {
         PageResponse<T> response = new PageResponse<>();
@@ -68,13 +59,6 @@ public class PageResponse<T> extends Response<List<T>> {
         return response;
     }
 
-    /**
-     * 总页数 —— {@code ceil(total / size)}。
-     *
-     * @param total 总条数
-     * @param size  每页条数
-     * @return 总页数;一条都没有时是 0
-     */
     private static long totalPages(long total, long size) {
         if (total <= 0 || size <= 0) {
             return 0L;

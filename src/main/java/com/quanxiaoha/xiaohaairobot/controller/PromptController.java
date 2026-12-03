@@ -92,9 +92,6 @@ public class PromptController {
         return PromptSupport.roleCatalog();
     }
 
-    /**
-     * 同步对话 —— ChatModel + Prompt 的标准写法。
-     */
     @GetMapping("/generate")
     public String generate(
             @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
@@ -116,7 +113,7 @@ public class PromptController {
     }
 
     /**
-     * 流式对话 —— SSE 输出,事件协议与 {@code /ai/**}、{@code /v2/ai/**} 完全一致。
+     * 事件协议与 {@code /ai/**}、{@code /v2/ai/**} 完全一致。
      */
     @GetMapping(value = "/generateStream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter generateStream(

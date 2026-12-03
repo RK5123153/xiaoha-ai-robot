@@ -44,7 +44,6 @@ public class Text2AudioController {
     @Resource
     private TtsClient ttsClient;
 
-    /** TTS 配置 */
     @Resource
     private TtsProperties ttsProps;
 
@@ -80,13 +79,11 @@ public class Text2AudioController {
      */
     @PostMapping("/text2audio")
     public Map<String, Object> text2audioPost(@RequestBody Text2AudioRequest request) {
-        // 空校验统一放在 synthesize 里(GET / POST 两个入口共用,避免写两遍)
         return synthesize(request == null ? null : request.prompt(), request == null ? null : request.voice(),
                 request == null ? null : request.speed(), request == null ? null : request.vol(),
                 request == null ? null : request.pitch(), request == null ? null : request.emotion());
     }
 
-    /** POST 请求体 */
     public record Text2AudioRequest(String prompt, String voice, Float speed,
                                     Float vol, Integer pitch, String emotion) {
     }

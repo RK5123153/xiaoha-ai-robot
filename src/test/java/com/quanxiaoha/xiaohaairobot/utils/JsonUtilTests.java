@@ -18,7 +18,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class JsonUtilTests {
 
-    /** 测试用的数据对象 */
     record Demo(String name, int age) {
     }
 

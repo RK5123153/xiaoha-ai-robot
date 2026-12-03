@@ -13,7 +13,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link ManualChatMemoryStore} 的单元测试 —— 不起 Spring 上下文,不烧 token。
- * <p>覆盖消息顺序、副本隔离、滑动窗口、LRU 淘汰。
  */
 class ManualChatMemoryStoreTests {
 
@@ -59,7 +58,6 @@ class ManualChatMemoryStoreTests {
 
         List<Message> history = store.history("c1");
         assertEquals(4, history.size());
-        // 最老的一轮(u1/a1)被挤掉,留下最近两轮
         assertEquals("u2", history.get(0).getText());
         assertEquals("a2", history.get(1).getText());
         assertEquals("u3", history.get(2).getText());

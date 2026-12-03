@@ -37,9 +37,9 @@ import java.util.UUID;
  * <p>处理链路:领任务(待处理 → 向量化中)→ 读文件 → 解析 → 切块 → 写向量 → 标记完成
  * (回写 chunk_count / vector_count);任何一步失败都标记「失败」并记下原因。
  *
- * <p>⚠️ <b>支持的格式不止 Markdown</b>:读文件那一步按扩展名选 Reader
- * (Markdown / PDF / Word / TXT,见 {@link KnowledgeDocumentReader}),
- * 切块策略各格式共用同一套(见 {@link MarkdownChunker})。
+ * <p>⚠️ <b>支持的格式不止 Markdown</b>:Markdown / PDF / Word / TXT 都走这一条链路 ——
+ * 按扩展名选 Reader,切块策略各格式共用同一套
+ * (见 {@link KnowledgeDocumentReader}、{@link MarkdownChunker})。
  *
  * <p>⚠️ <b>状态流转不能跳</b>:「待处理(0)」→「向量化中(1)」→「已完成(2)/失败(3)」。
  * 中间那一步「向量化中」是<b>防重复消费</b>用的:多实例部署时,
@@ -49,28 +49,22 @@ import java.util.UUID;
 @Slf4j
 public class MdVectorizeService {
 
-    /** 问答文件 Mapper */
     private final AiCustomerServiceMdStorageMapper mdMapper;
 
     /** 向量库(Spring AI 的 VectorStore —— PGvector 实现) */
     private final VectorStore vectorStore;
 
-    /** 文件落盘仓库 */
     private final MarkdownFileStore fileStore;
 
-    /** 向量化客户端 */
     private final EmbeddingClient embeddingClient;
 
-    /** 文件读取器(按扩展名选 Reader:Markdown / PDF / Word / TXT) */
     private final KnowledgeDocumentReader reader;
 
-    /** 切块器 */
     private final MarkdownChunker chunker;
 
     /** ES 文档块(关键词召回那一路)—— 写向量之后双写一份进去 */
     private final EsChunkService esChunkService;
 
-    /** 配置 */
     private final CustomerServiceProperties.Vectorize config;
 
     /** ES 那一路的配置(开关、索引名) */
@@ -105,7 +99,6 @@ public class MdVectorizeService {
      * 把「卡住」的任务放回待处理 —— 回收了多少个。
      *
      * @param staleSeconds 卡住多久算超时(秒)
-     * @return 放回去的行数
      */
     public int resetStaleTasks(long staleSeconds) {
         return mdMapper.resetStaleTasks(
@@ -118,8 +111,8 @@ public class MdVectorizeService {
      * 启动时把「卡住」的任务放回待处理。
      *
      * <p>⚠️ <b>为什么启动时要做</b>:进程在「向量化中」那一步被杀掉(发版、重启、OOM),
-     * 那一行会永远卡在「向量化中」—— 轮询只挑「待处理」的,谁也不会再碰它。
-     * 文件永远进不了检索,前端只看到一句「向量化中」,没人知道它已经卡死了。
+     * 那一行会永远卡在「向量化中」—— 轮询只挑「待处理」的,谁也不会再碰它,
+     * 文件永远进不了检索,前端只看到一句「向量化中」。
      *
      * <p>⚠️ <b>只回收「卡够久」的</b>(默认 5 分钟):别的实例可能正在正常处理一个大文件,
      * 一启动就把它的任务抢走,等于同一份文件被向量化两遍 —— embedding 接口白花钱,
@@ -150,7 +143,7 @@ public class MdVectorizeService {
      * 轮询:领取待处理的文件并向量化。
      *
      * <p>⚠️ <b>固定间隔轮询而不是「上传完立刻触发」</b>:前者天然支持多实例
-     * (每个实例都能领任务),而且服务重启后不用管「上次处理到哪了」——
+     * (每个实例都能领任务),服务重启后不用管「上次处理到哪了」——
      * 库里还停在「待处理」的文件,下一轮自然会被领走。
      *
      * <p>⚠️ <b>{@code fixedDelay} 不是 fixedRate</b>:fixedRate 是「上次没跑完就开始下一次」,
@@ -186,8 +179,6 @@ public class MdVectorizeService {
      * <p>⚠️ <b>「领」这一步不能省</b>:轮询线程和事件线程可能同时看中同一个文件
      * (轮询每 15 秒领一批「待处理」的,事件是上传完立刻来的)。谁先改掉状态谁处理,
      * 另一个拿到 0 行直接跳过 —— 这样同一份文件只会被向量化一次。
-     *
-     * @param mdStorageId 文件 ID
      */
     public void vectorizeById(long mdStorageId) {
         if (!config.isEnabled()) {
@@ -209,8 +200,6 @@ public class MdVectorizeService {
      * <p>⚠️ <b>失败在这里被吃掉</b>(记日志 + 标记「失败」),不往外抛:
      * 两条调用路径(轮询线程 / 事件线程)都不该被一个文件的失败打断 ——
      * 轮询要接着处理下一个文件,事件线程更不能把异常抛回 HTTP 请求。
-     *
-     * @param mdStorageId 文件 ID
      */
     private void processClaimed(long mdStorageId) {
         try {

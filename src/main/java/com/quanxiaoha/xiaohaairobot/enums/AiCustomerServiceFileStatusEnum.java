@@ -42,13 +42,11 @@ public enum AiCustomerServiceFileStatusEnum {
     /** 状态码(和数据库 CHECK 约束一致) */
     private final Integer code;
 
-    /** 中文说明 */
     private final String description;
 
     /**
      * 按码值找枚举 —— 读库时用。
      *
-     * @param code 状态码
      * @return 对应的枚举;认不出来返回 null(库里出现了表定义之外的值)
      */
     public static AiCustomerServiceFileStatusEnum codeOf(Integer code) {

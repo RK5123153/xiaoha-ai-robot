@@ -8,7 +8,7 @@ package com.quanxiaoha.xiaohaairobot.support;
  * SSE 层、前端、日志都不用知道底下是哪个协议。
  *
  * @param title 来源标题(厂商没给就是空串)
- * @param url   来源链接
+ * @param url   来源链接(厂商没给就是空串)
  */
 public record ChatSource(String title, String url) {
 }

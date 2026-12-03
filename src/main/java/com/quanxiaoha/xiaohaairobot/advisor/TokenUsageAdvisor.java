@@ -34,14 +34,11 @@ public class TokenUsageAdvisor implements CallAdvisor, StreamAdvisor {
 
     @Override
     public Flux<ChatClientResponse> adviseStream(ChatClientRequest request, StreamAdvisorChain chain) {
-        // token 计数只在最后 chunk 才填全,中间 chunk 的 usage.getPromptTokens() / getCompletionTokens() 都是 0
-        // → doOnNext 只更新缓存(AtomicReference),doOnComplete 时读最后一次的值打一条最终日志
         AtomicReference<Usage> lastUsage = new AtomicReference<>();
         // 结束原因同理:只有最后一个 chunk 才有 max_tokens / end_turn
         AtomicReference<String> finishReason = new AtomicReference<>();
         return chain.nextStream(request)
                 .doOnNext(cr -> {
-                    // 仅缓存,不打印
                     Usage u = extractUsage(cr);
                     if (u != null) lastUsage.set(u);
                     String fr = extractFinishReason(cr);
@@ -91,8 +88,6 @@ public class TokenUsageAdvisor implements CallAdvisor, StreamAdvisor {
     }
 
     /**
-     * 输出被 max_tokens 截断时打 WARN。
-     *
      * <p>这是「答不出来」最常见的原因:思考链把 max_tokens(思考+正文的总预算)吃光,模型以 stop_reason=max_tokens 结束,响应里只有思考内容、没有正文。
      */
     private void warnIfTruncated(String callType, ChatClientResponse response) {

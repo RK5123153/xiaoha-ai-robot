@@ -71,7 +71,6 @@ public class ChatModelRegistry {
         log.info("[model-registry] 启动期共构建 {} 个 ChatModel", chatModels.size());
     }
 
-    /** 对一个 provider 启动:default-model 一次,每个 alias 映射的真实 model 各一次 */
     private void initProvider(String providerName, ProviderConfig cfg) {
         register(providerName, cfg.getDefaultModel(), cfg);
 
@@ -86,7 +85,6 @@ public class ChatModelRegistry {
                 cfg.getAliases() == null ? "{}" : cfg.getAliases().keySet());
     }
 
-    /** 把 (provider, model) -> ChatModel 装进 map(去重) */
     private void register(String providerName, String modelId, ProviderConfig cfg) {
         String key = keyOf(providerName, modelId);
         chatModels.computeIfAbsent(key, k -> buildChatModel(providerName, cfg, modelId));
@@ -224,7 +222,6 @@ public class ChatModelRegistry {
                 .temperature(cfg.getTemperature())
                 .build();
 
-        // 反射注入用户自定义的模型名
         try {
             Field modelField = OllamaChatOptions.class.getDeclaredField("model");
             modelField.setAccessible(true);

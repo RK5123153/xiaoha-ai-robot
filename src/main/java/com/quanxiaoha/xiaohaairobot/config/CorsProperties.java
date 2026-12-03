@@ -21,10 +21,8 @@ public class CorsProperties {
      */
     private List<String> allowedOriginPatterns = List.of("*");
 
-    /** 允许的 HTTP 方法 */
     private List<String> allowedMethods = List.of("GET", "POST", "PUT", "DELETE", "OPTIONS");
 
-    /** 是否允许携带 Cookie / 认证信息 */
     private boolean allowCredentials = true;
 
     /**

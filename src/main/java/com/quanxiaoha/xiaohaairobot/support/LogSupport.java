@@ -14,7 +14,6 @@ public final class LogSupport {
     /**
      * 截断过长文本,避免把整个提示词/回答刷进日志。
      *
-     * @param text 原文
      * @return 截断后的文本(超长时结尾加 "...")
      */
     public static String abbr(String text) {
@@ -24,8 +23,6 @@ public final class LogSupport {
     /**
      * 截断过长文本。
      *
-     * @param text 原文
-     * @param max  最大长度
      * @return 截断后的文本(超长时结尾加 "...")
      */
     public static String abbr(String text, int max) {

@@ -4,7 +4,7 @@
 #
 # ⚠️ **和 application.yml 的关系**:这里只写「和默认不一样」的项 ——
 #    全部配置项在 application.yml 里(唯一一份完整配置)。
-# ⚠️ ⚠️ **注意**:application.yml 会自动 import application-local.yml(本机覆盖),
+# ⚠️ **注意**:application.yml 会自动 import application-local.yml(本机覆盖),
 #    所以这个 profile **必须把自己要用假值的地方再覆盖一遍** ——
 #    否则测试环境会拿着真 key 去调厂商(烧钱),还会去连 MCP。
 

@@ -25,9 +25,6 @@ public interface AiModelMapper extends BaseMapper<AiModelDO> {
 
     /**
      * 按模型 ID(code)查一行 —— 走唯一索引 {@code uk_ai_model_code}。
-     *
-     * @param code 模型 ID
-     * @return 查不到返回 null
      */
     @Select("SELECT * FROM t_ai_model WHERE code = #{code}")
     AiModelDO selectByCode(@Param("code") String code);

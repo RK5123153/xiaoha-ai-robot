@@ -24,21 +24,17 @@ public class AiModelCatalogService implements ModelCatalog {
 
     private static final Logger log = LoggerFactory.getLogger(AiModelCatalogService.class);
 
-    /** 缓存有效期(毫秒)—— 改完数据库最多等这么久才生效 */
     private static final long CACHE_TTL_MILLIS = 30_000L;
 
     private final AiModelMapper mapper;
 
-    /** 模型目录配置(app.models.*)—— 判断某个 provider 现在连不连得上 */
+    /** 模型目录配置(app.models.*)—— 判断某个 provider 配没配 key */
     private final ModelCatalogProperties catalog;
 
-    /** 缓存体(读多写少,用 volatile 保证可见性) */
     private volatile List<AiModelDO> cached = List.of();
     /** 是否已经查过一次(含「查失败」也算,免得每次请求都去撞库) */
     private volatile boolean loaded = false;
-    /** 上次查询时间 */
     private volatile long loadedAt = 0L;
-    /** 刷新锁 —— 缓存过期时只放一个线程去查库 */
     private final Object refreshLock = new Object();
 
     public AiModelCatalogService(AiModelMapper mapper, ModelCatalogProperties catalog) {
@@ -78,11 +74,8 @@ public class AiModelCatalogService implements ModelCatalog {
     }
 
     /**
-     * 列出「当前环境真能调」的模型 —— 前端模型选择器用这个。
-     *
-     * <p>和 {@link #listEnabled()} 的区别只有一条:<b>连不连得上</b>。
-     * 那一条是「启用」的模型(不管 provider 有没有配 key),
-     * 这条是「启用<b>且</b>provider 配了 key」的。
+     * 列出「当前环境真能调」的模型 —— 和 {@link #listEnabled()} 的区别只有一条:<b>连不连得上</b>:
+     * 那条是「启用」的模型(不管 provider 有没有配 key),这条是「启用<b>且</b>provider 配了 key」的。
      *
      * <p>⚠️ <b>选择器不能把连不上的模型列出来</b>:用户挑一个、点发送,
      * 才收到一句「provider 'deepseek' 没有配置 API key」—— 白跑一趟,而且像出了 bug。
@@ -90,8 +83,6 @@ public class AiModelCatalogService implements ModelCatalog {
      *
      * <p>默认模型({@code app.default-provider})不在清单里也不影响 ——
      * 前端不传 {@code model=} 时走的就是它,它永远可用。
-     *
-     * @return 能用的模型(按排序号)
      */
     public List<AiModelDO> listUsable() {
         return listEnabled().stream()
@@ -103,8 +94,6 @@ public class AiModelCatalogService implements ModelCatalog {
      * 按模型 ID(code)找一行 —— 目前没有调用方({@code ?model=} 的路由走 {@code ChatModelRouter} 自己的清单查找)。
      *
      * <p>只认「启用」的模型:停用的模型不该还能被调起来。
-     *
-     * @param code 模型 ID(大小写不敏感 —— 调用方会先转小写)
      */
     public Optional<AiModelDO> findEnabledByCode(String code) {
         if (code == null || code.isBlank()) {

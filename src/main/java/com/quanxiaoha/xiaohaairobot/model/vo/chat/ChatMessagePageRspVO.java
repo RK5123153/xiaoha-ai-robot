@@ -44,13 +44,7 @@ public class ChatMessagePageRspVO extends CursorResponse<FindChatHistoryMessageR
     private long totalTurns;
 
     /**
-     * 造一个成功的分页响应。
-     *
-     * @param data       本页消息(按时间正序)
-     * @param size       本页条数
-     * @param hasMore    还有没有更早的
-     * @param nextCursor 下一页游标(没有下一页时是 null)
-     * @param totalTurns 这个会话一共多少轮
+     * 造一个成功的分页响应 —— {@code nextCursor} 没有下一页时是 null。
      */
     public static ChatMessagePageRspVO of(List<FindChatHistoryMessageRspVO> data, int size,
                                           boolean hasMore, String nextCursor, long totalTurns) {

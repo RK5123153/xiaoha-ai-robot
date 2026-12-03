@@ -60,14 +60,12 @@ public class ChatController {
     private ChatModelRouter router;
 
 
-    /** 构造带 system 角色设定的 Prompt */
     private Prompt buildPrompt(String message) {
         return new Prompt(
                 new SystemMessage(SYSTEM_PROMPT),
                 new UserMessage(message));
     }
 
-    /** 普通对话:一次性返回结果 */
     @GetMapping("/generate")
     public String generate(
             @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,
@@ -96,10 +94,9 @@ public class ChatController {
         Resolved r = router.resolve(model);
         log.info("[stream] provider={} model={} message='{}'", r.provider(), r.model(), LogSupport.abbr(message));
 
-        // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
         ChatModel chatModel = router.chatModelOf(r);
 
-        // 事件分流(正文 / thinking / error)由 SseChatSupport 统一处理,三条路径行为一致
+        // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
         return SseChatSupport.stream(chatModel, buildPrompt(message), sseProps.getTimeoutMs(),
                 retryProps.getPauseTurnAttempts(),
                 answer -> {

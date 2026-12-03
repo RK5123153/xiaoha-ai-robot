@@ -40,7 +40,6 @@ public class MdFileVO {
 
     private Long id;
 
-    /** 原始文件名 */
     private String originalFileName;
 
     /** 落盘后的文件名(上传会话还没合并,所以是 null) */
@@ -63,13 +62,11 @@ public class MdFileVO {
     /** 内容 MD5 —— 秒传认的就是它 */
     private String fileMd5;
 
-    /** 处理状态码(列表统一状态码):0上传中 1待处理 2向量化中 3已完成 4失败 */
+    /** 处理状态码(列表统一状态码) */
     private Integer status;
 
-    /** 处理状态的中文说明 */
     private String statusDesc;
 
-    /** 备注(运营自己写的) */
     private String remark;
 
     /** 切出来的块数(上传会话还没合并,所以是 null) */
@@ -78,13 +75,11 @@ public class MdFileVO {
     /** 入库的向量条数(上传会话还没合并,所以是 null) */
     private Integer vectorCount;
 
-    /** 失败时的原因 */
     private String errorMsg;
 
     /** 用的向量模型(上传会话还没合并,所以是 null) */
     private String embeddingModel;
 
-    /** 所属知识库 ID */
     private Long kbId;
 
     /**
@@ -103,10 +98,8 @@ public class MdFileVO {
     /** 这个上传会话什么时候过期(只有上传会话那行有)—— 过期后会被清理任务回收 */
     private Instant expireTime;
 
-    /** 上传时间 */
     private Instant createTime;
 
-    /** 更新时间 */
     private Instant updateTime;
 
     /**
@@ -126,9 +119,6 @@ public class MdFileVO {
      *
      * <p>⚠️ {@code fileSize} 理论上可能为 null(老数据 / 手工插的行)——
      * Hutool 的 {@code format(long)} 会自动拆箱,null 直接 NPE。
-     *
-     * @param fileSize 字节数
-     * @return 人类可读的大小;{@code fileSize} 为 null 时返回 null
      */
     private static String fileSizeText(Long fileSize) {
         return (fileSize == null) ? null : DataSizeUtil.format(fileSize);

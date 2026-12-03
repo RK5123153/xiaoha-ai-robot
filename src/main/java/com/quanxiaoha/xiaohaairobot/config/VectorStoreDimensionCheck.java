@@ -16,9 +16,6 @@ import javax.sql.DataSource;
  * 那句话要等到<b>第一份文件真的去向量化</b>时才冒出来 —— 那时候可能已经过了好几天,
  * 运营传了文件、状态卡在「向量化中」、前端只显示一句「处理失败」,没人知道是维度对不上。
  *
- * <p>所以这里在启动时就把两边的数摆在一起比,对不上直接让应用起不来,
- * 错误信息里直接写清楚「该改哪个」。
- *
  * <p>⚠️ <b>表不存在 / 没装 pgvector 时只记 WARN 不拦启动</b>:
  * 这个检查是「锦上添花」,不是「缺了就不能跑」——
  * 没用到 RAG 的部署(比如只跑聊天)不该被它拦住。
@@ -28,7 +25,6 @@ public class VectorStoreDimensionCheck {
 
     private static final Logger log = LoggerFactory.getLogger(VectorStoreDimensionCheck.class);
 
-    /** 配置里声明的维度 */
     private final int expected;
 
     public VectorStoreDimensionCheck(DataSource dataSource, CustomerServiceProperties properties) {

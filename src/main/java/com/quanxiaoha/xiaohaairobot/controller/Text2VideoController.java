@@ -93,7 +93,6 @@ public class Text2VideoController {
      */
     @PostMapping("/text2video")
     public Map<String, Object> text2videoPost(@RequestBody Text2VideoRequest request) {
-        // 空校验统一放在 submit 里(GET / POST 两个入口共用,避免写两遍)
         return submit(request == null ? null : request.prompt(),
                 request == null ? null : request.image(),
                 request == null ? null : request.provider(),
@@ -101,7 +100,6 @@ public class Text2VideoController {
                 request == null ? null : request.resolution());
     }
 
-    /** POST 请求体 */
     public record Text2VideoRequest(String prompt, String image, String provider,
                                     Integer duration, String resolution) {
     }
@@ -153,7 +151,6 @@ public class Text2VideoController {
     /**
      * 查任务状态;已经出结果的话,顺手把视频下载落盘,返回本地链接。
      *
-     * @param taskId   任务 ID
      * @param provider 用哪个 provider 查(提交时用了非默认 provider 就必须带上)
      */
     @GetMapping("/task/{taskId}")
@@ -197,7 +194,6 @@ public class Text2VideoController {
 
     // ────────────────────────── 内部方法 ──────────────────────────
 
-    /** 提交任务并返回结果(给 GET / POST 用) */
     private Map<String, Object> submit(String prompt, String imageParam, String providerParam,
                                        Integer duration, String resolution) {
         String providerName = resolveProvider(providerParam);
@@ -215,7 +211,6 @@ public class Text2VideoController {
         return out;
     }
 
-    /** 真正提交(校验 + 调客户端) */
     private String submitTask(String providerName, String prompt, Media media,
                               Integer duration, String resolution) {
         if (prompt == null || prompt.isBlank()) {
@@ -231,7 +226,6 @@ public class Text2VideoController {
         }
     }
 
-    /** 查状态 */
     private VideoClient.VideoTask query(String providerName, String taskId) {
         try {
             return videoClient.query(providerName, taskId);
@@ -261,9 +255,6 @@ public class Text2VideoController {
         }
     }
 
-    /**
-     * SSE 轮询:每隔几秒问一次厂商,把状态推给前端,出结果了下载落盘再推链接。
-     */
     private void follow(String providerName, String taskId, SseEmitter emitter, AtomicBoolean closed) {
         long deadline = System.currentTimeMillis() + videoProps.getMaxPollSeconds() * 1000L;
         try {
@@ -321,8 +312,6 @@ public class Text2VideoController {
      *
      * <p>⚠️ 不要手拼 JSON:手拼版不转义控制字符,上游的失败原因里只要有个换行,SSE data 就会被 Spring 拆成多个 data 行,前端 JSON.parse 直接失败;
      * 发送失败(客户端已断开)不往外抛 —— 那不是业务错误,只记日志。
-     *
-     * @return true = 发出去了;false = 客户端已经不在了
      */
     private boolean send(SseEmitter emitter, String event, Map<String, Object> payload) {
         try {
@@ -336,7 +325,6 @@ public class Text2VideoController {
         }
     }
 
-    /** 解析 provider */
     private String resolveProvider(String providerParam) {
         return (providerParam == null || providerParam.isBlank()) ? videoProps.getDefaultProvider() : providerParam;
     }

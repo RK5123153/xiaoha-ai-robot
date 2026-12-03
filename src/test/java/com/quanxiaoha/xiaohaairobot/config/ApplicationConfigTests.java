@@ -30,7 +30,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ApplicationConfigTests {
 
-    /** 摊平后的属性源(application.yml) */
     private static PropertySource<?> yaml() throws IOException {
         List<PropertySource<?>> sources = new YamlPropertySourceLoader()
                 .load("application.yml", new ClassPathResource("application.yml"));

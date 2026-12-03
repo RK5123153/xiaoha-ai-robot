@@ -51,11 +51,6 @@ public class McpProperties {
         this.patConnections = patConnections;
     }
 
-    /**
-     * 这个连接是不是依赖 PAT。
-     *
-     * @param connName MCP 连接名
-     */
     public boolean requiresPat(String connName) {
         return connName != null && patConnections != null && patConnections.contains(connName);
     }

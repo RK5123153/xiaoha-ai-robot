@@ -56,7 +56,6 @@ public class AiCustomerServiceController {
     @Resource
     private CustomerService customerService;
 
-    /** 知识库检索 */
     @Resource
     private RagService ragService;
 
@@ -76,8 +75,6 @@ public class AiCustomerServiceController {
      *
      * <p>⚠️ <b>只返回启用中的</b>:停用的知识库不出现在下拉框里
      * (但它名下的文件还在,按 ID 直接查还是查得到 —— 那是给排查用的)。
-     *
-     * @return 启用中的知识库
      */
     @GetMapping("/knowledge-base/list")
     @Operation(summary = "知识库清单", description = "启用中的知识库;前端下拉框的选项从这儿来")
@@ -101,7 +98,6 @@ public class AiCustomerServiceController {
      *    改路径就是改接口契约(前端、Apifox 里都指着它)——
      *    <b>一个接口只留一个路径</b>,与其留两条,不如原样保留、把说明写在文档里。
      *
-     * @param file 上传的问答文件
      * @param kbId 所属知识库 ID;可以不传(默认知识库)
      * @return 刚落库那条记录的信息(前端拿 id 去查处理状态)
      */
@@ -125,9 +121,6 @@ public class AiCustomerServiceController {
      * </ul>
      *
      * <p>⚠️ <b>只读接口</b>:不建会话、不写库(建会话是「分片上传」接口的事)。
-     *
-     * @param req 文件 MD5(+ 知识库)
-     * @return 要不要传、已经传了哪几片
      */
     @PostMapping("/file/check")
     @Operation(summary = "文件检查（秒传/断点续传）", description = "按文件 MD5 判断:已入库=秒传,会话还在=断点续传(返回已上传分片序号)")
@@ -150,18 +143,14 @@ public class AiCustomerServiceController {
      *
      * <p>⚠️ <b>路径为什么叫 {@code upload-chunk}</b>:这一组接口的路径都是
      * 「<b>动词</b>(+ 宾语)」—— {@code /md/upload}、{@code /file/list}、{@code /file/check}、
-     * {@code /file/merge-chunk}。光秃秃一个 {@code /file/chunk} 是整个客服接口里
-     * 唯一一个「动作位上放名词」的,读起来像「取一个分片」而不是「传一个分片」。
-     * <b>一个接口只留一个路径</b>:接口文档里出现两条一模一样的路径,
-     * 用的人不知道该用哪条,文档也凭空多出一倍条目。
+     * {@code /file/merge-chunk};光秃秃一个 {@code /file/chunk} 是整个客服接口里唯一一个
+     * 「动作位上放名词」的,读起来像「取一个分片」而不是「传一个分片」。
+     * <b>一个接口只留一个路径</b>:文档里出现两条一模一样的路径,用户不知道该用哪条,文档也凭空多一倍条目。
      *
-     * @param file        这一片的二进制内容
      * @param fileMd5     文件 MD5(32 位十六进制)
      * @param chunkNumber 分片序号(从 0 开始)
-     * @param totalChunks 总分片数
      * @param fileSize    整个文件的大小(字节)
      * @param chunkSize   每个分片的大小(字节)
-     * @param fileName    原始文件名(比如「常见问题.md」)
      * @param kbId        所属知识库 ID;可以不传(默认知识库)
      * @return 会话 ID + 当前进度(已传几片 / 共几片)
      */
@@ -201,9 +190,6 @@ public class AiCustomerServiceController {
      * <p>⚠️ <b>路径为什么叫 {@code merge-chunk}</b>:和 {@code /file/upload-chunk} 一对 ——
      * 「动词 + 宾语」,两个分片接口读起来是一套(传一片 / 合并片)。
      * <b>一个接口只留一个路径</b>(理由同 {@code /file/upload-chunk} 的说明)。
-     *
-     * @param req 文件 MD5(+ 知识库)
-     * @return 合并后的知识库文件信息
      */
     @PostMapping("/file/merge-chunk")
     @Operation(summary = "分片合并", description = "把传齐的分片拼成完整文件并登记进知识库;幂等;会校验 MD5")
@@ -237,7 +223,6 @@ public class AiCustomerServiceController {
      * <b>一个接口只留一个路径</b>(理由同 {@code /file/upload-chunk} 的说明)。
      *
      * @param req 查询条件(知识库 / 状态 / 页码);可以不传
-     * @return 一页文件 + 翻页信息
      */
     @PostMapping("/file/list")
     @Operation(summary = "查询问答文件列表", description = "页码分页;data 是本页数组,total/size/current/pages 在信封层")
@@ -255,9 +240,6 @@ public class AiCustomerServiceController {
      * 还得重新切分 + 向量化)。叫 {@code update} 会让人以为能改文件本身 ——
      * 接口名比教程里的宽,就是在**承诺一件它做不到的事**。
      * <b>一个接口只留一个路径</b>(理由同 {@code /file/upload-chunk} 的说明)。
-     *
-     * @param req 文件 ID + 新备注
-     * @return true = 改到了
      */
     @PostMapping("/file/remark")
     @Operation(summary = "修改问答文件备注", description = "只改 remark 一列")
@@ -279,9 +261,6 @@ public class AiCustomerServiceController {
      *
      * <p>⚠️ <b>接口立刻返回,切分和向量化是异步的</b>:状态会从「已完成」
      * 变成「待处理」→「向量化中」→「已完成」,前端照常轮询文件列表就行。
-     *
-     * @param req 文件 ID
-     * @return true = 已经重新排队了
      */
     @PostMapping("/file/re-vectorize")
     @Operation(summary = "重新切分并向量化", description = "按当前切分参数重新切分 + 向量化;改了切分配置后用它把新参数落到已有文件上;异步执行")
@@ -298,9 +277,6 @@ public class AiCustomerServiceController {
      * 等它变成「已完成」或「失败」再来删。
      *
      * <p>⚠️ <b>连同这次上传留下的分片一起清</b>:分片目录和分片记录都不该在文件删了之后还留着。
-     *
-     * @param req 文件 ID
-     * @return true = 删掉了
      */
     @PostMapping("/file/delete")
     @Operation(summary = "删除问答文件", description = "物理删除:文件 + 磁盘文件 + 向量;处理中的文件不允许删除")
@@ -323,9 +299,6 @@ public class AiCustomerServiceController {
      *
      * <p>⚠️ <b>已经合并进知识库的会话不走这条路</b>(返回业务异常码 20017):
      * 那种会话的内容已经是知识库文件了,要删得走 {@code /file/delete}。
-     *
-     * @param req 上传会话 ID
-     * @return true = 删掉了
      */
     @PostMapping("/file/delete-upload")
     @Operation(summary = "删除上传会话", description = "删掉没合并完的上传:会话行 + 分片记录 + 磁盘上的分片目录")
@@ -335,11 +308,8 @@ public class AiCustomerServiceController {
     }
 
     /**
-     * 知识库检索 —— 只查,不回答。
-     *
      * <p>给「猜你想问」这类推荐位用,也方便排查「为什么没检索到」。
      *
-     * @param req 问题 / 知识库 / 条数
      * @return 命中的知识块(最近的在前)
      */
     @PostMapping("/md/search")
@@ -364,9 +334,6 @@ public class AiCustomerServiceController {
      *
      * <p>⚠️ <b>入参字段名也认教程的 {@code message}</b>:本项目叫 {@code question}
      * (和 {@code /md/search} 一个口径),两个名字映射到同一个字段(见 {@link CustomerChatReqVO})。
-     *
-     * @param req 提问
-     * @return SSE 流
      */
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @Operation(summary = "AI 客服问答", description = "检索知识库后作答,SSE 流式返回")

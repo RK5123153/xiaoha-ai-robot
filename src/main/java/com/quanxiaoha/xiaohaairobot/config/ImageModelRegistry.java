@@ -26,7 +26,6 @@ public class ImageModelRegistry {
     /** 图片生成比聊天慢(实测 5~10 秒),HTTP 超时给足 */
     private static final int DEFAULT_TIMEOUT_SECONDS = 240;
 
-    /** 整个配置树 */
     private final ModelCatalogProperties props;
 
     /** key = "providerName:modelId" → OpenAiImageModel */
@@ -63,7 +62,7 @@ public class ImageModelRegistry {
     /**
      * 取图片生成模型。
      *
-     * @param providerName provider 名
+     * @param providerName provider 名(配置里要有 image 节点)
      * @param modelId      图片模型 ID(或 provider 配置里的图片别名)
      * @return 图片生成模型;没注册过返回 null
      */
@@ -100,7 +99,7 @@ public class ImageModelRegistry {
      * <p>规则:别名 → 命中别名表就用别名指向的模型;不是别名就原样当模型 ID
      * (支持临时试一个新模型,不用改 yml)。
      *
-     * @param providerName provider 名
+     * @param providerName provider 名(别名表从它的配置里取)
      * @param input        别名 / 模型 ID;空 = 用 provider 配置里的默认模型
      */
     public String resolveModelId(String providerName, String input) {

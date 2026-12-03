@@ -88,7 +88,6 @@ public class ToolResultGuard {
     /** 「这个地址还能不能访问」——抽成函数,单测里可以换成假的,不用真发 HTTP */
     private final Predicate<String> prober;
 
-    /** 探测结果缓存:URL → (能不能访问, 什么时候探的) */
     private final Map<String, ProbeCache> probeCache = new ConcurrentHashMap<>();
 
     /** Spring 用的构造器:探测走真实 HTTP,瘦身阈值取配置 */
@@ -106,15 +105,15 @@ public class ToolResultGuard {
 
     /**
      * 体检并修复工具结果里的失效图片地址。
-     *
-     * @param raw 工具返回的原始文本(通常是 JSON)
-     * @return 修好的文本;没发现问题就原样返回
      */
     public String repair(String raw) {
         return repair(raw, 0);
     }
 
     /**
+     * 把工具返回的原始文本「体检 + 瘦身」一遍 —— 换掉失效的图片地址、裁掉过长的结果。
+     *
+     * @param raw   工具返回的原始文本
      * @param depth 递归深度 —— MCP 返回值是双层 JSON({@code [{"text":"{...}"}]}),要能钻进里层字符串;上限防无限递归
      */
     private String repair(String raw, int depth) {
@@ -127,7 +126,6 @@ public class ToolResultGuard {
             root = JsonSupport.mapper().readTree(raw);
         }
         catch (Exception e) {
-            // 不是 JSON(工具返回的是纯文本)→ 没那么多结构可利用,原样返回
             return raw;
         }
         if (!root.isObject() && !root.isArray()) {
@@ -139,7 +137,6 @@ public class ToolResultGuard {
         return JsonSupport.toJson(root);
     }
 
-    /** 递归走 JSON 树,逐个对象处理 */
     private boolean repairNode(JsonNode node, int depth) {
         boolean changed = false;
         if (node instanceof ObjectNode obj) {
@@ -168,9 +165,6 @@ public class ToolResultGuard {
         return changed;
     }
 
-    /**
-     * 处理一个 JSON 对象:换掉访问不了的 URL,并钻进嵌套的 JSON 字符串继续处理。
-     */
     private boolean repairObject(ObjectNode obj, int depth) {
         boolean changed = repairDeadUrls(obj);
 
@@ -270,14 +264,12 @@ public class ToolResultGuard {
                 result.put(url, future.get(PROBE_TIMEOUT.toSeconds() + 2, TimeUnit.SECONDS));
             }
             catch (Exception e) {
-                // 探测本身失败(超时/异常)→ 认为不可用
                 result.put(url, false);
             }
         });
         return result;
     }
 
-    /** 读缓存:没缓存过返回 null */
     private Boolean cachedProbe(String url) {
         ProbeCache entry = probeCache.get(url);
         if (entry == null) {
@@ -290,16 +282,13 @@ public class ToolResultGuard {
         return entry.alive();
     }
 
-    /** 写缓存 */
     private void cacheProbe(String url, boolean alive) {
         probeCache.put(url, new ProbeCache(alive, System.currentTimeMillis()));
     }
 
-    /** 缓存里的一条:能不能访问 + 探测时间 */
     private record ProbeCache(boolean alive, long at) {
     }
 
-    /** 是不是 http/https 的地址 */
     private static boolean isHttpUrl(String value) {
         return value.startsWith("http://") || value.startsWith("https://");
     }
@@ -318,7 +307,6 @@ public class ToolResultGuard {
             return status >= 200 && status < 400;
         }
         catch (Exception e) {
-            // 连不上 / 超时 / URL 非法 → 不可用
             return false;
         }
     }

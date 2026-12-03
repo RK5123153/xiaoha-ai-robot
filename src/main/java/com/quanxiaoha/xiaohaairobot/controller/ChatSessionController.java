@@ -36,7 +36,6 @@ import java.util.Map;
 @Tag(name = "会话历史 · PostgreSQL", description = "/v13/chats —— 完整会话留档(数据源 t_chat / t_chat_message)")
 public class ChatSessionController {
 
-    /** 会话归档服务 */
     @Resource
     private ChatSessionService sessionService;
 
@@ -68,8 +67,6 @@ public class ChatSessionController {
      * <p>⚠️ <b>这是「软删」,不是彻底删除</b>:行还在、消息还在,同一个 chatId 再来对话会被「复活」。
      * 要连数据一起清掉(物理删除 + 清 Cassandra 记忆窗口)→ 用 {@code POST /chat/delete}
      * (见 {@code ChatDeleteController})。
-     *
-     * @param uuid 会话 uuid
      */
     @DeleteMapping("/chats/{uuid}")
     @ApiOperationLog(description = "软删会话")

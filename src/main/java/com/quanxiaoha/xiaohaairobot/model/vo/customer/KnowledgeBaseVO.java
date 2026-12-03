@@ -27,7 +27,6 @@ public class KnowledgeBaseVO {
     /** 知识库名称(展示给用户看) */
     private String name;
 
-    /** 一句话说明 */
     private String description;
 
     /** 是不是默认知识库(请求没带知识库 ID 时落到它名下) */

@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
 @Order(2)
 public class PostgresArchiveStore implements TurnStore {
 
-    /** 会话归档服务(事务方法:一轮要么都写进去,要么都不写) */
+    /** 事务方法:一轮要么都写进去,要么都不写 */
     private final ChatSessionService sessions;
 
     public PostgresArchiveStore(ChatSessionService sessions) {

@@ -41,15 +41,15 @@ import java.util.concurrent.atomic.AtomicReference;
  * 它绑死在「默认 provider 的默认模型」上,没法按请求换模型。本类自己按 (provider, model)
  * 取 ChatModel 并缓存对应的 ChatClient,才能做到「同一个接口,这次用 M3、下次用 deepseek」。
  *
- * <p><b>记忆</b>:和 {@code /v2/ai/**} 一样 —— 读 Cassandra 的滑动窗口,只回写「用户提问 + 助手正文」,
- * 思考链不写进记忆;每轮结束后归档到 PostgreSQL(思考链存在 {@code t_chat_message.reasoning},
+ * <p><b>记忆</b>:读 Cassandra 的滑动窗口,只回写「用户提问 + 助手正文」,思考链不写进记忆;
+ * 每轮结束后归档到 PostgreSQL(思考链存在 {@code t_chat_message.reasoning},
  * 供前端刷新页面后回看当时的思考过程)。
  */
 @Service
 @Slf4j
 public class ChatCompletionService {
 
-    /** 前端没传 chatId 时用的会话 ID(所有这类请求共用一个上下文) */
+    /** 前端没传 chatId 时用的会话 ID(这类请求共用一个上下文) */
     public static final String DEFAULT_CHAT_ID = "default";
 
     /** 模型路由:把「模型名」解析成 (provider, 模型 ID),再取到对应的 ChatModel */
@@ -123,8 +123,7 @@ public class ChatCompletionService {
                 webSearch, resolved.provider(), resolved.model());
 
         // ── 3. 组装本次请求:历史 + 本轮提问 + 工具 ──
-        //    委托给 ChatPromptFactory:「请求长什么样」只有它说了算,
-        //    这样 /chat/completion 和 /v2/ai/** 发给模型的请求是同一套。
+        //    委托给 ChatPromptFactory:这样 /chat/completion 和 /v2/ai/** 发给模型的请求是同一套。
         List<Message> history = chatSupport.history(chatId);
         List<Object> tools = toolRegistry.resolve(req.getTools());
         ChatClient.ChatClientRequestSpec spec = promptFactory.build(
@@ -140,7 +139,7 @@ public class ChatCompletionService {
         //    重试过的请求要把几次的用量都算上,不能只记最后一次。
         AtomicInteger totalTokens = new AtomicInteger();
 
-        // 收尾动作(写记忆 / 归档)复用 ChatSupport 的那一份实现 —— 不再各写一套
+        // 收尾动作(写记忆 / 归档)复用 ChatSupport 的那一份实现
         SseChatSupport.pump(
                 () -> attempt(spec, resolved, lastAttempt, totalTokens),
                 retryProps.getPauseTurnAttempts(),
@@ -169,7 +168,6 @@ public class ChatCompletionService {
         return spec.stream().chatResponse()
                 .doOnNext(cr -> attemptMeta.set(
                         ChatSupport.keepUsage(attemptMeta.get(), chatSupport.metaOf(cr, resolved.model()))))
-                // 这一遍跑完 → 用量加进总数,模型名留给最后一次
                 .doOnComplete(() -> {
                     TurnMeta m = attemptMeta.get();
                     if (m == null) {

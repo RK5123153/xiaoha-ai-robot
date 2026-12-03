@@ -32,7 +32,6 @@ public final class JsonSupport {
     /**
      * 解析 JSON 字符串成 Jackson 的树模型。
      *
-     * @param raw JSON 文本
      * @return 树模型;解析失败返回 {@code null}
      */
     public static JsonNode readTree(String raw) {

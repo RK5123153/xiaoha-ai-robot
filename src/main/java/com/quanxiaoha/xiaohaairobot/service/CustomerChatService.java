@@ -73,19 +73,16 @@ public class CustomerChatService {
                用户点得开、看得见,才算真的答上了。
             """;
 
-    /** 知识库检索(advisor 内部用) */
     private final RagService ragService;
 
     /** 模型路由(把 ?model= 解析成 provider + 模型) */
     private final ChatModelRouter router;
 
-    /** SSE 配置 */
     private final SseProperties sseProps;
 
     /** 请求组装工厂 —— 「这一轮发给模型的请求长什么样」只有它说了算 */
     private final ChatPromptFactory promptFactory;
 
-    /** 客服配置(温度等) */
     private final CustomerServiceProperties properties;
 
     /** 重试配置(app.chat-retry.*)—— 厂商挂起这一轮时自动重试 */

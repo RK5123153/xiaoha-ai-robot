@@ -88,7 +88,7 @@ class ChatPromptFactoryTests {
         assertTrue(system.contains("Markdown"), "格式规则要保留 —— 前端渲染器依赖它:" + system);
     }
 
-    /** 一个只会回固定答案的模型(顺便断言「请求确实发出去了」) */
+    /** 一个只会回固定答案的模型 */
     private static ChatModel mockModel() {
         ChatModel model = mock(ChatModel.class);
         // ⚠️ ChatModel.getOptions() 是 default 方法,mock 不会真的去调它 → 必须显式给值,

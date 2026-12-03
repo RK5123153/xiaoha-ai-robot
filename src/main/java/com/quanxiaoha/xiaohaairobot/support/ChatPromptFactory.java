@@ -14,13 +14,9 @@ import java.util.List;
  * 请求组装工厂 —— 「这一轮要发给模型的完整请求长什么样」,只有这一处说了算。
  *
  * <p><b>为什么抽出来</b>:两条对话路径都要「历史 + 系统提示词 + 本轮提问 + 工具」这四样东西,
- * 以前各写一份:
- * <ul>
- *   <li>{@code /v2/ai/**}、{@code /mcp/ai/**} → {@code ChatSupport.spec()}</li>
- *   <li>{@code /chat/completion}(动态选模型) → {@code ChatCompletionService} 里内联的一段</li>
- * </ul>
- * 改一处忘了另一处,同一个问题走两个接口发给模型的请求就不一样了(项目自己的注释里
- * 写着「免得同一个问题走这个接口和走 /v2/ai 的日志格式不一样」—— 说的就是这件事)。
+ * 以前各写一份({@code /v2/ai/**}、{@code /mcp/ai/**} 走 {@code ChatSupport.spec()},
+ * {@code /chat/completion} 在 {@code ChatCompletionService} 里内联了一段)。
+ * 改一处忘了另一处,同一个问题走两个接口发给模型的请求就不一样了。
  *
  * <p>组装出来的 Prompt 顺序由 Spring AI 决定,固定是
  * <b>[system] + [历史] + [本轮提问]</b>(见 {@code DefaultChatClientUtils#toChatClientRequest}),
@@ -39,12 +35,12 @@ public class ChatPromptFactory {
     /**
      * 组装一次请求。
      *
-     * @param client     本次用的 ChatClient(默认模型 or 动态路由出来的那个)
-     * @param options    本次请求的采样参数(null = 用模型自带的默认参数)
-     * @param history    历史对话(记忆里存的只有干净的正文)
-     * @param systemRole 本次请求的系统角色(空 → 用全局默认身份)
-     * @param userMessage 本轮用户提问
-     * @param tools      要启用的工具(空 = 不启用,模型就是普通聊天)
+     * @param client      本次用的 ChatClient(默认模型 or 动态路由出来的那个)
+     * @param options     本次请求的采样参数(null = 用模型自带的默认参数)
+     * @param history     历史对话(记忆里存的只有干净的正文)
+     * @param systemRole  本次请求的系统角色(空 → 用全局默认身份)
+     * @param userMessage 本轮用户提问(拼成 user 消息)
+     * @param tools       要启用的工具(空 = 不启用,模型就是普通聊天)
      * @return 还没发出去的请求描述
      */
     public ChatClient.ChatClientRequestSpec build(ChatClient client, ChatOptions options,

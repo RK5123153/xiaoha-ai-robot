@@ -43,9 +43,9 @@ public class FeedbackRepository {
     }
 
     /**
-     * 追加一条反馈。
+     * 追加一条用户反馈(点赞 / 点踩)—— 往 JSONL 文件末尾加一行。
      *
-     * @param chatId    会话 ID
+     * @param chatId    会话 ID(反馈挂在哪个会话上)
      * @param turnIndex 第几轮的回答(从 1 开始)
      * @param rating    up | down
      */

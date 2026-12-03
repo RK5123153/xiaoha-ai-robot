@@ -29,7 +29,6 @@ import java.time.Instant;
 @TableName("t_file_chunk_info")
 public class FileChunkInfoDO {
 
-    /** 主键,数据库自增 */
     @TableId(type = IdType.AUTO)
     private Long id;
 
@@ -42,13 +41,11 @@ public class FileChunkInfoDO {
     /** 文件 MD5(冗余一份:同一份内容的历史会话也能靠它查出来) */
     private String fileMd5;
 
-    /** 分片序号(从 0 开始) */
     private Integer chunkNumber;
 
     /** 分片落盘的路径 —— 相对存储根目录 */
     private String chunkPath;
 
-    /** 分片大小(字节) */
     private Long chunkSize;
 
     /** 分片自身的 MD5(可选:用来校验传上来的这一片有没有损坏) */

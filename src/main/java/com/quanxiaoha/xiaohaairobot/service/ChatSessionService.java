@@ -19,13 +19,9 @@ import java.util.List;
 /**
  * 会话归档服务 —— 把每一轮对话写进 PostgreSQL({@code t_chat} + {@code t_chat_message})。
  *
- * <p><b>它和 Cassandra 的分工</b>:
- * <ul>
- *   <li>Cassandra(t_chat 的「上下文窗口」):只保留最近 N 条消息,每轮写一行窗口快照,
- *       靠 TTL 过期回收 —— 用来给模型当上下文,滚动窗口之外的历史<b>查不到</b>。</li>
- *   <li>PostgreSQL(本服务):<b>完整留档</b>,每轮消息都单独一行,永不自动回收 ——
- *       用来做「会话列表」「历史回看」「用量统计」。</li>
- * </ul>
+ * <p><b>它和 Cassandra 的分工</b>:Cassandra 是「上下文窗口」,只保留最近 N 条消息、靠 TTL 过期回收,
+ * 用来给模型当上下文,滚动窗口之外的历史<b>查不到</b>;PostgreSQL 是<b>完整留档</b>,
+ * 每轮消息单独一行、永不自动回收,用来做「会话列表」「历史回看」「用量统计」。
  * 两边不冲突:一个是「给模型看的近场」,一个是「给人看的全量」。
  *
  * <p>⚠️ <b>失败不能影响对话</b>:数据库挂了只该丢归档,不该让用户的对话报 500。
@@ -35,9 +31,7 @@ import java.util.List;
 @Service
 public class ChatSessionService {
 
-    /** 角色:用户提问 */
     public static final String ROLE_USER = "user";
-    /** 角色:助手回答 */
     public static final String ROLE_ASSISTANT = "assistant";
 
     /** 会话场景:普通聊天 —— 侧边栏「历史对话」列的就是这一类 */
@@ -94,7 +88,6 @@ public class ChatSessionService {
             this(model, totalTokens, false);
         }
 
-        /** 空的元信息 —— 拿不到模型名 / token 时用 */
         public static TurnMeta empty() {
             return new TurnMeta(null, null, false);
         }
@@ -112,12 +105,6 @@ public class ChatSessionService {
      * 归档一轮对话:会话头 + 两条消息(提问 + 回答)—— <b>不带思考链</b>。
      *
      * <p>没有推理模型的轮次走这个重载。
-     *
-     * @param chatUuid       会话 uuid(= 前端传的 chatId)
-     * @param userMessage    用户提问
-     * @param assistantAnswer 助手回答(失败时传空串)
-     * @param meta           模型名 / token 用量
-     * @param status         本轮状态(见 STATUS_* 常量)
      */
     public void record(String chatUuid, String userMessage, String assistantAnswer,
                        TurnMeta meta, String status) {
@@ -130,9 +117,7 @@ public class ChatSessionService {
  * <p>事务方法:用户提问和助手回答要么都写进去,要么都不写 —— 不能留「有提问没回答」的半截一轮。
  *
      * @param chatUuid       会话 uuid(= 前端传的 chatId)
-     * @param userMessage    用户提问
      * @param assistantAnswer 助手回答(失败时传空串)
-     * @param meta           模型名 / token 用量
      * @param status         本轮状态(见 STATUS_* 常量)
      * @param reasoning      思考链全文(没有推理模型时是 null)—— 存在回答那条消息上
      */
@@ -144,7 +129,6 @@ public class ChatSessionService {
         }
         String model = (meta == null) ? null : meta.model();
         int tokens = (meta == null || meta.totalTokens() == null) ? 0 : meta.totalTokens();
-        // 本轮有没有走联网搜索(请求参数,模型响应里没有)
         boolean webSearch = (meta != null) && meta.webSearch();
 
         ensureChatRow(chatUuid, userMessage, model);
@@ -180,9 +164,6 @@ public class ChatSessionService {
 
     /**
      * 新建一个会话 —— 只建「会话头」,还没有任何消息。
-     *
-     * @param uuid    会话 uuid(调用方生成)
-     * @param summary 会话摘要(首条提问的前若干字)
      */
     public void createSession(String uuid, String summary) {
         // ⚠️ model 列 NOT NULL,库里的默认值 'deepseek-chat' 是老默认值 —— 显式写配置的默认模型名
@@ -227,7 +208,6 @@ public class ChatSessionService {
                 .build());
     }
 
-    /** 摘要 = 首条提问的前若干字;提问是空的就留空(列可空) */
     private static String summaryOf(String userMessage) {
         String summary = StringUtil.truncate(userMessage, SUMMARY_MAX_LENGTH);
         return summary.isEmpty() ? null : summary;
@@ -237,8 +217,6 @@ public class ChatSessionService {
      * 列出最近更新的会话(未删除)—— 会话列表的第一页。
      *
      * <p>只列<b>普通聊天</b>(scene=chat)的会话:AI 客服那些是另一个场景,不该混在侧边栏里。
-     *
-     * @param limit 最多返回多少条
      */
     public List<ChatDO> listChats(int limit) {
         return chatMapper.listLatestChats(SCENE_CHAT, limit);
@@ -246,10 +224,6 @@ public class ChatSessionService {
 
     /**
      * 列出<b>比游标更早更新</b>的会话 —— 会话列表的下一页。
-     *
-     * @param cursorTime 游标的时间锚点
-     * @param cursorId   游标的次序锚点
-     * @param limit      最多返回多少条
      */
     public List<ChatDO> listChatsBefore(Instant cursorTime, long cursorId, int limit) {
         // ⚠️ 用 OffsetDateTime 而不是 Instant 传给 JDBC:pgjdbc 对 Instant 的处理各版本不一,
@@ -260,8 +234,6 @@ public class ChatSessionService {
 
     /**
      * 某个会话的完整消息历史(按时间顺序)。
-     *
-     * @param chatUuid 会话 uuid
      */
     public List<ChatMessageDO> listMessages(String chatUuid) {
         return messageMapper.listByChatUuid(chatUuid);
@@ -272,9 +244,6 @@ public class ChatSessionService {
      *
      * <p>⚠️ 返回的列表是<b>新的在前</b>(按发布时间倒序),要按「先问后答」展示的话
      * 得自己把<b>这一页</b>倒回来(见 {@code ChatServiceImpl})—— 整段历史倒过来没必要。
-     *
-     * @param chatUuid 会话 uuid
-     * @param limit    最多取多少条
      */
     public List<ChatMessageDO> listLatestMessages(String chatUuid, int limit) {
         return messageMapper.listLatest(chatUuid, limit);
@@ -282,11 +251,6 @@ public class ChatSessionService {
 
     /**
      * 取某个会话里<b>比游标更早</b>的若干条消息 —— 历史消息的下一页。
-     *
-     * @param chatUuid   会话 uuid
-     * @param cursorTime 游标的时间锚点
-     * @param cursorId   游标的次序锚点
-     * @param limit      最多取多少条
      */
     public List<ChatMessageDO> listMessagesBefore(String chatUuid, Instant cursorTime, long cursorId, int limit) {
         // 同上:用 OffsetDateTime 传给 JDBC(理由见 listChatsBefore)
@@ -301,7 +265,6 @@ public class ChatSessionService {
      * 不知道这个会话一共多少轮,而「第 k 轮」必须是从<b>会话开头</b>数起的
      * (反馈上报拿它当定位标识,见 {@code /v2/ai/feedback})。
      *
-     * @param chatUuid 会话 uuid
      * @return 轮数;会话不存在时是 0
      */
     public long countTurns(String chatUuid) {
@@ -317,8 +280,6 @@ public class ChatSessionService {
      * <p>⚠️ <b>软删的会话算「不存在」</b>:会话列表({@code POST /chat/list})本来就不显示软删的会话,
      * 详情/历史接口也得跟它一致 —— 否则前端从列表点进去是好的,直接拿旧链接访问却能读到内容。
      * 消息本身还留在库里(软删只标记会话头),但接口不往外露。
-     *
-     * @param chatUuid 会话 uuid
      */
     public boolean exists(String chatUuid) {
         if (chatUuid == null || chatUuid.isBlank()) {
@@ -333,8 +294,6 @@ public class ChatSessionService {
      * <p>⚠️ <b>软删的会话改不了</b>(SQL 里带了 {@code deleted = false}):
      * 软删的会话在侧边栏已经看不见了,改了也没地方显示。
      *
-     * @param id      会话主键
-     * @param summary 新的摘要(调用方负责截到列宽以内)
      * @return true = 改到了;false = 会话不存在或已被软删
      */
     public boolean renameSummary(long id, String summary) {
@@ -350,7 +309,6 @@ public class ChatSessionService {
      *   <li>彻底删除:物理删除,找不回来。</li>
      * </ul>
      *
-     * @param chatUuid 会话 uuid
      * @return true = 删掉了;false = 没有这个会话
      */
     public boolean hardDelete(String chatUuid) {
@@ -405,7 +363,6 @@ public class ChatSessionService {
      * <p>删哪几条:最后一条是 assistant → 连同它前面那条 user 一起删;
      * 最后一条不是 assistant(只有一条孤零零的提问)→ 只删它自己。
      *
-     * @param chatUuid 会话 uuid
      * @return 删掉的消息条数(0 = 本来就没有可删的)
      */
     @Transactional(rollbackFor = Exception.class)
@@ -479,7 +436,6 @@ public class ChatSessionService {
     /**
      * 软删一个会话(消息保留,靠外键级联删的是 t_chat 整行被删的情况)。
      *
-     * @param chatUuid 会话 uuid
      * @return true = 确实删掉了;false = 本来就不存在或已经删过
      */
     public boolean softDelete(String chatUuid) {

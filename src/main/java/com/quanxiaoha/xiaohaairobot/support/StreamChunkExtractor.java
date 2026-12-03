@@ -10,15 +10,10 @@ import java.util.Map;
  *
  * <p><b>为什么需要它(而不是一个静态方法)</b>:Spring AI 2.0.1 起,OpenAI 兼容协议
  * (DeepSeek / 百炼 等)的流式 {@code metadata["reasoningContent"]} 是<b>累积值</b> ——
- * 每一帧带的是「从流开始到这一帧为止的完整推理内容」,不是这一帧新产生的那一段。
- * 所以消费方必须记住「上次已经拿到多少」,才能把累积值换算成增量。
- * 这个「上次拿到多少」是<b>每条流各自一份</b>的状态,所以提取器是<b>有状态</b>的,
- * 每条流 new 一个。
- *
- * <pre>
- * 帧1: reasoningContent = "我在想"          → 增量 "我在想"
- * 帧2: reasoningContent = "我在想该答什么"   → 增量 "该答什么"   ← 不是整段!
- * </pre>
+ * 每一帧带的是「从流开始到这一帧为止的完整推理内容」,不是这一帧新产生的那一段
+ * (帧1「我在想」→ 增量「我在想」;帧2「我在想该答什么」→ 增量「该答什么」,不是整段)。
+ * 所以消费方必须记住「上次已经拿到多少」,才能把累积值换算成增量;
+ * 这个「上次拿到多少」是<b>每条流各自一份</b>的状态,所以提取器是<b>有状态</b>的,每条流 new 一个。
  *
  * <p>⚠️ <b>不做这层换算会怎样</b>:前端会收到 N 份「我在想该答什么」(第 N 帧带的是全文),
  * 看起来像模型在反复重说同一段话;日志里的思考链长度也会按 N² 膨胀。
@@ -37,7 +32,8 @@ import java.util.Map;
  *   <li><b>Anthropic</b>(MiniMax 走这条):思考链<b>不在 {@code getText()} 里</b> ——
  *       流式过程中每个思考分片的 {@code getText()} 都是 null(只有 {@code metadata["thinking"]=true}
  *       这个标记),整条思考链是在<b>最后一帧</b>才以 {@code metadata["anthropicThinkingContents"]}
- *       交出来的。所以这条路的思考链是<b>整段</b>的,拿不到增量;</li>
+ *       交出来的。所以这条路的思考链是<b>整段</b>的,拿不到增量 —— 之前按「思考文本在 getText() 里」
+ *       去读,读到的永远是空串,思考链就这么整段丢了(前端一个 thinking 事件都收不到);</li>
  *   <li><b>OpenAI</b>(DeepSeek / 百炼 等):思考文本在 {@code metadata["reasoningContent"]},
  *       是<b>累积值</b>,要换算成增量。</li>
  * </ul>
@@ -61,7 +57,6 @@ public final class StreamChunkExtractor {
     /**
      * 从一帧模型响应里抽出正文增量和思考链增量。
      *
-     * @param cr 模型响应(这一帧)
      * @return 分片;<b>不会返回 null</b> —— 空帧返回一个「什么都没有」的分片,由调用方判断要不要跳过
      */
     public ChatContentSupport.StreamChunk extract(ChatResponse cr) {
@@ -78,12 +73,7 @@ public final class StreamChunkExtractor {
         String text = output.getText();
         String reasoning = "";
 
-        // —— 情况 1:Anthropic 协议(MiniMax 走这条)——
-        //    ⚠️ 思考链**不在 getText() 里**:实测(2026-11-28,Spring AI 2.0.1 + MiniMax)
-        //    流式过程中每个思考分片的 getText() 都是 null,只有 metadata["thinking"]=true;
-        //    整条思考链是在**最后一帧**才以 metadata["anthropicThinkingContents"] 交出来的。
-        //    所以这条路的思考链是「整段」,不是增量 —— 之前按「思考文本在 content 里」去读
-        //    getText(),读到的永远是空串,思考链就这么整段丢了(前端一个 thinking 事件都收不到)。
+        // —— 情况 1:Anthropic 协议(MiniMax 走这条):思考链整段在最后一帧,不在 getText() 里(见类头)——
         String anthropicThinking = ChatContentSupport.extractAnthropicThinking(metadata);
         if (anthropicThinking != null) {
             reasoning = anthropicThinking;
@@ -113,8 +103,6 @@ public final class StreamChunkExtractor {
      * 这次流里已经下发的思考链全文。
      *
      * <p>用于落库(前端刷新页面后还能看到当时思考过程)。
-     *
-     * @return 思考链全文;没有则空串
      */
     public String fullReasoning() {
         return fullReasoning.toString();
@@ -131,7 +119,6 @@ public final class StreamChunkExtractor {
      * <p>所以这里比的是<b>前缀</b>:新值是旧值的前缀 → 是同一段推理在长大,取新增部分;
      * 不是前缀 → 是换了一段(新一轮),整段都算新增。
      *
-     * @param accumulated 这一帧带的累积值
      * @return 这一帧新增的思考链;没有新增则空串
      */
     private String reasoningDelta(String accumulated) {
@@ -152,7 +139,6 @@ public final class StreamChunkExtractor {
         return accumulated;
     }
 
-    /** metadata 里的 thinking 标记是不是「这段是思考链」 */
     private static boolean isThinking(Map<String, Object> metadata) {
         Object flag = metadata.get(ChatContentSupport.THINKING);
         return Boolean.TRUE.equals(flag) || "true".equalsIgnoreCase(String.valueOf(flag));

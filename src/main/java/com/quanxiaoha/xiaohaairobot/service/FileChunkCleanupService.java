@@ -16,14 +16,14 @@ import java.util.Set;
 /**
  * 过期上传会话的清理 —— 把没人管的碎片回收掉。
  *
- * <p>⚠️ <b>为什么非清理不可</b>:表上有唯一索引
- * {@code uk_file_storage_active_md5}(同一个 (文件 MD5, 知识库) 只允许一条<b>活跃</b>会话,
- * 活跃 = 状态在「上传中 / 待处理」里)。一个传了一半就再也没回来的会话会一直占着这个位置 ——
- * 用户过两天想重传同一份文件,后端建不出新会话(直接撞唯一索引),整个上传流程卡死。
+ * <p>⚠️ <b>为什么非清理不可</b>:表上有唯一索引 {@code uk_file_storage_active_md5}
+ * (同一个 (文件 MD5, 知识库) 只允许一条<b>活跃</b>会话,活跃 = 状态在「上传中 / 待处理」里)。
+ * 一个传了一半就再也没回来的会话会一直占着这个位置 —— 用户过两天想重传同一份文件,
+ * 后端建不出新会话(直接撞唯一索引),整个上传流程卡死。
  *
- * <p>⚠️ <b>过期的标准是 {@code expire_time},不是「多久没动静」</b>:
- * 每次传片都会把过期时间往后推(见 {@code AiCustomerServiceFileStorageMapper#extendExpire}),
- * 所以「正在传的东西」不会被动到;真正被清掉的是「传了一半、然后人就没影了」的。
+ * <p>⚠️ <b>过期的标准是 {@code expire_time},不是「多久没动静」</b>:每次传片都会把过期时间
+ * 往后推(见 {@code AiCustomerServiceFileStorageMapper#extendExpire}),所以「正在传的东西」
+ * 不会被动到;真正被清掉的是「传了一半、然后人就没影了」的。
  *
  * <p>⚠️ <b>清理只删碎片,不碰知识库里的文件</b>:会话只是「一次上传」的痕迹,
  * 合并成功后知识库里的文件记录是另一张表的事(靠 {@code md_storage_id} 关联)。
@@ -35,13 +35,10 @@ public class FileChunkCleanupService {
     /** 一轮最多清理几个会话 —— 别一次扫太多,把磁盘 IO 打满 */
     private static final int CLEANUP_BATCH_SIZE = 100;
 
-    /** 上传会话 Mapper */
     private final AiCustomerServiceFileStorageMapper fileStorageMapper;
 
-    /** 分片信息 Mapper */
     private final FileChunkInfoMapper chunkInfoMapper;
 
-    /** 分片落盘仓库 */
     private final FileChunkStore chunkStore;
 
     /**
@@ -67,8 +64,7 @@ public class FileChunkCleanupService {
      * 定时清理:过期的会话 + 没人要的孤儿分片目录。
      *
      * <p>⚠️ <b>失败只记 WARN,不往外抛</b>:定时任务抛异常会被 Spring 记成一次任务失败,
-     * 后面的调度还继续,但日志里会是一堆看不懂的堆栈。清理本来就是尽力而为的活 ——
-     * 这一轮没清掉,下一轮还在。
+     * 日志里会是一堆看不懂的堆栈。清理本来就是尽力而为的活 —— 这一轮没清掉,下一轮还在。
      */
     @Scheduled(fixedDelayString = "${app.customer-service.chunk-cleanup-interval-ms:600000}",
             initialDelayString = "${app.customer-service.chunk-cleanup-interval-ms:600000}")
@@ -95,7 +91,6 @@ public class FileChunkCleanupService {
      * 清理过期的上传会话 —— 删分片文件 + 分片记录 + 会话行。
      *
      * @param limit 一轮最多清几个
-     * @return 清掉了几个
      */
     public int cleanupExpired(int limit) {
         List<AiCustomerServiceFileStorageDO> expired = fileStorageMapper.selectExpired(limit);
@@ -130,19 +125,16 @@ public class FileChunkCleanupService {
      * 目录名就是 upload_id,拿它跟库里「还活着的会话」对一下,对不上的就是孤儿。
      * 合并完成的会话(status=已完成)、已过期的会话,它们的目录都是垃圾 —— 一并清掉。
      *
-     * <p>⚠️ <b>「最近动过的目录」先放过</b>:会话行是在事务里写的,分片文件是在事务提交<b>之前</b>
-     * 落盘的 —— 那一刻目录已经存在、行还没提交,扫目录的时候查不到这行,会被误判成孤儿。
-     * 用目录的修改时间兜一道:最近被动过的目录等下一轮再说。
+     * <p>⚠️ <b>「最近动过的目录」先放过</b>:用目录的修改时间兜一道(宽限期为什么要有,
+     * 见 {@code orphanGraceMillis} 字段的注释)。
      *
      * @param graceMillis 宽限期:最近这么长时间内被动过的目录不动(毫秒)
-     * @return 清掉了几个
      */
     public int cleanupOrphanDirs(long graceMillis) {
         Set<String> live = new HashSet<>(fileStorageMapper.selectLiveUploadIds());
         int removed = 0;
         for (String uploadId : chunkStore.listSessionIds()) {
             if (live.contains(uploadId)) {
-                // 库里还有活着的会话背书它 —— 别动
                 continue;
             }
             long modified = chunkStore.lastModified(uploadId);

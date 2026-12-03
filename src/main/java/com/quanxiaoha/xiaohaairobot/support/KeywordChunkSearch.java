@@ -30,24 +30,21 @@ import java.util.Map;
  * ({@code ERR_0x8007}),{@code LIKE '%ERR_0x8007%'} 就会把 {@code _} 当成「任意一个字符」,
  * 匹配出一堆不相干的块。{@code strpos} 是纯粹的子串查找,没有通配符这回事。
  *
- * <p>⚠️ <b>没给内容列建索引</b>:这是个取舍。知识库通常就几百上千块,
- * 全表扫一遍(strpos)也就几毫秒;而建 trigram 索引要装 {@code pg_trgm} 扩展
- * (生产库的账号未必有建扩展的权限)。真到了几万块再回头加索引也不迟。
+ * <p>⚠️ <b>没给内容列建索引</b>:这是个取舍 —— 知识库通常就几百上千块,全表扫一遍(strpos)
+ * 也就几毫秒;而建 trigram 索引要装 {@code pg_trgm} 扩展(生产库的账号未必有建扩展的权限)。
+ * 真到了几万块再回头加索引也不迟。
  */
 @Component
 @Slf4j
 public class KeywordChunkSearch {
 
-    /** 数据库访问(向量表 + 文件表) */
     private final JdbcTemplate jdbcTemplate;
 
-    /** 向量表名(和应用配置一致) */
     private final String tableName;
 
     /**
-     * @param dataSource 数据源
-     * @param tableName  向量表名 —— 取 {@code spring.ai.vectorstore.pgvector.table-name}
-     *                   (测试用的是**测试专用表**,不能碰生产表)
+     * @param tableName 向量表名 —— 取 {@code spring.ai.vectorstore.pgvector.table-name}
+     *                  (测试用的是**测试专用表**,不能碰生产表)
      */
     public KeywordChunkSearch(DataSource dataSource,
                               @org.springframework.beans.factory.annotation.Value(
@@ -61,9 +58,6 @@ public class KeywordChunkSearch {
      *
      * <p>⚠️ 配置里的值不是「用户输入」,但它会被原样拼进 SQL ——
      * 拼之前先验一遍,免得谁手滑把配置写成 {@code t_vector_store; DROP TABLE ...}。
-     *
-     * @param tableName 配置里的表名
-     * @return 校验过的表名;不合法就退回默认表
      */
     private static String safeTableName(String tableName) {
         if (tableName == null || !tableName.matches("[A-Za-z0-9_]+")) {
@@ -81,9 +75,9 @@ public class KeywordChunkSearch {
      * 这个口径必须和向量路、ES 路一字不差(见 {@code RagService#kbFilter}、
      * {@code EsChunkServiceImpl#buildSearchRequest})。
      *
-     * @param terms    关键词(见 {@link PreciseTermSupport#extract(String)})
-     * @param kbId     知识库 ID;null = 查全部
-     * @param limit    最多返回几条
+     * @param terms 关键词(见 {@link PreciseTermSupport#extract(String)})
+     * @param kbId  知识库 ID;null = 查全部
+     * @param limit 这一路最多捞几条
      * @return 命中的知识块(按「命中关键词多的排前面」排序);没有就是空列表
      */
     public List<Document> search(List<String> terms, Long kbId, int limit) {
@@ -91,7 +85,6 @@ public class KeywordChunkSearch {
             return List.of();
         }
 
-        // WHERE 里的条件:内容里包含任意一个关键词
         StringBuilder where = new StringBuilder();
         for (String term : terms) {
             if (where.length() > 0) {
@@ -156,7 +149,6 @@ public class KeywordChunkSearch {
         return sorted;
     }
 
-    /** 块里命中了几个关键词 */
     private static int matchedTerms(Document document, List<String> terms) {
         String content = document.getText();
         if (content == null) {

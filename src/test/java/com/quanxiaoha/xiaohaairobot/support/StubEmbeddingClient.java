@@ -20,10 +20,8 @@ import java.util.List;
  */
 public class StubEmbeddingClient implements EmbeddingClient {
 
-    /** 向量维度 */
     private final int dimensions;
 
-    /** 故意抛异常时用 */
     private final boolean fail;
 
     public StubEmbeddingClient(int dimensions) {

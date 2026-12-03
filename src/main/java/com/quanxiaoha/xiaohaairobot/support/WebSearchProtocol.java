@@ -24,16 +24,12 @@ public interface WebSearchProtocol {
 
     /**
      * 这个策略管得了这组选项吗 —— 决定这次请求由谁来处理。
-     *
-     * @param options 本次请求生效中的选项
      */
     boolean supports(ChatOptions options);
 
     /**
      * 请求侧:把联网搜索开关落到选项上。
      *
-     * @param options 本次请求生效中的选项
-     * @param cfg     该 provider 的联网搜索配置
      * @return 落好开关的选项(其余参数原样保留)
      */
     ChatOptions enable(ChatOptions options, WebSearchConfig cfg);
@@ -45,7 +41,6 @@ public interface WebSearchProtocol {
      * 而且往往挂在一个「没有正文」的 chunk 上(那个 chunk 会被正文过滤器丢掉),
      * 所以要在丢之前捞。
      *
-     * @param response 模型响应
      * @return 来源列表(这次没联网 / 厂商没回来源 → 空列表)
      */
     List<ChatSource> sourcesOf(ChatResponse response);

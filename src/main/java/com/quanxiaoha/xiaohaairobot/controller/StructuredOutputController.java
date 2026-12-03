@@ -173,10 +173,10 @@ public class StructuredOutputController {
      * 结构化输出的完整流程(四个接口共用):路由到 ChatModel → 把转换器的 {@code getFormat()} 当成变量填进提示词
      * → 调模型取<b>最后一个</b> Generation(正文,不是思考草稿)→ 转换 → 业务校验。
      *
-     * @param model     模型标识(空 = 默认模型)
+     * @param model     模型标识(别名或模型 ID;决定路由到哪个 ChatModel)
      * @param template  用户提示词模板,必须含 {@code {format}} 占位符
      * @param variables 模板变量(不含 format,这里会自动补上)
-     * @param converter 结构化输出转换器
+     * @param converter 结构化转换器(把模型吐出来的 JSON 文本转成目标类型)
      * @param validator 业务校验:返回 null = 通过,返回字符串 = 不通过的原因
      */
     private <T> T askForStructure(String model,
@@ -200,7 +200,6 @@ public class StructuredOutputController {
 
         ChatResponse response = chatModel.call(prompt);
         StreamAnswerLogger.logComplete(response);
-        // ⚠️ 取最后一个 Generation:开着思考链时,第一个是思考草稿,拿去 parse JSON 必然失败
         String raw = ChatContentSupport.extractAnswer(response);
         if (raw.isBlank()) {
             String reason = ChatContentSupport.extractFinishReason(response);

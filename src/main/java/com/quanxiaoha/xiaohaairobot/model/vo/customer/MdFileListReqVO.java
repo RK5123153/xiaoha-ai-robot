@@ -39,7 +39,7 @@ public class MdFileListReqVO extends BasePageQuery {
      * 文件名称 —— <b>模糊查询</b>(子串);null / 空 = 不过滤。
      *
      * <p>⚠️ 前端传的是「运营记得的那几个字」,不是完整文件名 —— 所以是子串匹配,
-     * 而且**大小写不敏感**:运营记的可能是「faq.MD」。
+     * 而且<b>大小写不敏感</b>:运营记的可能是「faq.MD」。
      */
     private String fileName;
 

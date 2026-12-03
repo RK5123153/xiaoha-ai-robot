@@ -69,7 +69,6 @@ public class ManualMemoryController {
      *
      * <p>⚠️ 第 4 步在<b>模型调用成功之后</b>才做:调失败就什么都不写,避免历史里留下一个「问了一半」的提问。
      *
-     * @param message 本轮用户提问
      * @param chatId  对话唯一标识 —— 相同 chatId 共享历史,不同 chatId 互不干扰
      * @param system  系统角色(可选):不传用全局默认身份;只对本次请求生效,不进历史
      * @param model   模型标识(可选),与 /ai/** 同一套路由规则
@@ -90,10 +89,8 @@ public class ManualMemoryController {
 
         StreamAnswerLogger.logComplete(response);
 
-        // ⚠️ 取正文要用「最后一个 Generation」,不是 getResult()(那是思考草稿)
         String answer = ChatContentSupport.requireAnswer(response);
 
-        // 调通了才写回:用户提问 + 助手正文,成对存
         memoryStore.appendTurn(chatId, message, answer);
         return answer;
     }
@@ -142,9 +139,6 @@ public class ManualMemoryController {
     // ────────────────────────── 记忆仓库的「可视化」 ──────────────────────────
     // 做成接口,不用打断点也能看历史。
 
-    /**
-     * 全部会话的概览。
-     */
     @GetMapping("/chats")
     public List<Map<String, Object>> chats() {
         List<Map<String, Object>> out = new ArrayList<>();
@@ -160,7 +154,7 @@ public class ManualMemoryController {
     }
 
     /**
-     * 查看某个会话的完整聊天记录 —— 每条消息带角色和类型,顺序就是发送顺序:[u1,a1,u2,a2,…]。
+     * 每条消息带角色和类型,顺序就是发送顺序:[u1,a1,u2,a2,…]。
      */
     @GetMapping("/chats/{chatId}")
     public List<Map<String, Object>> chatHistory(@PathVariable String chatId) {

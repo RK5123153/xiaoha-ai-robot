@@ -69,10 +69,6 @@ public class ChatServiceImpl implements ChatService {
 
     /**
      * 查询对话的历史消息(游标分页)。
-     *
-     * <p>处理链路:解游标 → 查一页(多取一条判断还有没有) → 本页摆正 → DO 转 VO → 套响应信封。
-     *
-     * @param req 入参(对话 ID + 每页条数 + 游标)
      */
     @Override
     public ChatMessagePageRspVO findChatHistoryMessages(FindChatHistoryMessageReqVO req) {
@@ -88,7 +84,6 @@ public class ChatServiceImpl implements ChatService {
             throw new BizException(ResponseCodeEnum.CHAT_NOT_FOUND, HttpStatus.NOT_FOUND);
         }
 
-        // 游标:没传 = 拿最新的一页;传了 = 拿比它更早的一页
         CursorUtil.Anchor anchor = decodeCursor(req.getCursor());
 
         // ⚠️ 多取一条:多出来的那条说明「还有更早的」,不用再查一次 COUNT
@@ -111,7 +106,6 @@ public class ChatServiceImpl implements ChatService {
                 .map(FindChatHistoryMessageRspVO::of)
                 .toList();
 
-        // 下一游标 = 本页<b>最老</b>的那一条(rows 是倒序,最后一条就是它)
         // ⚠️ 锚点必须是「这一行的 (create_time, id)」:下一页要的是「严格比它早」的,
         //    差一个 id 就会漏掉同一时刻的兄弟消息(同一轮问答的两条时间戳完全相同)。
         String nextCursor = null;
@@ -153,10 +147,8 @@ public class ChatServiceImpl implements ChatService {
      * <p>⚠️ <b>会话列表的排序键是「可变的」</b>(update_time):用户跟某个会话聊完一轮,
      * 那个会话就会跳到列表最前面。这是业务本身要的(最近聊的排最前),
      * 但也意味着「翻页过程中列表会变」:正在往下翻的时候某个会话被更新了,
-     * 它会从游标前面挪走,这一趟翻页就看不到它了 —— 它出现在列表最前面,这是对的。
+     * 它会从游标前面挪走,这一趟翻页就看不到它 —— 它出现在列表最前面,这是对的。
      * 消息历史那边不存在这个问题(消息只追加,不改时间)。
-     *
-     * @param req 入参(每页条数 + 游标)
      */
     @Override
     public CursorResponse<FindChatListRspVO> findChatList(FindChatListReqVO req) {
@@ -165,7 +157,6 @@ public class ChatServiceImpl implements ChatService {
         int size = query.sizeOrDefault();
         CursorUtil.Anchor anchor = decodeCursor(query.getCursor());
 
-        // 同上:多取一条,多出来的那条说明「还有更早的」,不用再查一次 COUNT
         int limit = size + 1;
         List<ChatDO> chats = (anchor == null)
                 ? sessionService.listChats(limit)
@@ -178,7 +169,6 @@ public class ChatServiceImpl implements ChatService {
 
         List<FindChatListRspVO> vos = chats.stream().map(FindChatListRspVO::of).toList();
 
-        // 下一游标 = 本页<b>最旧</b>的那一个(列表按更新时间倒序,最后一个就是它)
         String nextCursor = null;
         if (hasMore) {
             ChatDO oldest = chats.get(chats.size() - 1);
@@ -192,10 +182,6 @@ public class ChatServiceImpl implements ChatService {
 
     /**
      * 重命名对话摘要 —— 用户在左侧边栏给会话改标题。
-     *
-     * <p><b>三步</b>:截断摘要(列宽以内) → 改库 → 回带实际入库的值。
-     *
-     * @param req 入参(会话 ID + 新摘要)
      */
     @Override
     public RenameChatRspVO renameChatSummary(RenameChatReqVO req) {
@@ -230,10 +216,7 @@ public class ChatServiceImpl implements ChatService {
      * 删除对话 —— 用户在左侧边栏把某个会话删掉。
      *
      * <p><b>删两处</b>:PostgreSQL 的会话头 + 消息(靠外键级联)、Cassandra 的记忆窗口。
-     * 只删前者的话,模型下一轮还看得见这个对话的内容,{@code GET /v2/ai/chats/{uuid}} 也照样能读出来 ——
-     * 那不叫删除。
-     *
-     * @param req 入参(会话 UUID)
+     * 只删前者的话,{@code GET /v2/ai/chats/{uuid}} 也照样能读出来 —— 那不叫删除。
      */
     @Override
     public DeleteChatRspVO deleteChat(DeleteChatReqVO req) {
@@ -274,8 +257,6 @@ public class ChatServiceImpl implements ChatService {
      * <p>⚠️ <b>顺序:先记忆窗口、后归档</b>。反过来(先归档)的话,
      * 万一记忆窗口那步失败,用户眼前的历史里那轮<b>已经被抹掉</b>了 ——
      * 看得见的数据丢了,比「多留一轮」严重得多。
-     *
-     * @param uuid 会话 UUID
      */
     @Override
     public RollbackTurnRspVO rollbackLastTurn(String uuid) {

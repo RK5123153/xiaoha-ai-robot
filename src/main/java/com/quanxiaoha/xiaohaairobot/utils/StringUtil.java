@@ -8,7 +8,6 @@ package com.quanxiaoha.xiaohaairobot.utils;
  */
 public final class StringUtil {
 
-    /** 截断了就补这个省略号 */
     public static final String ELLIPSIS = "…";
 
     private StringUtil() {
@@ -23,7 +22,7 @@ public final class StringUtil {
      * <p>用 {@code strip()} 而不是 {@code trim()}:{@code trim()} 只认 ASCII 空白,
      * 全角空格(U+3000)去不掉,摘要开头会留一个空格。
      *
-     * @param text      原文(可以是 null)
+     * @param text      要截断的原文(null 或空白按空串处理)
      * @param maxLength 最多保留多少字(小于等于 0 时返回空串)
      * @return 摘要文本;原文为空时返回空串(不会是 null)
      */

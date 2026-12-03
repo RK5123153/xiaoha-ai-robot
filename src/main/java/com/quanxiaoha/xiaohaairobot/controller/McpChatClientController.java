@@ -41,7 +41,6 @@ public class McpChatClientController {
     /**
      * 流式对话:SSE 输出(和 /v2/ai/generateStream 协议一致)。
      *
-     * @param message 问什么
      * @param chatId  会话 ID(上下文按它存)
      * @param system  临时换角色(可选)
      * @param tools   额外点名工具(可选):默认全开 MCP 工具,这里可以再指定
@@ -56,9 +55,6 @@ public class McpChatClientController {
         return chatSupport.stream(history, system, message, resolveTools(tools), chatId);
     }
 
-    /**
-     * 同步对话:一次性返回正文。
-     */
     @GetMapping("/generate")
     public String generate(
             @RequestParam(value = "message", defaultValue = "现在是什么模型") String message,

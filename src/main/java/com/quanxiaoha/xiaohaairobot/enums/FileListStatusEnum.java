@@ -12,14 +12,7 @@ import lombok.Getter;
  *    同一个数字指两种意思(0 在前者是「待处理」,在后者是「上传中」)——
  *    前端每判一次状态都得先问一句「这行是哪来的」,判错就是显示错的标签、
  *    甚至删错东西(把待处理的文件当上传中删了)。
- * 这里定一套<b>列表专用</b>的状态码,两种行都换算成它:
- * <pre>
- *   0 上传中   —— 上传会话:分片还在传 / 片齐了还没合并
- *   1 待处理   —— 知识库文件:刚落库,等着切分
- *   2 向量化中 —— 知识库文件:正在切分 + 调 embedding
- *   3 已完成   —— 知识库文件:切分和向量化都成功了
- *   4 失败     —— 两边都可能有(向量化失败 / 合并校验失败)
- * </pre>
+ * 这里定一套<b>列表专用</b>的状态码,两种行都换算成它(每个码值对应哪种行,见下面各枚举项的说明)。
  *
  * <p>⚠️ <b>这套码只用于接口出入参,和数据库里的码值不是一回事</b>:
  *    知识库文件的状态码是 0-3(见 {@link AiCustomerServiceMdStatusEnum}),
@@ -44,16 +37,13 @@ public enum FileListStatusEnum {
     /** 失败 —— 知识库文件(向量化失败)或上传会话(合并校验失败) */
     FAILED(4, "失败");
 
-    /** 状态码 */
     private final Integer code;
 
-    /** 中文说明 */
     private final String description;
 
     /**
      * 按码值找枚举 —— 读列表时用。
      *
-     * @param code 状态码
      * @return 对应的枚举;认不出来返回 null
      */
     public static FileListStatusEnum of(Integer code) {

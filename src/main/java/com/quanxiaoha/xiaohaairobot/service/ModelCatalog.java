@@ -20,8 +20,7 @@ public interface ModelCatalog {
      * <p>⚠️ 只给「启用」的:停用的模型不该还能被调起来。
      *
      * <p>之所以给整份清单而不是「按名字查一行」:调用方要按<b>两个</b>字段找
-     * (模型 ID {@code code} 和展示名 {@code name}),给整份清单让调用方自己挑,
-     * 就不用在接口上开两个几乎一样的查法。
+     * (模型 ID {@code code} 和展示名 {@code name}),给整份清单就不用在接口上开两个查法。
      */
     List<AiModelDO> listEnabled();
 }

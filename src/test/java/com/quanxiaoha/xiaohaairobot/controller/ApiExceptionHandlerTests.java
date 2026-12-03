@@ -30,7 +30,6 @@ class ApiExceptionHandlerTests {
 
     private final ApiExceptionHandler handler = new ApiExceptionHandler();
 
-    /** 造一个只会被问 method / requestURI 的请求 */
     private HttpServletRequest request() {
         HttpServletRequest request = mock(HttpServletRequest.class);
         when(request.getMethod()).thenReturn("GET");
@@ -101,7 +100,6 @@ class ApiExceptionHandlerTests {
     @Test
     @DisplayName("参数校验异常 → 400 + 字段级说明 + 参数错误码")
     void methodArgumentNotValid() throws NoSuchMethodException {
-        // 造一个 @RequestBody 上的校验失败:字段 email 不合法
         MethodParameter parameter = new MethodParameter(
                 ApiExceptionHandlerTests.class.getDeclaredMethod("sample", Sample.class), 0);
         Sample target = new Sample();

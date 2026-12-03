@@ -29,10 +29,8 @@ import java.util.List;
 @EqualsAndHashCode(callSuper = true)
 public class CursorResponse<T> extends Response<List<T>> {
 
-    /** 本页条数 */
     private int size;
 
-    /** 还有没有更早的数据 */
     private boolean hasMore;
 
     /** 下一页的游标(拿它再请求一次就是更早的一页);{@code hasMore=false} 时为 null */
@@ -40,11 +38,6 @@ public class CursorResponse<T> extends Response<List<T>> {
 
     /**
      * 成功响应。
-     *
-     * @param data       本页数据
-     * @param size       本页条数
-     * @param hasMore    还有没有更早的数据
-     * @param nextCursor 下一页游标
      */
     public static <T> CursorResponse<T> of(List<T> data, int size, boolean hasMore, String nextCursor) {
         CursorResponse<T> response = new CursorResponse<>();

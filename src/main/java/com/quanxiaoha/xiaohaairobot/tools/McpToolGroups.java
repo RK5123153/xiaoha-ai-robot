@@ -62,7 +62,7 @@ public class McpToolGroups {
      * @param name       分组短名(= MCP 连接名),{@code ?tools=} 里用它
      * @param label      中文标签(前端按钮上显示)
      * @param serverName MCP Server 自报的名字(排查问题时对着日志看)
-     * @param toolNames  该服务器提供的工具名
+     * @param toolNames  这一组里的工具名清单(按名字精确点名时用它)
      * @param provider   工具提供者(把它交给 ChatClient,这一组工具就都发给模型)
      */
     public record Group(String name,
@@ -78,7 +78,6 @@ public class McpToolGroups {
     /** key = 单个工具名 → 它属于哪个组(支持 {@code ?tools=getQQInfo} 这种精确点名) */
     private final Map<String, Group> toolOwner = new LinkedHashMap<>();
 
-    /** key = 单个工具名 → 工具本身 */
     private final Map<String, ToolCallback> toolCallbacks = new LinkedHashMap<>();
 
     /**
@@ -115,9 +114,6 @@ public class McpToolGroups {
 
     /**
      * 包内构造:给定分组 + 「连上了但不能用」的分组(给单测用)。
-     *
-     * @param preset  可用的分组
-     * @param skipped 不可用的分组(名字 → 原因)
      */
     McpToolGroups(Map<String, Group> preset, Map<String, String> skipped) {
         this(preset);
@@ -127,9 +123,11 @@ public class McpToolGroups {
     /**
      * 真正的构造逻辑(测试里可以直接传 clients 列表)。
      *
-     * @param clients   已连接上的 MCP 客户端(每个对应一个 MCP Server)
-     * @param generator 工具名生成器(共享同一个,见下面 ⚠️)
-     * @param props     配置(取 MCP 服务器的中文标签)
+     * @param clients       已连接上的 MCP 客户端(每个对应一个 MCP Server)
+     * @param generator     工具名生成器(共享同一个,见下面 ⚠️)
+     * @param props         配置(取 MCP 服务器的中文标签)
+     * @param imageUrlGuard 图片地址体检(给每个工具套一层;可为 null)
+     * @param mcpProps      MCP 相关配置(判哪些连接依赖 PAT)
      */
     McpToolGroups(List<McpSyncClient> clients, McpToolNamePrefixGenerator generator, ToolProperties props,
                   ToolResultGuard imageUrlGuard, McpProperties mcpProps) {
@@ -203,7 +201,6 @@ public class McpToolGroups {
                     log.info("[mcp] '{}' 已屏蔽 {} 类工具(前缀:{})", connName, deny.size(), String.join(", ", deny));
                 }
             } catch (Exception e) {
-                // 这个 Server 不可用 → 只跳过它这一组,其余分组照常
                 log.warn("[mcp] MCP Server '{}' 不可用,已跳过这一组工具: {}", connName, e.getMessage());
                 log.debug("[mcp] MCP Server '{}' 失败详情", connName, e);
             }
@@ -220,7 +217,7 @@ public class McpToolGroups {
      *    SDK 自己的全局超时才返回。那段时间后端一个字节都不往 SSE 发,
      *    用户那边看着就是「页面卡死了」(实测:高德天气挂一次 = 100 秒静默)。
      *
-     * @param callback       原始工具回调
+     * @param callback       原始的工具回调(超时 / 体检 / 预算三层套在它外面)
      * @param guard          图片地址体检(可为 null)
      * @param timeoutMillis  单次调用超时(毫秒);<=0 = 不限制
      */
@@ -258,7 +255,6 @@ public class McpToolGroups {
         };
     }
 
-    /** 体检(没有体检器就原样返回) */
     private static String repair(ToolResultGuard guard, String raw) {
         return (guard == null) ? raw : guard.repair(raw);
     }
@@ -272,7 +268,7 @@ public class McpToolGroups {
      *
      * @param toolName      工具名(给模型看的提示里要用)
      * @param timeoutMillis 超时(毫秒);<=0 = 不限制
-     * @param call          真正的调用
+     * @param call          真正去调工具的那一步(超时后直接放弃,不再执行)
      * @return 工具返回的文本;超时时返回一句「别再试了,直接作答」的话给模型
      */
     static String callWithTimeout(String toolName, long timeoutMillis, Supplier<String> call) {
@@ -310,7 +306,7 @@ public class McpToolGroups {
      * 这个分组单次工具调用的超时(毫秒)。
      *
      * @param connName MCP 连接名(= 分组名)
-     * @param props    工具配置
+     * @param props    工具配置(按连接名取这一组的超时;没配就用默认值)
      * @return 超时毫秒;0 = 不限制
      */
     private static long callTimeoutOf(String connName, ToolProperties props) {
@@ -328,7 +324,6 @@ public class McpToolGroups {
         return s == null || s.isBlank();
     }
 
-    /** 工具名命中黑名单前缀了吗 */
     private static boolean isDenied(String toolName, List<String> denyPrefixes) {
         for (String prefix : denyPrefixes) {
             if (prefix != null && !prefix.isBlank() && toolName.startsWith(prefix.trim())) {
@@ -338,12 +333,10 @@ public class McpToolGroups {
         return false;
     }
 
-    /** 所有分组(短名 → 组) */
     public Map<String, Group> groups() {
         return Collections.unmodifiableMap(groups);
     }
 
-    /** 所有分组短名 */
     public List<String> groupNames() {
         return List.copyOf(groups.keySet());
     }
@@ -358,12 +351,10 @@ public class McpToolGroups {
         return Collections.unmodifiableMap(skipped);
     }
 
-    /** 按短名取分组;没有返回 null */
     public Group group(String name) {
         return groups.get(name);
     }
 
-    /** 精确点名一个 MCP 工具;不属于任何分组返回 null */
     public ToolCallback toolCallback(String toolName) {
         return toolCallbacks.get(toolName);
     }

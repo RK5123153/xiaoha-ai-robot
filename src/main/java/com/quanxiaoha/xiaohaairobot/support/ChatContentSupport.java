@@ -14,9 +14,12 @@ import java.util.regex.Pattern;
 /**
  * 统一的「思考过程 / 正文」分流工具 —— 不同协议下 Spring AI 放思考链的位置不同。
  *
- * <p>Anthropic:思考文本在 content 里,靠 {@code metadata["thinking"]} 标记;OpenAI:在 {@code metadata["reasoningContent"]}。
+ * <p>Anthropic:思考链在 {@code metadata["anthropicThinkingContents"]},思考块靠 {@code metadata["thinking"]} 标记;
+ * OpenAI:在 {@code metadata["reasoningContent"]}。
  *
- * <p>⚠️ 非流式下思考 Generation 在前、正文 Generation 在最后,正文取 {@code getResults()} 的最后一个,不能用 {@code getResult()}(第一个)。
+ * <p>⚠️ 非流式下思考 Generation 在前、正文 Generation 在最后,正文和结束原因都要取
+ * {@code getResults()} 的最后一个,不能用 {@code getResult()}(第一个)—— 取错了
+ * 「被 max_tokens 截断」的诊断就丢了。
  */
 public final class ChatContentSupport {
 
@@ -41,10 +44,10 @@ public final class ChatContentSupport {
     /**
      * metadata 里放 Anthropic 协议思考链全文的键。
      *
-     * <p>⚠️ <b>思考链不在 {@code getText()} 里</b>(实测 Spring AI 2.0.1 + MiniMax):
+     * <p>⚠️ <b>思考链不在 {@code getText()} 里</b>(实测 2026-11-28,Spring AI 2.0.1 + MiniMax):
      * 流式过程中每个思考分片都是 {@code text == null}、只有 {@code metadata["thinking"]=true};
-     * 整条思考链是在<b>最后一帧</b>才以 {@code metadata["anthropicThinkingContents"]}
-     * (一个 List,元素是 Spring AI 内部的 {@code AnthropicThinkingContent} 记录)交出来的。
+     * 整条思考链是在<b>最后一帧</b>才以这个键(一个 List,元素是 Spring AI 内部的
+     * {@code AnthropicThinkingContent} 记录)交出来的。
      *
      * <p>所以 Anthropic 这条路只能「整段拿到」,拿不到增量 ——
      * 增量只有 OpenAI 协议({@code metadata["reasoningContent"]})才有。
@@ -64,9 +67,8 @@ public final class ChatContentSupport {
      * 厂商<b>内容安全拦截</b>的报错 —— 原文长这样:
      * <pre>{@code output new_sensitive (1027)}</pre>
      *
-     * <p>后面的词是厂商内部的错误码,用户看不懂,也不知道该改什么。
-     * 这类错误有个共性:<b>跟「用哪个模型」没关系</b> —— 换个模型照样被拦,
-     * 所以不能再附「可用模型:xxx」,那是把人往错的方向引。
+     * <p>后面的词是厂商内部的错误码,用户看不懂,也不知道该改什么
+     * (所以也不能拿它去附「可用模型:xxx」,理由见 {@link #isContentBlocked})。
      */
     private static final Pattern CONTENT_BLOCKED =
             Pattern.compile("sensitive|unsafe|content_filter|违规|敏感", Pattern.CASE_INSENSITIVE);
@@ -94,12 +96,10 @@ public final class ChatContentSupport {
      */
     public record StreamChunk(String text, String reasoning) {
 
-        /** 这一帧有没有正文 */
         public boolean hasText() {
             return text != null && !text.isEmpty();
         }
 
-        /** 这一帧有没有思考链 */
         public boolean hasReasoning() {
             return reasoning != null && !reasoning.isEmpty();
         }
@@ -120,7 +120,6 @@ public final class ChatContentSupport {
      *       {@link #extractAnthropicThinking})。</li>
      * </ul>
      *
-     * @param cr 模型响应
      * @return 推理内容;没有则空串(不是 null)
      */
     public static String extractReasoning(ChatResponse cr) {
@@ -152,13 +151,10 @@ public final class ChatContentSupport {
      * 而 {@code AnthropicThinkingContent} 是<b>包级私有</b>的类(不是 public),
      * 拿不到它的类型,只能按「有个叫 thinking() 的取值方法」反射调用。
      *
-     * <p>⚠️ <b>为什么不用 {@code getText()}</b>:实测(2026-11-28,Spring AI 2.0.1 + MiniMax):
-     * 流式过程中每个思考分片的 {@code getText()} 都是 null ——
-     * 思考文本被 Spring AI 攒在内部的 StreamingState 里,整条思考链只在<b>最后一帧</b>
-     * 才以这个 metadata 交出来。之前按「思考文本在 content 里」去读 getText(),
+     * <p>⚠️ <b>为什么不用 {@code getText()}</b>:思考链只在<b>最后一帧</b>才交出来
+     * (实测 2026-11-28,Spring AI 2.0.1 + MiniMax),按「思考文本在 content 里」去读 getText(),
      * 读到的永远是空串 —— 思考链就这么整段丢了(前端一个 thinking 事件都收不到)。
      *
-     * @param metadata 消息的 metadata
      * @return 思考链全文;没有则 null(区别于「有但为空」)
      */
     public static String extractAnthropicThinking(Map<String, Object> metadata) {
@@ -238,7 +234,6 @@ public final class ChatContentSupport {
      *
      * <p>⚠️ 分层取舍:support 层抛 HTTP 异常。模型调用这条链路的错误出口统一是 {@code ResponseStatusException}(全局 advice 会把 {@code BizException} 也转成同一种形状),统一在这里抛,错误形状才一致。
      *
-     * @param cr 模型响应
      * @return 正文(非空)
      * @throws org.springframework.web.server.ResponseStatusException 正文为空
      */
@@ -254,7 +249,7 @@ public final class ChatContentSupport {
     /**
      * 「模型没吐出正文」时抛的异常 —— 同步路径用。
      *
-     * @param finishReason 结束原因,可为 null
+     * @param finishReason 模型的结束原因(可为 null)
      * @param attempts     这一轮总共试了几次(用来把「已经重试过」说清楚)
      */
     public static org.springframework.web.server.ResponseStatusException emptyAnswerException(
@@ -269,8 +264,6 @@ public final class ChatContentSupport {
      * <p>⚠️ <b>只认 {@code pause_turn}</b>:其它结束原因(比如 {@code max_tokens}、
      * {@code tool_use})重发也没用 —— 前者是预算不够、后者是工具调用没闭合,
      * 原样重发只会再撞一次同样的墙,还白花一次联网搜索的钱。
-     *
-     * @param finishReason 结束原因,可为 null
      */
     public static boolean isPausedTurn(String finishReason) {
         return FINISH_REASON_PAUSE_TURN.equalsIgnoreCase(finishReason);
@@ -287,12 +280,7 @@ public final class ChatContentSupport {
      *       但一个字都没吐出来,给一次机会总比直接报「没返回内容」强。</li>
      * </ul>
      *
-     * <p>⚠️ <b>结束原因已知、且不是 {@code pause_turn} 时一律不重试</b>:
-     * {@code max_tokens}(预算不够)、{@code tool_use}(工具调用没闭合)重发只会再撞一次同样的墙,
-     * 还白花一次联网搜索的钱。
-     *
-     * @param finishReason 结束原因,可为 null
-     * @param emptyAnswer  这一轮是不是一个字都没吐
+     * <p>⚠️ <b>结束原因已知、且不是 {@code pause_turn} 时一律不重试</b>(各原因为什么不能重发,见 {@link #isPausedTurn})。
      */
     public static boolean shouldRetry(String finishReason, boolean emptyAnswer) {
         if (!emptyAnswer) {
@@ -310,8 +298,6 @@ public final class ChatContentSupport {
      * 「模型没吐出正文」时给前端的诊断说明。
      *
      * <p>典型场景:思考链把 max_tokens 吃光 → stop_reason=max_tokens → 响应里只有 thinking 块,正文为空;前端只监听 {@code event: message} 时完全看不出发生了什么,所以要把原因显式告诉前端。
-     *
-     * @param finishReason 结束原因,可为 null
      */
     public static String emptyAnswerTip(String finishReason) {
         return emptyAnswerTip(finishReason, 1);
@@ -320,7 +306,7 @@ public final class ChatContentSupport {
     /**
      * 「模型没吐出正文」时给前端的诊断说明 —— <b>带上了已经重试过几次</b>。
      *
-     * @param finishReason 结束原因,可为 null
+     * @param finishReason 模型的结束原因(可为 null)
      * @param attempts     这一轮总共试了几次(1 = 没重试过)
      */
     public static String emptyAnswerTip(String finishReason, int attempts) {
@@ -361,9 +347,6 @@ public final class ChatContentSupport {
      * <pre>{@code 400: {"type":"error","error":{"type":"invalid_request_error","message":"invalid params, unknown model 'x' (2013)"},"request_id":"..."}}</pre>
      * —— 真正有用的只有 {@code message} 那一段,其余是给机器看的。这里把那段抠出来,
      * 前缀去掉,免得前端收到一坨 JSON。
-     *
-     * @param ex 异常
-     * @return 一句话说明
      */
     public static String errorTip(Throwable ex) {
         if (ex == null) {
@@ -377,7 +360,6 @@ public final class ChatContentSupport {
         if (raw == null || raw.isBlank()) {
             return "调用模型失败:" + ex.getClass().getSimpleName();
         }
-        // 先把厂商 JSON 外壳剥掉,只剩 message 那一段
         Matcher m = VENDOR_MESSAGE.matcher(raw);
         String vendorMsg = m.find() ? m.group(1)
                 : raw.replaceFirst("^\\d{3}:\\s*", "").trim();
@@ -397,7 +379,6 @@ public final class ChatContentSupport {
      * (他会以为换个模型就能答出来,于是连着换好几次,次次都失败)。
      *
      * @param ex 异常(会顺着 cause 链往上找,最多 5 层)
-     * @return true = 是内容安全拦截
      */
     public static boolean isContentBlocked(Throwable ex) {
         Throwable cur = ex;

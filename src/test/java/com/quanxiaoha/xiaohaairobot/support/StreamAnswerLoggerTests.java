@@ -87,7 +87,7 @@ class StreamAnswerLoggerTests {
         }
     }
 
-    /** 造一个分片;thinking=true 时模拟 Anthropic 协议把思考文本放进正文的情况 */
+    /** 造一个分片;thinking=true 时模拟 Anthropic 协议(思考链整条在 metadata 里,正文是空的) */
     private static ChatResponse chunk(String text, boolean thinking) {
         // ⚠️ 实测(Spring AI 2.0.1 + MiniMax):Anthropic 协议的思考分片**没有正文**,
         //    整条思考链在最后一帧的 metadata["anthropicThinkingContents"] 里 ——

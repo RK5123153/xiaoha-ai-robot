@@ -23,13 +23,11 @@ public class TtsProperties {
     /** MiniMax 原生 TTS 接口的根地址(注意:项目里 chat 模型的 base-url 带 /anthropic,TTS 不用) */
     private String baseUrl = "https://api.minimaxi.com";
 
-    /** API key */
     private String apiKey = "";
 
     /** 模型 ID(speech-02-hd / speech-02-turbo / speech-01-hd ...) */
     private String model = "speech-02-hd";
 
-    /** 默认音色 */
     private String voice = "female-shaonv";
 
     /** 默认语速(0.5~2.0) */

@@ -41,10 +41,8 @@ public final class KnowledgeMetadata {
      */
     public static final String KB_ID = "kbId";
 
-    /** 实际用的向量模型 */
     public static final String EMBEDDING_MODEL = "embeddingModel";
 
-    /** 块的 token 数 */
     public static final String TOKEN_COUNT = "tokenCount";
 
     /** ES 的相关度分数 —— 留着方便排查「这条为什么被捞上来」 */

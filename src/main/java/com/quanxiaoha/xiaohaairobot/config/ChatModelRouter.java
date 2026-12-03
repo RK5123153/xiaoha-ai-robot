@@ -37,7 +37,6 @@ public class ChatModelRouter {
     /** 模型目录配置(app.models.*) */
     private final ModelCatalogProperties catalog;
 
-    /** ChatModel 工厂 */
     private final ChatModelRegistry registry;
 
     /** 数据库模型清单(t_ai_model)—— 前端模型选择器的数据源 */
@@ -56,8 +55,6 @@ public class ChatModelRouter {
 
     /**
      * 把 {@code ?model=} 的输入解析成 (provider, model ID)。
-     *
-     * @param input 用户传的模型标识;null / 空串走默认 provider
      */
     public Resolved resolve(String input) {
         if (input == null || input.isBlank()) {
@@ -85,8 +82,6 @@ public class ChatModelRouter {
         }
 
         // (4) 命中数据库模型清单(t_ai_model)—— 前端模型选择器给的就是它
-        //     ⚠️ code 和 name 都要认(理由见类注释):只认 code 的话,用户照着界面手输展示名
-        //     会一路兜底到默认 provider,最后被厂商一句「unknown model」怼回来,排查起来很绕。
         for (Function<AiModelDO, String> field : List.<Function<AiModelDO, String>>of(
                 AiModelDO::getCode, AiModelDO::getName)) {
             Optional<Resolved> hit = findInCatalog(input, field).flatMap(this::resolveCatalog);
@@ -96,9 +91,9 @@ public class ChatModelRouter {
         }
 
         // (5) 「provider 名 - 别名」这种写法(比如「minimax-m3」)
-        //     ⚠️ 放在清单之后:模型清单里的 code 是厂商认的真模型 ID,优先认它。
-        //     不这么写的话,「minimax-m3」只能靠厂商宽容才调得动 ——
-        //     MiniMax 恰好认了,但换个严格的厂商就是一句 unknown model。
+        //     ⚠️ 放在清单之后:模型清单里的 code 是厂商认的真模型 ID,优先认它;
+        //     不这么写的话,「minimax-m3」只能靠厂商宽容才调得动
+        //     (MiniMax 恰好认了,但换个严格的厂商就是一句 unknown model)。
         Optional<Resolved> prefixed = resolveProviderPrefixed(input);
         if (prefixed.isPresent()) {
             return prefixed.get();
@@ -115,9 +110,6 @@ public class ChatModelRouter {
      * <p>⚠️ 只认「前缀是某个已配置的 provider 名 + 后缀是它的某个 alias」这一种形态;
      * 后缀不是 alias(比如「minimax-m4」这种没配过的)就不认,留给兜底透传 ——
      * 「临时试一个新模型 ID」的路子得留着。
-     *
-     * @param input 调用方给的模型标识
-     * @return 解析结果;不匹配返回 empty
      */
     private Optional<Resolved> resolveProviderPrefixed(String input) {
         int dash = input.indexOf('-');
@@ -136,7 +128,7 @@ public class ChatModelRouter {
     /**
      * 在模型清单里按某个字段匹配(大小写不敏感)。
      *
-     * @param input 调用方给的模型标识
+     * @param input 要找的模型标识(模型 ID / 展示名都行)
      * @param field 拿哪个字段去比(模型 ID / 展示名)
      */
     private Optional<AiModelDO> findInCatalog(String input, Function<AiModelDO, String> field) {
@@ -174,8 +166,7 @@ public class ChatModelRouter {
      *
      * <p>来源三处:yml 里的 default-model、yml 里的别名指向的真实模型 ID、模型清单里指向该 provider 的 code。
      *
-     * @param providerName provider 名
-     * @return 模型名清单(去重、保序);provider 没配就是空列表
+     * @return 去重、保序;provider 没配就是空列表
      */
     public List<String> availableModels(String providerName) {
         ProviderConfig cfg = catalog.getModels().get(providerName);
@@ -207,7 +198,7 @@ public class ChatModelRouter {
      * 在别名表里查一个别名 —— 大小写不敏感(yml 里是用户手写的,可能写成大写;
      * 而调用方传的 {@code ?model=} 统一转小写)。
      *
-     * @param aliases 别名表
+     * @param aliases 别名表(别名 → 真实模型 ID)
      * @param probe   已转小写的查找键
      * @return 命中的真实模型 ID;没命中返回 null
      */
@@ -263,7 +254,6 @@ public class ChatModelRouter {
         return cm;
     }
 
-    /** 按解析结果取 ChatModel */
     public ChatModel chatModelOf(Resolved resolved) {
         return chatModelOf(resolved.provider(), resolved.model());
     }

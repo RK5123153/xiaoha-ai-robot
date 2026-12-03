@@ -82,7 +82,6 @@ public class MyLoggerAdvisor implements CallAdvisor, StreamAdvisor {
                 + ", 本轮提问='" + LogSupport.abbr(question, QUESTION_ABBR) + "'";
     }
 
-    /** 回答的字数(拿不到就 0) */
     private static int answerLength(ChatClientResponse response) {
         if (response == null || response.chatResponse() == null) {
             return 0;

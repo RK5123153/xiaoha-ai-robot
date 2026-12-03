@@ -22,9 +22,8 @@ import java.util.List;
 
 /**
  * 分片文件的落盘仓库 —— 大文件上传时切出来的那些片存在这儿。
- *
- * <p>和 {@link MarkdownFileStore}(存完整的 .md 文件)是一对:那边存「合并好的知识文件」,
- * 这边存「还没拼起来的碎片」。合并成功后,碎片由 {@link #deleteSession} 清掉。
+ * {@link MarkdownFileStore} 存「合并好的知识文件」,这边存「还没拼起来的碎片」,
+ * 合并成功后碎片由 {@link #deleteSession} 清掉。
  *
  * <p>⚠️ <b>分片的目录名是服务端生成的 upload_id(UUID),不含用户输入的任何字符</b>:
  * 原始文件名、文件 MD5 都是用户可控的,把它们拼进落盘路径就是路径穿越漏洞。
@@ -52,7 +51,7 @@ public class FileChunkStore {
      * 分片落盘结果。
      *
      * @param relativePath 相对存储根目录的路径(库里 {@code chunk_path} 存的就是它)
-     * @param size         分片字节数
+     * @param size         这一片的字节数
      * @param md5          分片自身的 MD5(十六进制小写)—— 用来核对这一片有没有传坏
      * @param existed      落盘<b>之前</b>这个位置是不是已经有文件了
      *                     (true = 这一片之前传过,这次是重传/覆盖)
@@ -71,12 +70,6 @@ public class FileChunkStore {
      * 它随时可能来读这一片,读到的就是半截内容(拼出来的文件大小对得上、内容却是乱的)。
      * 改成「写临时文件 → {@code ATOMIC_MOVE} 改名」之后,目标路径上要么是旧内容、要么是完整的新内容,
      * <b>不会读到写了一半的文件</b>。
-     *
-     * @param uploadId    上传会话 ID(服务端生成的 UUID)
-     * @param chunkNumber 分片序号(从 0 开始)
-     * @param file        分片内容
-     * @return 落盘结果
-     * @throws IOException 写盘失败
      */
     public StoredChunk store(String uploadId, int chunkNumber, MultipartFile file) throws IOException {
         String relativePath = uploadId + "/" + chunkNumber + ".part";
@@ -117,10 +110,6 @@ public class FileChunkStore {
      * <p>⚠️ <b>{@code ATOMIC_MOVE} 在少数文件系统上不支持</b>(比如某些网络盘),
      * 那就退化成普通的「覆盖式改名」—— 退化成非原子之后,中间有一瞬间目标文件是「不存在」的,
      * 但绝不会出现「写了一半的内容」(rename 本身在同一个文件系统内是原子的)。
-     *
-     * @param tmp    临时文件
-     * @param target 目标位置
-     * @throws IOException 改名失败
      */
     private static void moveIntoPlace(Path tmp, Path target) throws IOException {
         try {
@@ -140,12 +129,7 @@ public class FileChunkStore {
         }
     }
 
-    /**
-     * 相对路径 → 绝对路径。
-     *
-     * @param relativePath 相对路径
-     * @return 绝对路径
-     */
+    /** 相对路径 → 绝对路径 */
     public Path resolve(String relativePath) {
         Path path = root.resolve(relativePath).normalize();
         // ⚠️ normalize 之后必须再确认没跳出根目录 —— 挡掉 ../ 之类的路径穿越
@@ -158,7 +142,6 @@ public class FileChunkStore {
     /**
      * 删掉一片 —— 入库失败时用来回滚(不然磁盘上留个没记录的分片,谁也管不着)。
      *
-     * @param relativePath 相对路径
      * @return 删掉了返回 true;文件本来就不在也算成功
      */
     public boolean delete(String relativePath) {
@@ -180,8 +163,6 @@ public class FileChunkStore {
      *
      * <p>⚠️ <b>只列目录,不列文件</b>:根目录下的目录一律是「某个会话的分片目录」——
      * 目录名是服务端生成的 UUID,不含用户输入,不会和别的目录重名。
-     *
-     * @return 会话 ID 列表(根目录不存在就是空列表)
      */
     public List<String> listSessionIds() {
         if (!Files.isDirectory(root)) {
@@ -202,9 +183,6 @@ public class FileChunkStore {
      *
      * <p>⚠️ <b>目录的 mtime 会随着里面的文件增删而更新</b>:每传进一片,
      * 目录的 mtime 就是那一刻。所以「mtime 很旧」= 「这个目录没人碰了」。
-     *
-     * @param uploadId 上传会话 ID
-     * @return 最后修改时间(毫秒);目录不存在返回 -1
      */
     public long lastModified(String uploadId) {
         try {
@@ -224,8 +202,6 @@ public class FileChunkStore {
      *
      * <p>⚠️ <b>删不干净也不能抛异常</b>:目录里可能有正在被别的东西读着的文件
      * (Windows 上删不掉正在打开的文件),这时候残留几个碎片只是占地方。
-     *
-     * @param uploadId 上传会话 ID
      */
     public void deleteSession(String uploadId) {
         try {

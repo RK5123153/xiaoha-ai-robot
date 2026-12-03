@@ -37,13 +37,10 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @Tag(name = "对话 · 流式对话", description = "/chat/** —— POST 入参的 SSE 流式对话(动态模型 + 记忆 + 联网搜索 + 工具)")
 public class ChatCompletionController {
 
-    /** 流式对话业务 */
     @Resource
     private ChatCompletionService chatCompletionService;
 
     /**
-     * 流式对话 —— SSE 输出。
-     *
      * @param aiChatReqVO 入参(消息 / 会话 ID / 模型名 / 联网搜索 / 温度 / 工具);message 为空会被校验拦下 → 400
      */
     @PostMapping(value = "/completion", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

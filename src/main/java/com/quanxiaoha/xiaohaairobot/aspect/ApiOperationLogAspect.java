@@ -21,8 +21,8 @@ import java.util.stream.Collectors;
  *
  * <p>⚠️ 比教程里的版本多了三处兜底,都是踩过的坑:
  * <ol>
- *   <li><b>序列化失败不能把请求搞挂</b>:入参里可能有循环引用 / 第三方对象 / SSE 这种特殊返回值,
- *       Jackson 序列化会抛异常 —— 原来那样写,一个转不了 JSON 的参数就能让整个接口 500。
+ *   <li><b>序列化失败不能把请求搞挂</b>:入参里可能有循环引用 / 第三方对象,
+ *       Jackson 序列化会抛异常 —— 一个转不了 JSON 的参数就能让整个接口 500。
  *       现在转不了就退回 {@code toString()},再不行只打类型名。</li>
  *   <li><b>异常也要记耗时</b>:只在成功时打「请求结束」的话,出错的请求在日志里只有开始没有结束,
  *       排查时看不出它卡了多久。现在异常路径也打一条,并把异常原样抛出去(交给全局异常处理器)。</li>
@@ -37,17 +37,10 @@ public class ApiOperationLogAspect {
     /** 单条日志里入参/出参最多留多少字 */
     private static final int MAX_PAYLOAD_LENGTH = 2000;
 
-    /** 以自定义的 @ApiOperationLog 注解为切点:凡是加了这个注解的方法,都会执行环绕中的代码 */
     @Pointcut("@annotation(com.quanxiaoha.xiaohaairobot.aspect.ApiOperationLog)")
     public void apiOperationLog() {
     }
 
-    /**
-     * 环绕:切点前后分别打印入参 / 出参,并记录耗时。
-     *
-     * @param joinPoint 切点
-     * @return 切点方法的返回值(原样返回,不改业务语义)
-     */
     @Around("apiOperationLog()")
     public Object doAround(ProceedingJoinPoint joinPoint) throws Throwable {
         long startTime = System.currentTimeMillis();
@@ -68,7 +61,6 @@ public class ApiOperationLogAspect {
         try {
             result = joinPoint.proceed();
         } catch (Throwable e) {
-            // 异常路径也要记一笔耗时,否则日志里只有「开始」没有「结束」,看不出卡了多久
             log.warn("====== 请求异常: [{}], 耗时: {}ms, 异常: {}: {} =================================== ",
                     description, System.currentTimeMillis() - startTime,
                     e.getClass().getSimpleName(), e.getMessage());
@@ -82,8 +74,6 @@ public class ApiOperationLogAspect {
     }
 
     /**
-     * 取注解上的功能描述。
-     *
      * <p>⚠️ 判空返回空串:注解可能写在接口上、而实现类的方法上没有(反射按实现类方法取注解就拿不到),
      * 直接 {@code .description()} 会 NPE,把请求搞挂。
      */
@@ -96,9 +86,6 @@ public class ApiOperationLogAspect {
 
     /**
      * 转 JSON 字符串 —— <b>转不了不能把请求搞挂</b>。
-     *
-     * @param obj 任意对象(可能是 null)
-     * @return JSON 字符串;转不了时退回 toString(),再不行只给类型名
      */
     private String safeToJson(Object obj) {
         if (obj == null) {
@@ -125,7 +112,6 @@ public class ApiOperationLogAspect {
         }
     }
 
-    /** 超长截断(避免一个几万字的正文把日志刷爆) */
     private static String truncate(String text) {
         if (text == null) {
             return "null";

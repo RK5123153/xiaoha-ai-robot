@@ -25,8 +25,7 @@ public final class KnowledgeBaseTestSupport {
      * 造一个知识库。
      *
      * @param code 知识库编码(每个用例用不一样的,免得撞车)
-     * @param name 知识库名称
-     * @return 新建的知识库 ID
+     * @param name 知识库显示名(靠它区分不同的库)
      */
     public static Long create(String code, String name) {
         JdbcTemplate jdbc = new JdbcTemplate(MybatisTestSupport.dataSource());
@@ -40,9 +39,6 @@ public final class KnowledgeBaseTestSupport {
 
     /**
      * 造一个「一次性」的知识库 —— 编码带随机后缀,不会和别的用例撞车。
-     *
-     * @param name 知识库名称
-     * @return 新建的知识库 ID
      */
     public static Long createTemporary(String name) {
         return create("test-kb-" + UUID.randomUUID(), name);
@@ -54,8 +50,6 @@ public final class KnowledgeBaseTestSupport {
      * ⚠️ <b>先删文件再删知识库</b>:文件表上的 {@code kb_id} 外键是
      * {@code ON DELETE SET NULL} —— 直接删知识库,那些文件的归属会被置空,
      * 下次跑用例就会拿到「没归属」的文件,断言就不准了。
-     *
-     * @param kbId 知识库 ID
      */
     public static void delete(Long kbId) {
         JdbcTemplate jdbc = new JdbcTemplate(MybatisTestSupport.dataSource());

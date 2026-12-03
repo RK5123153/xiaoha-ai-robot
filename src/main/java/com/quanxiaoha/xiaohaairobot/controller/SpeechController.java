@@ -35,7 +35,6 @@ public class SpeechController {
     @Resource
     private TtsClient ttsClient;
 
-    /** TTS 配置 */
     @Resource
     private TtsProperties ttsProps;
 
@@ -43,13 +42,11 @@ public class SpeechController {
      * 文字转语音。
      *
      * @param body 形如 {"text":"要念的内容","voice":"female-shaonv"(可选),"speed":1.0(可选)}
-     * @return mp3 音频字节流
      */
     @PostMapping(value = "/speech", produces = "audio/mpeg")
     public ResponseEntity<byte[]> speech(@RequestBody Map<String, Object> body) {
         if (!ttsProps.isEnabled()) {
             // 前端会安静地回退到浏览器内置 TTS(只看状态码,不看 body)
-            // 501 = Not Implemented:功能没启用
             throw new ResponseStatusException(HttpStatus.NOT_IMPLEMENTED,
                     "TTS 没开(app.tts.enabled=false)");
         }

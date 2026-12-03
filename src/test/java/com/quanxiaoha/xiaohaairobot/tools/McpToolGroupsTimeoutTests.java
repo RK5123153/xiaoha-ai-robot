@@ -33,7 +33,7 @@ class McpToolGroupsTimeoutTests {
      * 造一个「工具会卡住」的假 MCP 客户端。
      *
      * @param connName    连接名(= 分组名)
-     * @param toolName    工具名
+     * @param toolName    工具名(客户端对外报的名字)
      * @param delayMillis 工具调用要卡多久
      */
     private static McpSyncClient fakeHangingClient(String connName, String toolName, long delayMillis) {

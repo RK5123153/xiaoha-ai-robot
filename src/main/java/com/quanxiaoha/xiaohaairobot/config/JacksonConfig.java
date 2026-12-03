@@ -34,9 +34,7 @@ import java.util.TimeZone;
 public class JacksonConfig {
 
     /**
-     * 注册 Jackson 定制项。
-     *
-     * <p>注意这是 <b>Boot 4 / Jackson 3</b> 的写法(老项目是 {@code Jackson2ObjectMapperBuilderCustomizer})。
+     * 注意这是 <b>Boot 4 / Jackson 3</b> 的写法(老项目是 {@code Jackson2ObjectMapperBuilderCustomizer})。
      */
     @Bean
     public JsonMapperBuilderCustomizer jsonMapperBuilderCustomizer() {

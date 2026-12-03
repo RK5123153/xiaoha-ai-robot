@@ -25,7 +25,6 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     // ──────────── 通用异常状态码 ────────────
     /** 系统内部错误(兜底;细节只进日志,不回给用户) */
     SYSTEM_ERROR("10000", "出错啦，后台小哥正在努力修复中..."),
-    /** 参数不合法 */
     PARAM_NOT_VALID("10001", "参数错误"),
 
     // ──────────── 业务异常状态码 ────────────
@@ -41,7 +40,6 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     ONLY_SUPPORT_MARKDOWN("20004", "仅支持 Markdown 文件（.md 后缀）"),
     /** 落盘或入库失败(IO 异常 / 数据库异常) */
     UPLOAD_FILE_FAILED("20005", "文件上传失败", HttpStatus.INTERNAL_SERVER_ERROR),
-    /** 文件超过大小上限 */
     UPLOAD_FILE_TOO_LARGE("20006", "文件超过大小上限"),
     /** 同样的文件已经传过了(按内容 SHA-256 判重) */
     MD_FILE_DUPLICATED("20007", "该 Markdown 文件已上传过，无需重复上传"),
@@ -55,7 +53,6 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     // ──────────── AI 智能客服(大文件分片上传)────────────
     /** 找不到这次上传(没有会话,或者会话已经过期被清理了) */
     CHUNK_SESSION_NOT_FOUND("20011", "上传会话不存在或已过期，请重新上传"),
-    /** 分片还没传完就要合并 */
     CHUNK_INCOMPLETE("20012", "分片还没传完，无法合并"),
     /** 合并分片失败(读分片 / 写文件出错) */
     CHUNK_MERGE_FAILED("20013", "分片合并失败，请重试", HttpStatus.INTERNAL_SERVER_ERROR),
@@ -78,10 +75,8 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
 
     ;
 
-    /** 异常码 */
     private final String errorCode;
 
-    /** 错误信息 */
     private final String errorMessage;
 
     /**
@@ -99,7 +94,6 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
         this(errorCode, errorMessage, HttpStatus.BAD_REQUEST);
     }
 
-    /** 显式指定状态码 */
     ResponseCodeEnum(String errorCode, String errorMessage, HttpStatus httpStatus) {
         this.errorCode = errorCode;
         this.errorMessage = errorMessage;

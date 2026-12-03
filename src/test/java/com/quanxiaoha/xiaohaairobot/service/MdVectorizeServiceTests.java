@@ -50,14 +50,11 @@ class MdVectorizeServiceTests {
 
     private static SqlSessionFactory factory;
 
-    /** 向量库(真 PgVectorStore,连真库) */
     private static PgVectorStore vectorStore;
 
-    /** 文件存储的临时根目录 */
     @TempDir
     static Path tempDir;
 
-    /** 本次测试造出来的记录 id */
     private final List<Long> createdIds = new java.util.ArrayList<>();
 
     /** ES 桩(单测不许碰真的 ES)—— 断言「双写有没有发生」靠它 */
@@ -105,9 +102,8 @@ class MdVectorizeServiceTests {
      * 造一条文件记录 —— <b>扩展名可以指定</b>(测多格式那条路)。
      *
      * @param originalFileName 原始文件名(决定按哪种格式解析)
-     * @param extension        落盘的后缀
-     * @param content          文件内容
-     * @return 文件 id
+     * @param extension        落盘用的后缀(读取器按它挑 Markdown / PDF / Word / TXT)
+     * @param content          文件正文(会真的写到磁盘上)
      */
     private long createFile(String originalFileName, String extension, String content) throws IOException {
         String newFileName = "test-" + java.util.UUID.randomUUID() + "." + extension;
@@ -143,10 +139,9 @@ class MdVectorizeServiceTests {
      *
      * <p>改切分参数之后重新向量化,块数会变 —— 用来验「旧的多出来的那几块有没有被清掉」。
      *
-     * @param session     MyBatis 会话
+     * @param session     打开着的数据库会话(service 从它拿 mapper)
      * @param fail        桩 embedding 是不是故意失败
      * @param chunkTokens 块的目标大小(token)
-     * @return service
      */
     private MdVectorizeService service(SqlSession session, boolean fail, int chunkTokens) {
         CustomerServiceProperties properties = new CustomerServiceProperties();

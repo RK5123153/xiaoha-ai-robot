@@ -21,6 +21,5 @@ public class RenameChatRspVO {
 
     private Long id;
 
-    /** 实际入库的摘要(已被截断到列宽以内) */
     private String summary;
 }

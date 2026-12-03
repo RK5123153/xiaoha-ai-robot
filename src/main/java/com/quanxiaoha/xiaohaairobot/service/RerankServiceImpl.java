@@ -51,8 +51,8 @@ public class RerankServiceImpl implements RerankService {
     /**
      * 写请求体用的 writer —— <b>非 ASCII 字符一律转成 {@code \\uXXXX}</b>。
      *
-     * <p>⚠️ 这是踩出来的坑:百炼网关拒收裸 UTF-8 的请求体(见类注释)。
-     * 转义之后请求体是纯 ASCII,网关放行,模型拿到的是一模一样的中文。
+     * <p>⚠️ 转义之后请求体是纯 ASCII,网关放行,模型拿到的是一模一样的中文
+     * (百炼网关拒收裸 UTF-8 的请求体,见类注释)。
      */
     private static final ObjectWriter WRITER = JsonSupport.mapper().writer()
             .with(JsonGenerator.Feature.ESCAPE_NON_ASCII);
@@ -60,13 +60,11 @@ public class RerankServiceImpl implements RerankService {
     /** 元数据里放重排得分的键名 —— 前端展示来源时能看到「这条排第几、相关度多少」 */
     public static final String SCORE_METADATA_KEY = "rerank_score";
 
-    /** 重排配置 */
     private final CustomerServiceProperties.Rerank config;
 
     /** 调百炼用的 key(没配就借 embedding 的那把) */
     private final String apiKey;
 
-    /** HTTP 客户端 */
     private final RestClient restClient;
 
     /**
@@ -155,8 +153,6 @@ public class RerankServiceImpl implements RerankService {
     /**
      * 调一次重排接口。
      *
-     * @param question 用户的问题
-     * @param pool     候选池
      * @return 排好序的 (块 ID, 分数);<b>失败返回 null</b>(调用方据此退回融合顺序)
      */
     private List<Scored> call(String question, List<Document> pool) {
@@ -244,7 +240,6 @@ public class RerankServiceImpl implements RerankService {
         return document.mutate().metadata(metadata).build();
     }
 
-    /** 按 ID 在候选池里找块 */
     private static Document byId(List<Document> pool, String id) {
         if (id == null) {
             return null;
@@ -276,7 +271,6 @@ public class RerankServiceImpl implements RerankService {
         return (score == null) ? "-" : String.format("%.4f", ((Number) score).doubleValue());
     }
 
-    /** 两个 key 取第一个非空的 */
     private static String firstNonBlank(String first, String second) {
         if (first != null && !first.isBlank()) {
             return first;

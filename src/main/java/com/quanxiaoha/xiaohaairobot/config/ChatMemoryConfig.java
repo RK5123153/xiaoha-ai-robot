@@ -23,7 +23,7 @@ public class ChatMemoryConfig {
     /**
      * 把 ChatMemoryRepository 包装成有"滑动窗口"语义的 ChatMemory。
      *
-     * @param repository Cassandra 版仓库(Spring AI 自动装配)
+     * @param repository  聊天记忆仓库(必须是 Cassandra 实现,注入具体类才能启动就失败)
      * @param maxMessages 滑动窗口最多保留多少条消息(用户 + 助手算 2 条 → 50 条 ≈ 25 轮)
      */
     @Bean

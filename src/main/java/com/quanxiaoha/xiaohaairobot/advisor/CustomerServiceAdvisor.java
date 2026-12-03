@@ -25,35 +25,28 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * 智能客服 Advisor —— <b>调模型之前先去知识库检索,把命中内容拼进本轮提问</b>(教程里的
- * {@code CustomerServiceAdvisor})。
+ * 智能客服 Advisor —— <b>调模型之前先去知识库检索,把命中内容拼进本轮提问</b>。
  *
  * <p>它是「RAG」这件事在本项目里的落点:用户问一句 → 向量库捞出最像的几块 →
  * 把这几块和问题拼成一条更长的用户消息 → 交给模型作答。
  *
  * <p><b>和教程版本的三个差别</b>(都是本项目实际需要的):
  * <ol>
- *   <li><b>检索走 {@link RagService} 而不是裸的 {@code VectorStore}</b> —— 裸检索是「永远返回
- *       top-k」,哪怕一条都不相关(问「北京今天天气怎么样」在只有 4 条知识的库里也会返回 4 条);
- *       {@code RagService} 多了两道闸门:余弦距离阈值(不相关的直接丢掉)和
- *       「文件还在不在」的校验(文件被删了,它的向量也该作废)。</li>
- *   <li><b>系统提示词原样保留</b> —— 教程里那种「用模板重新造一条 Prompt」的写法会把
- *       system 消息一起丢掉(客服的身份、作答规则全没了)。这里只换掉<b>用户消息</b>那一段,
- *       system 和采样参数(model / temperature)都留着。</li>
- *   <li><b>请求上下文用 {@code mutate()} 搬过去</b> —— 教程里的
- *       {@code ChatClientRequest.builder().prompt(newPrompt).build()} 会把请求上下文
- *       (advisor 参数、工具上下文)全丢掉;{@code mutate()} 是「在原请求上改提示词」,
- *       上下文原样带过去。</li>
+ *   <li>检索走 {@link RagService} 而不是裸的 {@code VectorStore} —— 裸检索永远返回 top-k,
+ *       哪怕一条都不相关;{@code RagService} 多了余弦距离阈值和「文件还在不在」两道闸门。</li>
+ *   <li>系统提示词原样保留 —— 教程里「用模板重新造一条 Prompt」的写法会把 system 消息一起丢掉
+ *       (客服身份、作答规则全没了),这里只换掉<b>用户消息</b>那一段。</li>
+ *   <li>请求上下文用 {@code mutate()} 搬过去 —— 教程里 {@code ChatClientRequest.builder()} 重建请求
+ *       会把 advisor 参数、工具上下文全丢掉(方法里的 ⚠️ 有详细说明)。</li>
  * </ol>
  *
- * <p><b>一条都没检索到时,上下文那一段写「没查到」</b>(而不是什么都不拼)——
- * 模型只有看得见这一段,才知道该走系统提示词里的兜底话术,而不是拿自己的知识编一个答案。
- * 详见 {@link #NO_HIT_CONTEXT}。
+ * <p>一条都没检索到时,上下文那一段写「没查到」(而不是什么都不拼)——
+ * 模型只有看得见这一段,才知道该走系统提示词里的兜底话术。详见 {@link #NO_HIT_CONTEXT}。
  *
- * <p><b>order 的意义</b>:Spring AI 的 advisor 链按 order 升序排,order 小的在<b>外层</b>
- * (先执行、最后收到响应)。这里取 {@link Ordered#HIGHEST_PRECEDENCE} + 100 ——
- * 比工具 advisor(HIGHEST_PRECEDENCE + 300)更靠外,意思是<b>检索一次就够</b>,
- * 不用模型每调一次工具就重新检索一次;也意味着日志类 advisor 看到的是<b>增强后</b>的提示词。
+ * <p><b>order 的意义</b>:advisor 链按 order 升序排,order 小的在<b>外层</b>(先执行、最后收到响应)。
+ * 这里取 {@link Ordered#HIGHEST_PRECEDENCE} + 100 —— 比工具 advisor(HIGHEST_PRECEDENCE + 300)更靠外,
+ * 意思是<b>检索一次就够</b>,不用模型每调一次工具就重新检索一次;
+ * 也意味着日志类 advisor 看到的是<b>增强后</b>的提示词。
  */
 public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
 
@@ -78,7 +71,6 @@ public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
      */
     private static final String NO_HIT_CONTEXT = "(本次没有检索到与该问题相关的知识库内容)";
 
-    /** 知识库检索 */
     private final RagService ragService;
 
     /**
@@ -100,21 +92,10 @@ public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
      */
     private final Consumer<List<RagHitVO>> hitListener;
 
-    /**
-     * @param ragService 知识库检索
-     * @param kbId       知识库 ID(null = 全部)
-     * @param topK       检索条数(null / <=0 = 用默认值)
-     */
     public CustomerServiceAdvisor(RagService ragService, Long kbId, Integer topK) {
         this(ragService, kbId, topK, null);
     }
 
-    /**
-     * @param ragService  知识库检索
-     * @param kbId        知识库 ID(null = 全部)
-     * @param topK        检索条数(null / <=0 = 用默认值)
-     * @param hitListener 「检索到了什么」的回调(null = 不通知)
-     */
     public CustomerServiceAdvisor(RagService ragService, Long kbId, Integer topK,
                                   Consumer<List<RagHitVO>> hitListener) {
         this.ragService = ragService;
@@ -123,17 +104,12 @@ public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
         this.hitListener = hitListener;
     }
 
-    /**
-     * 同步调用 —— 检索 + 增强,然后照常往下走。
-     */
     @Override
     public ChatClientResponse adviseCall(ChatClientRequest request, CallAdvisorChain chain) {
         return chain.nextCall(augment(request));
     }
 
     /**
-     * 流式调用 —— 检索 + 增强,然后照常往下走。
-     *
      * <p>⚠️ <b>检索是阻塞的</b>(要问向量库,可能还要调 embedding 接口,几百毫秒到几秒都有) ——
      * 而 advisor 链是在<b>订阅之前</b>就组装的(不是等到订阅时才跑),
      * 直接写 `chain.nextStream(augment(request))` 就等于让 servlet 线程站着等检索返回。
@@ -148,7 +124,6 @@ public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
 
     @Override
     public int getOrder() {
-        // 比工具 advisor 更靠外 → 检索一次就够,不用每调一次工具就重查一遍
         return Ordered.HIGHEST_PRECEDENCE + 100;
     }
 
@@ -157,11 +132,6 @@ public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
         return this.getClass().getSimpleName();
     }
 
-    /**
-     * 把「检索到了什么」告诉外面 —— 出问题也不该影响这一轮问答。
-     *
-     * @param hits 命中的知识块
-     */
     private void notifyHits(List<RagHitVO> hits) {
         if (hitListener == null || hits == null || hits.isEmpty()) {
             return;
@@ -176,9 +146,6 @@ public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
 
     /**
      * 检索知识库,把命中内容拼进本轮提问。
-     *
-     * @param request 原始请求
-     * @return 提示词增强过的请求
      */
     private ChatClientRequest augment(ChatClientRequest request) {
         Prompt prompt = request.prompt();

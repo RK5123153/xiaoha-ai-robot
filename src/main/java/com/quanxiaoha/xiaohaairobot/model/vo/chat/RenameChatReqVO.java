@@ -26,11 +26,9 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class RenameChatReqVO {
 
-    /** 会话 ID(数据库自增主键) */
     @NotNull(message = "对话 ID 不能为空")
     private Long id;
 
-    /** 新的会话摘要(标题) */
     @NotBlank(message = "对话摘要不能为空")
     private String summary;
 }

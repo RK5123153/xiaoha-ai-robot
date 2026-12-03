@@ -13,7 +13,6 @@ import lombok.Data;
 @Data
 public class UploadDeleteReqVO {
 
-    /** 上传会话 ID(列表里 {@code recordType=upload} 那行的 id) */
     @NotNull(message = "上传会话 ID 不能为空")
     private Long id;
 }

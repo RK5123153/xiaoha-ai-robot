@@ -14,7 +14,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ModelCatalogPropertiesTests {
 
-    /** 造一个带 api-key 的 provider */
     private static ModelCatalogProperties.ProviderConfig provider(String apiKey) {
         ModelCatalogProperties.ProviderConfig cfg = new ModelCatalogProperties.ProviderConfig();
         cfg.setApiKey(apiKey);

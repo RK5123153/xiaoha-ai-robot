@@ -62,7 +62,6 @@ class ChatModelRegistryTests {
     void dynamicModelCountIsCapped() {
         ChatModelRegistry registry = new ChatModelRegistry(catalog());
 
-        // 把额度用光
         for (int i = 0; i < ChatModelRegistry.MAX_DYNAMIC_MODELS; i++) {
             assertNotNull(registry.getOrBuild("minimax", "trial-model-" + i));
         }

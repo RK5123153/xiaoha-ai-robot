@@ -27,7 +27,6 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "对话 · 历史对话列表", description = "/chat/list —— 历史对话列表(游标分页,按更新时间倒序)")
 public class ChatListController {
 
-    /** 对话业务 */
     @Resource
     private ChatService chatService;
 

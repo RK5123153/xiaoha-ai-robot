@@ -13,13 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link MultimodalModelResolver} 的单元测试 —— 不起 Spring 上下文,不连 Cassandra,不烧 token。
- * <p>覆盖:默认模型缺 key 时兜底 vs 显式点名不兜底,以及报错文案是否说清缺什么。
  */
 class MultimodalModelResolverTests {
 
-    /**
-     * @param withKey 哪些 provider 配了 key
-     */
     private static ModelCatalogProperties catalog(String... withKey) {
         ModelCatalogProperties props = new ModelCatalogProperties();
 
@@ -38,7 +34,6 @@ class MultimodalModelResolverTests {
         return props;
     }
 
-    /** 多模态配置:默认模型 + 白名单 */
     private static MultimodalProperties multimodal(String defaultModel, String... visionProviders) {
         MultimodalProperties props = new MultimodalProperties();
         props.setDefaultModel(defaultModel);

@@ -17,7 +17,6 @@ public class MergeFileRspVO {
     /** 合并后登记进知识库的文件 ID —— 后续查状态 / 改备注 / 删除都用它 */
     private Long mdStorageId;
 
-    /** 原始文件名 */
     private String fileName;
 
     /** 文件大小(字节) */
@@ -30,7 +29,6 @@ public class MergeFileRspVO {
      */
     private Integer status;
 
-    /** 处理状态的中文说明 */
     private String statusDesc;
 
     /**

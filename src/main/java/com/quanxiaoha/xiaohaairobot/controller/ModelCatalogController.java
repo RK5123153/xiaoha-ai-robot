@@ -31,9 +31,8 @@ public class ModelCatalogController {
     /**
      * 列出所有<b>当前调得通</b>的模型,按排序号排 —— 前端模型选择器用这个。
      *
-     * <p>⚠️ 只给「provider 配了 key」的模型:清单里可能列着当前环境连不上的模型
-     * (比如 deepseek 的 key 只有生产环境有),那些列出来的话,
-     * 用户点一下才发现调不通 —— 白跑一趟,还像出了 bug。
+     * <p>⚠️ 只给「provider 配了 key」的模型 —— 清单里可能列着当前环境连不上的模型
+     * (比如 deepseek 的 key 只有生产环境有),用户点一下才发现调不通,白跑一趟还像出了 bug。
      * 不传 {@code model=} 时走的是默认模型,那个永远可用,不在清单里也不影响。
      */
     @GetMapping("/models")
@@ -50,7 +49,7 @@ public class ModelCatalogController {
      * @param code        模型 ID(调用时 {@code ?model=} 传它)
      * @param name        展示名
      * @param provider    provider 名(对应 application-models.yml 里的 app.models.&lt;provider&gt;)
-     * @param description 简介
+     * @param description 模型说明(前端展示用;库里没填就是 null)
      * @param webSearch   是否支持联网搜索
      */
     public record ModelInfo(String code, String name, String provider,

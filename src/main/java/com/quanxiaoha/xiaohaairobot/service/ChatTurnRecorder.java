@@ -22,7 +22,6 @@ public class ChatTurnRecorder {
 
     private static final Logger log = LoggerFactory.getLogger(ChatTurnRecorder.class);
 
-    /** 所有落库目标(记忆 / 归档,按 @Order 排序) */
     private final List<TurnStore> stores;
 
     public ChatTurnRecorder(List<TurnStore> stores) {
@@ -39,7 +38,6 @@ public class ChatTurnRecorder {
             try {
                 store.store(turn);
             } catch (RuntimeException e) {
-                // 记一条 WARN 就往下走:下一个目标照写
                 log.warn("[turn] 落库失败,目标={},chatId={}: {}",
                         store.getClass().getSimpleName(), turn.chatId(), e.getMessage());
             }

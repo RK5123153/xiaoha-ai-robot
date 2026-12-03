@@ -46,7 +46,6 @@ public interface EsChunkService {
      * <p>⚠️ <b>删文件时必须一起调</b>:不然这些块还留在索引里,
      * 照样会被检索到、照样会被当成引用出处给用户看(内容还是已经删掉的知识)。
      *
-     * @param fileId 文件 ID
      * @throws IOException ES 连不上 / 删除失败
      */
     void deleteByFileId(Long fileId) throws IOException;
@@ -57,9 +56,9 @@ public interface EsChunkService {
      * <p>⚠️ <b>ES 挂了当「没命中」处理</b>:返回空列表,不抛异常 ——
      * 关键词召回挂了,向量那一路还能继续干活(见 {@code RagService}）。
      *
-     * @param question 用户的问题
+     * @param question 用户的问句(取字面词去 match 查询)
      * @param kbId     知识库 ID;null = 不按知识库过滤
-     * @param limit    最多返回几条
+     * @param limit    最多返回几块
      * @return 命中的块(按相关度从高到低);没有命中 / ES 不可用 = 空列表
      */
     List<Document> search(String question, Long kbId, int limit);

@@ -12,13 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link ChatModelRouter} 的单元测试 —— 不起 Spring 上下文,不连数据库,不烧 token。
- *
- * <p>覆盖:模型清单里的 code / 展示名都能路由到正确的 provider;
- * yml 里的 alias 优先级高于清单;清单里 provider 没配的当没命中。
  */
 class ChatModelRouterTests {
 
-    /** 一个 minimax provider(带别名) */
     private static ModelCatalogProperties.ProviderConfig minimax() {
         ModelCatalogProperties.ProviderConfig cfg = new ModelCatalogProperties.ProviderConfig();
         cfg.setType("anthropic");
@@ -28,7 +24,6 @@ class ChatModelRouterTests {
         return cfg;
     }
 
-    /** 一个 deepseek provider */
     private static ModelCatalogProperties.ProviderConfig deepseek() {
         ModelCatalogProperties.ProviderConfig cfg = new ModelCatalogProperties.ProviderConfig();
         cfg.setType("openai");
@@ -38,7 +33,7 @@ class ChatModelRouterTests {
         return cfg;
     }
 
-    /** 模型清单里的一行:code=deepseek-chat(真要调的),name=DeepSeek-V3(给用户看的) */
+    /** 模型清单里的一行:code=真要调的模型 ID,name=给用户看的展示名 */
     private static AiModelDO catalogRow(String code, String name, String provider) {
         return AiModelDO.builder()
                 .code(code).name(name).provider(provider)

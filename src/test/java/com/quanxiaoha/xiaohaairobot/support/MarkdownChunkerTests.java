@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class MarkdownChunkerTests {
 
-    /** 造一个切块器 */
     private static MarkdownChunker chunker(int chunkTokens, int overlapChars, int minChars) {
         CustomerServiceProperties properties = new CustomerServiceProperties();
         CustomerServiceProperties.Vectorize config = properties.getVectorize();
@@ -48,7 +47,6 @@ class MarkdownChunkerTests {
         return chunker.chunk(new MarkdownReader().loadMarkdown(markdown, Map.of()));
     }
 
-    /** 造一节很长的内容(会被拆成多片) */
     private static String longBody(int sentences) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < sentences; i++) {

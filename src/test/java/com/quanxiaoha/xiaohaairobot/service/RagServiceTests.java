@@ -59,16 +59,12 @@ class RagServiceTests {
     /** 本次测试造出来的文件 id(一个测试可能造好几份,收尾时要全清掉) */
     private final List<Long> seededFileIds = new ArrayList<>();
 
-    /** 本次测试造出来的知识库 id(收尾时要清掉) */
     private final List<Long> seededKbIds = new ArrayList<>();
 
-    /** 最后一份造出来的文件 id */
     private Long mdStorageId;
 
-    /** 向量库(真 PgVectorStore,连真库) */
     private PgVectorStore vectorStore;
 
-    /** embedding(距离可控) */
     private DistanceControlEmbeddingClient embedding;
 
     /** 关键词召回(查测试专用的向量表) */
@@ -140,8 +136,7 @@ class RagServiceTests {
      * 所以这里必须真的插一行,不能拿个假的 ID 糊弄过去。
      *
      * @param code 知识库编码(每个用例用不一样的,免得撞车)
-     * @param name 知识库名称
-     * @return 新建的知识库 ID
+     * @param name 知识库名称(用例里靠它区分是哪个库)
      */
     private Long seedKnowledgeBase(String code, String name) {
         Long id = KnowledgeBaseTestSupport.create(code, name);
@@ -152,7 +147,7 @@ class RagServiceTests {
     /**
      * 造一条文件 + 它的向量(模拟已完成的向量化)。
      *
-     * @param content    块的内容
+     * @param content    块正文(会真的写进向量库)
      * @param heading    块所属的小节(标题路径);null = 没有标题
      * @param similarity 相似度(和查询向量的相似度;距离 = 1 - 相似度)
      */
@@ -167,7 +162,7 @@ class RagServiceTests {
      * 文件表是「准」,向量元数据是「快照」,检索时两边都要对得上。
      * 只写一边的话,测试会验出线上不存在的行为。
      *
-     * @param content    块的内容
+     * @param content    块正文(会真的写进向量库)
      * @param heading    块所属的小节(标题路径);null = 没有标题
      * @param similarity 相似度(和查询向量的相似度;距离 = 1 - 相似度)
      * @param kbId       所属知识库 ID;null = 不属于任何知识库
@@ -235,7 +230,6 @@ class RagServiceTests {
      * @param maxChunksPerSection 同一个小节最多保留几条
      * @param keywordRecall      PG 字面召回开不开
      * @param esRecall           ES 全文召回开不开
-     * @return 配置
      */
     private CustomerServiceProperties properties(double maxDistance, double distanceMargin,
                                                  int maxChunksPerSection, boolean keywordRecall,
@@ -262,10 +256,6 @@ class RagServiceTests {
 
     /**
      * 造一个「ES 召回」的块 —— 同一个文件下的<b>另一块</b>(向量那边一条都没召回的那种)。
-     *
-     * @param fileId  文件 ID
-     * @param content 正文
-     * @return 文档块
      */
     private Document esChunk(Long fileId, String content) {
         Map<String, Object> metadata = new HashMap<>();
@@ -283,7 +273,6 @@ class RagServiceTests {
     /**
      * 把问题登记成「查询的方向」—— 之后每个块的距离正好是「1 - 它登记的相似度」。
      *
-     * @param question 查询文本
      * @return 原样返回(方便直接塞进 search())
      */
     private String query(String question) {
@@ -341,10 +330,8 @@ class RagServiceTests {
         String content = "常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。";
         seedVector(content, "常见问题 > 退款政策", 1.0D);
         try (SqlSession session = factory.openSession()) {
-            // 先确认能命中
             assertFalse(ragService(session, 2.0D, 0.12D).search(content, null, 5).isEmpty(), "先确认能命中");
 
-            // 把文件软删掉
             session.getMapper(AiCustomerServiceMdStorageMapper.class)
                     .delete(new LambdaQueryWrapper<AiCustomerServiceMdStorageDO>()
                             .eq(AiCustomerServiceMdStorageDO::getId, mdStorageId));
@@ -491,11 +478,9 @@ class RagServiceTests {
         esChunkService.setSearchResult(List.of(esChunk(mdStorageId, "加入星球,你将获得专属的项目实战专栏。")));
 
         try (SqlSession session = factory.openSession()) {
-            // 先确认能命中
             assertFalse(ragService(session, 0.9D, 0.12D).search(query("加入星球"), null, 5).isEmpty(),
                     "先确认能命中");
 
-            // 把文件软删掉
             session.getMapper(AiCustomerServiceMdStorageMapper.class)
                     .delete(new LambdaQueryWrapper<AiCustomerServiceMdStorageDO>()
                             .eq(AiCustomerServiceMdStorageDO::getId, mdStorageId));

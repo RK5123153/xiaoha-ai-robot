@@ -35,7 +35,6 @@ import java.time.Instant;
 @TableName("t_chat")
 public class ChatDO {
 
-    /** 主键,数据库自增 */
     @TableId(type = IdType.AUTO)
     private Long id;
 
@@ -62,7 +61,6 @@ public class ChatDO {
     /** 本会话用的模型(最后一次) */
     private String model;
 
-    /** 是否走联网搜索 */
     private Boolean webSearch;
 
     /** 消息条数(累计) */
@@ -71,10 +69,8 @@ public class ChatDO {
     /** token 消耗合计(累计) */
     private Integer totalTokens;
 
-    /** 软删标记:true = 已删除,查询时要带上 {@code deleted = false} */
     private Boolean deleted;
 
-    /** 软删时间 */
     private Instant deletedTime;
 
     /** 创建时间(数据库默认值 CURRENT_TIMESTAMP) */

@@ -33,11 +33,6 @@ public final class EsTestSupport {
     private EsTestSupport() {
     }
 
-    /**
-     * 造一个 ES 客户端。
-     *
-     * @return ES 客户端
-     */
     public static ElasticsearchClient client() {
         URI uri = URI.create(prop("es.uri", DEFAULT_URI));
         // ⚠️ HttpHost 的参数顺序是 (scheme, host, port) —— 写反了编译不过
@@ -49,9 +44,6 @@ public final class EsTestSupport {
 
     /**
      * ES 是不是连得上 —— 连不上测试就跳过(assumption),别让整个构建挂掉。
-     *
-     * @param client ES 客户端
-     * @return 连得上就是 true
      */
     public static boolean reachable(ElasticsearchClient client) {
         try {
@@ -64,8 +56,6 @@ public final class EsTestSupport {
 
     /**
      * 把测试索引删掉 —— 不在用户的 ES 上留东西。
-     *
-     * @param client ES 客户端
      */
     public static void dropTestIndex(ElasticsearchClient client) {
         try {

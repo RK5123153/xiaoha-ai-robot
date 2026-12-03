@@ -40,7 +40,6 @@ import java.time.Instant;
 @TableName("t_ai_customer_service_file_storage")
 public class AiCustomerServiceFileStorageDO {
 
-    /** 主键,数据库自增 */
     @TableId(type = IdType.AUTO)
     private Long id;
 
@@ -72,16 +71,12 @@ public class AiCustomerServiceFileStorageDO {
     /** 合并后的文件路径 —— <b>相对存储根目录</b>的路径(换机器只要改配置) */
     private String filePath;
 
-    /** 文件总大小(字节) */
     private Long fileSize;
 
-    /** 每个分片的大小(字节)—— 合并时用来核对总大小 */
     private Long chunkSize;
 
-    /** 总分片数 */
     private Integer totalChunks;
 
-    /** 已上传成功的分片数 */
     private Integer uploadedChunks;
 
     /** 处理状态:0上传中 1待处理 2向量化中 3已完成 4失败(见 {@code AiCustomerServiceFileStatusEnum}) */
@@ -96,10 +91,8 @@ public class AiCustomerServiceFileStorageDO {
     /** 合并后登记进知识库的文件 ID(还没合并时是 null)—— 见 {@code t_ai_customer_service_md_storage} */
     private Long mdStorageId;
 
-    /** 备注 */
     private String remark;
 
-    /** 处理失败时的错误原因 */
     private String errorMsg;
 
     /**

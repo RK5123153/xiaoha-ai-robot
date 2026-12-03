@@ -162,10 +162,10 @@ spring:
       memory:
         repository:
           cassandra:
-            keyspace: xiaoha_ai_robot # 键空间(相当于数据库名)
-            table: t_ai_chat_memory # 表名
-            time-to-live: 1095d # 数据自动过期时间(1095 天 ≈ 3 年)
-            initialize-schema: true # 启动时自动建键空间/表
+            keyspace: xiaoha_ai_robot # 相当于数据库名
+            table: t_ai_chat_memory
+            time-to-live: 1095d # ≈ 3 年
+            initialize-schema: true
 
   # ── Elasticsearch(关键词召回那一路)──
   # ⚠️ **连不上不会让应用起不来**:客户端是懒连接的,ES 挂了照样启动,
@@ -206,15 +206,15 @@ spring:
     url: ${POSTGRES_URL}
     username: ${POSTGRES_USERNAME}
     password: ${POSTGRES_PASSWORD}
-    hikari: # HikariCP 连接池配置
-      pool-name: Xiaoha-AIRobot-HikariCP # 自定义连接池名称
-      auto-commit: true # 是否自动提交事务
-      connection-timeout: 30000 # 连接超时时间(毫秒)
-      idle-timeout: 600000 # 空闲连接存活最大时间(毫秒)
-      max-lifetime: 1800000 # 连接最大存活时间(毫秒)
-      minimum-idle: 5 # 最小空闲连接数
-      maximum-pool-size: 20 # 最大连接池大小
-      validation-timeout: 5000 # 连接校验超时(毫秒)
+    hikari: # 下面几个超时项的单位都是毫秒
+      pool-name: Xiaoha-AIRobot-HikariCP
+      auto-commit: true
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+      minimum-idle: 5
+      maximum-pool-size: 20
+      validation-timeout: 5000
 
   # 500 响应体带不带异常信息(Boot 4 的错误页属性挪到了 spring.web.error.*,旧名 server.error.* 已失效)。
   # ⚠️ 生产**不外泄**异常细节(公共配置里是 never)—— 本机调试要在 application-local.yml 里改成 always/true。
@@ -410,7 +410,7 @@ app:
     # ⚠️ 它是「锦上添花」:接口挂了 / 余额不足,一律退回 RRF 融合顺序,检索链路照常。
     rerank:
       # 总开关 —— 关掉之后检索链路一个字都不变(还是 RRF 融合顺序 + 原来的 top-k)。
-      # ⚠️ 这是「优化前 / 优化后」的对照组开关:改回 false 重启,拿同一个问题对比两个版本。
+      # ⚠️ 这是「优化前 / 优化后」的对照组开关(同上面的 hybrid-enabled)。
       enabled: true
       # 重排模型名(百炼的文本排序模型)
       model: qwen3-rerank
@@ -724,8 +724,8 @@ app:
       image:
         base-url: https://api.minimaxi.com/v1
         model: MiniMax-H3-Image        # 另一个可选:MiniMax-H3-Image-Highspeed(更快)
-        size: 1024x1024                # 默认分辨率(宽x高)
-        n: 1                           # 默认生成张数
+        size: 1024x1024                # 宽x高
+        n: 1
         # 图片模型自己的别名(和上面的聊天别名分开,避免两边撞名)
         aliases:
           h3-image: MiniMax-H3-Image
@@ -735,10 +735,10 @@ app:
       # ⚠️ 视频接口不是 OpenAI 兼容协议,Spring AI 没有封装,这里用 MiniMax 原生的 /v1/video_generation(提交)、/v1/query/video_generation(查状态)、/v1/files/retrieve(拿下载地址);base-url 不带 /v1。
       video:
         base-url: https://api.minimaxi.com
-        model: I2V-01                # 图生视频模型
-        duration: 6                  # 时长(秒)
-        resolution: 1080P            # 分辨率
-        poll-interval-seconds: 5     # 轮询间隔(前端轮询 / SSE 推进度时用)
+        model: I2V-01
+        duration: 6                  # 秒
+        resolution: 1080P
+        poll-interval-seconds: 5     # 前端轮询 / SSE 推进度时用
 
     # 临时试一个新模型 ID 又不想动 yml? 直接 ?model=<完整模型ID> 走 passthrough 兜底,
     # 用 default-provider 的配置动态 build ChatModel;启动日志会打 [model-registry] 便于排查。

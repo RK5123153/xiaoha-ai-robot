@@ -39,7 +39,6 @@ class ToolResultGuardTests {
                 "avatar_apiurl_2":"https://q1.qlogo.cn/g?b=qq&nk=2081926426&s=640",\
                 "avatar_apiurl_3":"https://q2.qlogo.cn/headimg_d?dst_uin=2081926426&spec=640"}}"""));
 
-        // 三个字段都应该指向那个能用的地址
         assertTrue(result.contains("https://q1.qlogo.cn/g?b=qq&nk=2081926426&s=640"), "应换成可用地址:" + result);
         assertTrue(!result.contains("headimg_d"), "失效地址应被替换掉:" + result);
         // 里层的其它字段不能丢(里层 JSON 在外层里是字符串,引号被转义过)

@@ -43,8 +43,6 @@ public interface CustomerServiceFileListMapper {
      * @param fileName 文件名(子串,大小写不敏感);null = 不过滤
      * @param startDate 创建时间起点(含);null = 不限
      * @param endDate   创建时间终点(含当天);null = 不限
-     * @param limit    每页多少条
-     * @param offset   跳过多少条
      * @return 一页文件(两种行混着,靠 {@code recordType} 区分)
      */
     @Select("""
@@ -143,7 +141,6 @@ public interface CustomerServiceFileListMapper {
      * @param fileName 文件名(子串,大小写不敏感);null = 不过滤
      * @param startDate 创建时间起点(含);null = 不限
      * @param endDate   创建时间终点(含当天);null = 不限
-     * @return 总条数
      */
     @Select("""
             SELECT count(*) FROM (

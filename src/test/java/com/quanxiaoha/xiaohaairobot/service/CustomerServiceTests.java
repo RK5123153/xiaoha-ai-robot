@@ -73,11 +73,9 @@ class CustomerServiceTests {
 
     private static SqlSessionFactory factory;
 
-    /** 文件存储的临时根目录 */
     @TempDir
     static Path tempDir;
 
-    /** 本次测试造出来的记录 id(每个用例单独清) */
     private final List<Long> createdIds = new ArrayList<>();
 
     /** 发布出去的事件(录下来,好断言「上传完确实发了事件」) */
@@ -131,11 +129,6 @@ class CustomerServiceTests {
      *
      * <p>⚠️ 需要「先往向量库里塞点东西再删」的用例,得自己拿着向量库那个实例 ——
      * 这里面造一个和 service 用的是同一个。
-     *
-     * @param session     MyBatis 会话
-     * @param maxFileSize 单文件大小上限
-     * @param vectorStore 向量库
-     * @return service
      */
     private CustomerService service(SqlSession session, long maxFileSize, VectorStore vectorStore) {
         CustomerServiceProperties properties = new CustomerServiceProperties();
@@ -181,9 +174,6 @@ class CustomerServiceTests {
      * {@code selectById} 命中缓存就会拿到改之前的旧状态(「待处理」),
      * 于是删除被状态闸门拦下来 —— 测的就不是「删得掉」而是「缓存有多坑」了。
      * (生产环境没这个问题:一次请求一个 SqlSession,上传和删除不在同一个会话里。)
-     *
-     * @param session     MyBatis 会话
-     * @param mdStorageId 文件 ID
      */
     private static void markCompleted(SqlSession session, long mdStorageId) {
         session.getMapper(AiCustomerServiceMdStorageMapper.class)
@@ -216,7 +206,6 @@ class CustomerServiceTests {
             assertEquals((long) content.getBytes(StandardCharsets.UTF_8).length, vo.getFileSize());
             createdIds.add(vo.getId());
 
-            // 库里那一行
             AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
                     .selectById(vo.getId());
             assertNotNull(record, "记录应该真的入库了");
@@ -231,7 +220,6 @@ class CustomerServiceTests {
             //    症状是「刚传上去的知识,选了知识库就问不到了」
             assertEquals(KnowledgeBaseTestSupport.defaultKbId(), record.getKbId());
 
-            // 磁盘上那个文件
             Path stored = tempDir.resolve(record.getFilePath()).normalize();
             assertTrue(Files.isRegularFile(stored), "文件应该落在 " + record.getFilePath());
             assertEquals(content, Files.readString(stored, StandardCharsets.UTF_8), "落盘的内容要和上传的一致");
@@ -403,7 +391,6 @@ class CustomerServiceTests {
             createdIds.add(docx.getData().getId());
             assertEquals(AiCustomerServiceMdStatusEnum.PENDING.getCode(), docx.getData().getStatus());
 
-            // TXT 是纯文本,直接传
             Response<MdUploadRspVO> txt = service.uploadFile(
                     new MockMultipartFile("file", "常见问题.txt", "text/plain",
                             "加入星球都能享受哪些服务呀？".getBytes(StandardCharsets.UTF_8)));
@@ -531,7 +518,6 @@ class CustomerServiceTests {
         }
     }
 
-    /** 统计存储目录里的文件数(递归) */
     private long countFiles() throws IOException {
         if (!Files.exists(tempDir)) {
             return 0;
@@ -628,7 +614,6 @@ class CustomerServiceTests {
             assertEquals(2, page2.getCurrent());
             assertFalse(page2.getData().isEmpty(), "第二页该有东西");
             assertEquals(ids.get(0), page2.getData().get(0).getId(), "第二页第一条是我造的最老那条");
-            // 两页不能重复
             assertTrue(page1.getData().stream().noneMatch(f -> ids.get(0).equals(f.getId())),
                     "第 1 页不该出现第 2 页的记录");
         }
@@ -721,7 +706,6 @@ class CustomerServiceTests {
             assertFalse(after.getData().stream().anyMatch(f -> jiaId.equals(f.getId())),
                     "起始日期在当天之后,不该命中");
 
-            // 宽区间 → 该在
             MdFileListReqVO wide = new MdFileListReqVO();
             wide.setSize(100);
             wide.setFileName("条件查询甲");
@@ -739,10 +723,6 @@ class CustomerServiceTests {
      *
      * <p>⚠️ 为什么不直接用 {@code Instant.now()} 换算:表里是 {@code timestamptz},
      *    「哪一天」取决于会话时区 —— 用库自己的 {@code create_time::date} 才不会有偏差。
-     *
-     * @param session MyBatis 会话
-     * @param id      文件 id
-     * @return 该文件创建那天的日期
      */
     private static LocalDate pgDate(SqlSession session, long id) throws SQLException {
         try (var st = session.getConnection().createStatement();
@@ -869,7 +849,6 @@ class CustomerServiceTests {
             BizException e2 = assertThrows(BizException.class, () -> service.deleteFile(req));
             assertEquals(ResponseCodeEnum.MD_FILE_CANT_DELETE.getErrorCode(), e2.getErrorCode());
 
-            // 拒了之后,库里那一行和磁盘上的文件都原样留着
             assertNotNull(session.getMapper(AiCustomerServiceMdStorageMapper.class).selectById(id),
                     "被拒的删除不该把记录删掉");
             assertTrue(Files.isRegularFile(onDisk), "被拒的删除不该把磁盘上的文件删掉");

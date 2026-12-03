@@ -50,13 +50,10 @@
         -->
         <Property name="LOG_PATTERN">%d{yyyy-MM-dd HH:mm:ss.SSS} [%t] [%X{traceId}] %-5level %logger{40} - %msg%n</Property>
 
-        <!-- 单个日志文件涨到多大就滚动 -->
         <Property name="MAX_FILE_SIZE">100MB</Property>
 
-        <!-- 归档日志保留多久(天),超期的自动删 -->
         <Property name="MAX_HISTORY">30d</Property>
 
-        <!-- 同一个滚动周期(比如同一天)最多留几个归档文件 -->
         <Property name="MAX_ARCHIVE_PER_DAY">30</Property>
     </Properties>
 
@@ -151,7 +148,7 @@
 
         <!--
             本项目的包:开发环境打 DEBUG、生产打 INFO —— 级别由 application-{profile}.yml 的
-            logging.level.com.quanxiaoha.xiaohaairobot 决定(见 application-dev.yml / -prod.yml)。
+            logging.level.com.quanxiaoha.xiaohaairobot 决定(见 application-local.yml / application-test.yml)。
 
             ⚠️ additivity="false" 必须写:自己挂了 AppenderRef,再冒到 root 就会写两遍。
             ⚠️ level="info" 只是兜底(yml 没配时按这个走);它会被 yml 的 logging.level 覆盖掉。

@@ -41,9 +41,9 @@ public final class WebSearchSupport {
      * <p>入参必须是「已经从模型默认选项 mutate 出来」的选项(见 {@code PromptOptionsSupport#merge}),
      * 不能是 {@code new ChatOptions()} —— 那样 model / api_key / max_tokens 全丢,请求直接废掉。
      *
-     * @param options  本次请求生效中的选项
-     * @param cfg      该 provider 的配置(拿 {@code web-search} 节点)
-     * @param enabled  本次请求要不要联网搜索
+     * @param options  本次请求的选项(必须是从模型默认选项 mutate 出来的,不能是 new ChatOptions())
+     * @param cfg      provider 的配置(取 web-search 子节点)
+     * @param enabled  这次要不要开联网搜索
      * @param provider provider 名(拼错误信息用)
      * @param model    模型 ID(拼错误信息用)
      * @return 生效中的选项(没开联网搜索时原样返回)
@@ -55,7 +55,6 @@ public final class WebSearchSupport {
                                     String provider,
                                     String model) {
         if (!enabled) {
-            // 不联网搜索 = 什么都不用改
             return options;
         }
 
@@ -85,7 +84,6 @@ public final class WebSearchSupport {
      *
      * <p>各协议都试一遍,谁认出来算谁的(协议不匹配的策略直接返回空列表)。
      *
-     * @param response 模型响应(可以是 null)
      * @return 来源列表(没联网 / 厂商没回来源 → 空列表)
      */
     public static List<ChatSource> sourcesOf(ChatResponse response) {

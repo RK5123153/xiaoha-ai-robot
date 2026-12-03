@@ -28,19 +28,13 @@ import java.util.regex.Pattern;
 
 /**
  * 知识库文件读取器 —— <b>按扩展名选对应的 Reader</b>,把文件读成 Spring AI 的
- * {@link Document} 集合。
- *
- * <p>各格式用的底层组件(都是 Spring AI 现成的,别自己搓):
- * <ul>
- *   <li><b>Markdown</b> —— {@link MarkdownReader}(底层 commonmark),能解析出标题层级;</li>
- *   <li><b>PDF</b> —— {@link PagePdfDocumentReader}(底层 PDFBox),<b>按页</b>读;</li>
- *   <li><b>Word</b> —— {@link TikaDocumentReader}(底层 Apache Tika),整篇读;</li>
- *   <li><b>TXT</b> —— {@link TextReader},整篇读。</li>
- * </ul>
+ * {@link Document} 集合。各格式用的底层组件(都是 Spring AI 现成的,别自己搓):
+ * Markdown —— {@link MarkdownReader}(commonmark,能解析出标题层级);
+ * PDF —— {@link PagePdfDocumentReader}(PDFBox,<b>按页</b>读);
+ * Word —— {@link TikaDocumentReader}(Apache Tika,整篇读);TXT —— {@link TextReader},整篇读。
  *
  * <p>⚠️ <b>Reader 只负责「读出文本」,切块是 {@link MarkdownChunker} 的事</b>:
  * PDF 的一页、Word 的一整篇,进来都还只是「文档块」,超长的再交给 Token 切分器拆。
- * 所以各格式的最终块数 = 「Reader 读出的块数」经过一次 Token 切分之后的结果。
  *
  * <p>⚠️ <b>业务元数据(文件 ID、原始文件名)统一在这里附加</b>:
  * 各 Reader 都不支持「传一份元数据进去」,所以都是读完之后合并
@@ -69,7 +63,6 @@ public class KnowledgeDocumentReader {
     private static final Pattern SPACE_BETWEEN_CJK = Pattern.compile(
             "(?<=[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef]) +(?=[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef])");
 
-    /** Markdown 读取器 */
     private final MarkdownReader markdownReader;
 
     public KnowledgeDocumentReader(MarkdownReader markdownReader) {
@@ -79,12 +72,9 @@ public class KnowledgeDocumentReader {
     /**
      * 按扩展名选 Reader,把文件读成文档块集合。
      *
-     * @param file           文件在磁盘上的位置
+     * @param file            磁盘上的文件路径
      * @param originalFileName 原始文件名(用来判格式)
-     * @param metadatas      附加到每个文档块上的业务元数据(文件 ID、原始文件名……)
-     * @return 文档块集合(顺序 = 原文顺序)
-     * @throws BizException 格式不支持
-     * @throws IOException   读文件失败
+     * @param metadatas       附加到每个文档上的元数据(文件 ID、块序号等)
      */
     public List<Document> read(Path file, String originalFileName, Map<String, Object> metadatas)
             throws IOException {
@@ -162,9 +152,6 @@ public class KnowledgeDocumentReader {
      *
      * <p>⚠️ <b>只对 PDF 做这一步</b>:Word / txt 读出来是干净的文本,
      * 走同一套「压缩空格」的规则反而可能把有意义的排版吃掉。
-     *
-     * @param text PDF 读出来的原始文本
-     * @return 收拾过的文本
      */
     static String normalizePdfText(String text) {
         if (text == null || text.isBlank()) {
@@ -185,8 +172,7 @@ public class KnowledgeDocumentReader {
      * Word —— 底层 Apache Tika,整篇读成一个文档块。
      *
      * <p>⚠️ Tika 是通用解析框架:{@code .doc} / {@code .docx} / {@code .ppt} /
-     * {@code .html} 都能解。本项目只放行 Word,但用 Tika 意味着以后加格式
-     * 基本不用改代码。
+     * {@code .html} 都能解。本项目只放行 Word,但用 Tika 意味着以后加格式基本不用改代码。
      */
     private List<Document> readWord(Path file) {
         Resource resource = new FileSystemResource(file);
@@ -199,7 +185,7 @@ public class KnowledgeDocumentReader {
      *
      * <p>⚠️ <b>不做任何 Markdown 解析</b>:纯文本就是纯文本。
      * 真要在 txt 里分节,让运营写成 Markdown 再传 {@code .md} 就行 ——
-     * 同一份内容走两条路、切出来的块还不一样,是给自己找麻烦。
+     * 同一份内容走两条路、切出来的块还不一样。
      */
     private List<Document> readTxt(Path file) throws IOException {
         byte[] bytes = Files.readAllBytes(file);
@@ -219,9 +205,6 @@ public class KnowledgeDocumentReader {
      *
      * <p>⚠️ <b>为什么严格解</b>:用「替换」策略的话,任何一段非法字节都会被悄悄吃掉,
      * 永远走不到 GBK 那一支。这里显式设成 {@code REPORT},解不了就抛出来。
-     *
-     * @param bytes 文件内容
-     * @return 识别出来的编码
      */
     private static Charset detectCharset(byte[] bytes) {
         try {
@@ -246,10 +229,6 @@ public class KnowledgeDocumentReader {
      * (服务端生成的 UUID),不是用户认识的那个名字 —— 把它带进向量元数据,
      * 前端展示「引用出处」时看到的就是一串没头没尾的 UUID。
      * 用户认识的名字在业务元数据 {@code originalFileName} 里。
-     *
-     * @param documents Reader 读出来的文档块
-     * @param metadatas 业务元数据
-     * @return 附加完元数据的文档块
      */
     private static List<Document> withMetadata(List<Document> documents, Map<String, Object> metadatas) {
         if (metadatas == null || metadatas.isEmpty()) {

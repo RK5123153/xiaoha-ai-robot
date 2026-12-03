@@ -53,7 +53,6 @@ class ChatServiceTests {
 
     private static SqlSessionFactory factory;
 
-    /** 本轮测试造出来的会话 uuid(用完清掉) */
     private String testUuid;
 
     private final StubMemoryRepository memoryRepository = new StubMemoryRepository();
@@ -360,7 +359,6 @@ class ChatServiceTests {
                     new ChatSessionService.TurnMeta("MiniMax-M3", 200), ChatSessionService.STATUS_COMPLETED);
             session.commit();
 
-            // 记忆窗口:两轮都在(都是成功的)
             memoryRepository.saveAll(testUuid, List.of(
                     new UserMessage("第一问"), new AssistantMessage("第一答"),
                     new UserMessage("第二问"), new AssistantMessage("第二答")));
@@ -399,7 +397,6 @@ class ChatServiceTests {
                     new ChatSessionService.TurnMeta("MiniMax-M3", 0), ChatSessionService.STATUS_ERROR);
             session.commit();
 
-            // 记忆窗口:只有成功的第一轮
             memoryRepository.saveAll(testUuid, List.of(
                     new UserMessage("第一问"), new AssistantMessage("第一答")));
 
@@ -517,10 +514,8 @@ class ChatServiceTests {
      */
     private static class StubMemoryRepository implements ChatMemoryRepository {
 
-        /** 各会话的记忆窗口 */
         private final Map<String, List<Message>> windows = new HashMap<>();
 
-        /** 模拟 Cassandra 挂了 */
         private boolean failOnDelete;
 
         @Override

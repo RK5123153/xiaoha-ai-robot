@@ -15,10 +15,8 @@ import java.util.function.Function;
  * 这里做了三处调整(都是本项目实际踩到的坑):
  *
  * <ol>
- *   <li><b>思考链和正文分开</b>:Anthropic 协议(MiniMax 走的就是它)把思考文本放在
- *       {@code output.getText()} 里,靠 {@code metadata["thinking"]} 标记 —— 直接拼 getText()
- *       会把一整段英文思考过程当成正文打印出来。这里复用 {@link StreamChunkExtractor} 分流:
- *       正文打 INFO,思考链打 DEBUG。</li>
+ *   <li><b>思考链和正文分开</b>:复用 {@link StreamChunkExtractor} 分流,正文打 INFO、思考链打 DEBUG ——
+ *       直接拼 {@code getText()} 会把思考过程当成正文打印出来。</li>
  *   <li><b>分片打 DEBUG、完整回答打 INFO</b>:一次长回答几百个分片,逐片打 INFO 会把控制台刷爆,
  *       真正的「完整回答」反而被淹了。</li>
  *   <li><b>有上限</b>:完整回答最多打印 {@link #MAX_ANSWER_CHARS} 字,超了截断并标明原长度
@@ -33,7 +31,6 @@ import java.util.function.Function;
  */
 public final class StreamAnswerLogger {
 
-    /** 完整回答最多打印多少字(超出截断) */
     public static final int MAX_ANSWER_CHARS = 20000;
 
     /** 思考链最多打印多少字(超出截断)—— 思考链是排查用的,不用给正文那么大的额度 */
@@ -46,9 +43,6 @@ public final class StreamAnswerLogger {
 
     /**
      * 包装一条流:逐块 DEBUG 打印,流正常结束时 INFO 打印完整回答。
-     *
-     * @param flux 模型流
-     * @return 包装后的流(元素类型不变)
      */
     public static Flux<ChatResponse> logAnswer(Flux<ChatResponse> flux) {
         return logAnswer(flux, Function.identity());
@@ -58,10 +52,8 @@ public final class StreamAnswerLogger {
      * 包装一条流 —— 分片本身不是 {@link ChatResponse} 时用这个重载
      * (advisor 链里的分片是 {@code ChatClientResponse},要用它的 {@code chatResponse()} 掏出来)。
      *
-     * @param flux      模型流
+     * @param flux      要包装的原始流(打印挂在订阅上,不订阅它就什么都不会打)
      * @param extractor 从分片里取 ChatResponse 的函数(拿不到就返回 null,那一帧跳过)
-     * @param <T>       分片类型
-     * @return 包装后的流(元素类型不变)
      */
     public static <T> Flux<T> logAnswer(Flux<T> flux, Function<T, ChatResponse> extractor) {
         // ⚠️ Reactor 的信号是串行的 —— doOnNext 不会并发执行,普通 StringBuilder 就是安全的,
@@ -120,8 +112,6 @@ public final class StreamAnswerLogger {
     /**
      * 打印一条完整回答 —— 直连 ChatModel 的同步路径用这个
      * (走 ChatClient 的同步路径由 {@code StreamAnswerAdvisor} 打,别重复打)。
-     *
-     * @param response 模型响应
      */
     public static void logComplete(ChatResponse response) {
         if (response == null) {
@@ -136,7 +126,7 @@ public final class StreamAnswerLogger {
      * <p>正文为空时打 WARN 而不是打一个空 banner —— 那说明模型压根没吐出正文
      * (多半是思考链把 max_tokens 吃光了),这个结论比「空回答」本身更有价值。
      *
-     * @param answer       正文
+     * @param answer       本轮的完整正文(为空时打 WARN 而不是打空 banner)
      * @param finishReason 结束原因(可为 null)
      */
     public static void logComplete(String answer, String finishReason) {
@@ -169,10 +159,6 @@ public final class StreamAnswerLogger {
 
     /**
      * 截断过长文本 —— 超出上限时在末尾标明原长度,免得看的人以为模型就答了这么多。
-     *
-     * @param text 原文
-     * @param max  最大长度
-     * @return 截断后的文本
      */
     private static String clip(String text, int max) {
         if (text == null || text.length() <= max) {

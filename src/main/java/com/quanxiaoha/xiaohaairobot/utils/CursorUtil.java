@@ -25,7 +25,6 @@ import java.util.Base64;
  */
 public final class CursorUtil {
 
-    /** 锚点里的分隔符 */
     private static final char SEPARATOR = ':';
 
     private CursorUtil() {
@@ -36,13 +35,11 @@ public final class CursorUtil {
      *
      * @param sortKey 排序键(本项目是消息的发布时间)
      * @param id      同一排序键下的次序(本项目是消息 ID)
-     * @return 游标串
      */
     public static String encode(Instant sortKey, long id) {
         if (sortKey == null) {
             throw new IllegalArgumentException("游标的排序键不能为空");
         }
-        // 微秒精度:秒 * 1e6 + 纳秒 / 1000
         long micros = sortKey.getEpochSecond() * 1_000_000L + sortKey.getNano() / 1_000L;
         String raw = micros + String.valueOf(SEPARATOR) + id;
         return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
@@ -53,9 +50,6 @@ public final class CursorUtil {
      *
      * <p>⚠️ <b>解不出来必须报错,不能当成「没有游标」</b>:悄悄退回第一页的话,
      * 前端会以为拿到的是「下一页」,实际是最新的一页 —— 历史消息直接重复。
-     *
-     * @param cursor 游标串
-     * @return 锚点
      */
     public static Anchor decode(String cursor) {
         if (cursor == null || cursor.isBlank()) {
@@ -87,9 +81,6 @@ public final class CursorUtil {
 
     /**
      * 游标锚点 —— 「比这一行更早」的位置。
-     *
-     * @param sortKey 排序键
-     * @param id      同一排序键下的次序
      */
     public record Anchor(Instant sortKey, long id) {
     }

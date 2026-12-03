@@ -40,7 +40,6 @@ class MybatisPlusTests {
 
     private static SqlSessionFactory factory;
 
-    /** 本次测试造出来的会话 uuid(每个用例单独一个) */
     private String testUuid;
 
     @BeforeAll
@@ -63,7 +62,6 @@ class MybatisPlusTests {
         }
     }
 
-    /** 造一个只属于本次测试的会话 uuid */
     private String newUuid() {
         testUuid = "it-test-" + UUID.randomUUID();
         return testUuid;
@@ -87,7 +85,6 @@ class MybatisPlusTests {
                     .build());
             session.commit();
 
-            // 主键自增回填了没有
             ChatDO inserted = chatMapper.selectByUuid(uuid);
             assertNotNull(inserted, "刚插进去的会话应该查得到");
             assertNotNull(inserted.getId(), "IdType.AUTO 应该把自增主键回填到 DO 上");
@@ -113,7 +110,6 @@ class MybatisPlusTests {
                     .uuid(chatUuid).scene(ChatSessionService.SCENE_CHAT)
                     .summary("普通聊天").deleted(false)
                     .messageCount(0).totalTokens(0).webSearch(false).build());
-            // AI 客服场景的会话
             chatMapper.insert(ChatDO.builder()
                     .uuid(csUuid).scene(ChatSessionService.SCENE_CUSTOMER_SERVICE)
                     .summary("AI 客服会话").deleted(false)
@@ -128,7 +124,6 @@ class MybatisPlusTests {
             assertTrue(list.stream().anyMatch(c -> chatUuid.equals(c.getUuid())), "普通会话应该在列表里");
             assertFalse(list.stream().anyMatch(c -> csUuid.equals(c.getUuid())), "AI 客服的会话不该混进列表");
 
-            // 按另一个场景查,拿到的就是另一批
             List<ChatDO> csList = chatMapper.listLatestChats(ChatSessionService.SCENE_CUSTOMER_SERVICE, 100);
             assertTrue(csList.stream().anyMatch(c -> csUuid.equals(c.getUuid())), "换个场景查就该查到它");
         } finally {

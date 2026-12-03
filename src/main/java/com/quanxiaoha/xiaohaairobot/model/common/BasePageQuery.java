@@ -7,13 +7,9 @@ import lombok.Data;
 /**
  * 页码分页请求基类 —— 所有「按页翻」的列表接口的入参都继承它。
  *
- * <p>和 {@link BaseCursorQuery}(游标分页)是一对:
- * <ul>
- *   <li><b>游标分页</b>:聊天历史那种「一直往下翻」的列表 —— 只追加、越翻越深,
- *       页码没意义(第 100 页要扫掉前面 99 页的数据),而且随时可能有新消息插进来,页码会漂;</li>
- *   <li><b>页码分页</b>:运营后台那种「翻页找东西」的列表 —— 知识库文件、模型清单,
- *       用户要的是「第 3 页 / 共 5 页」,总条数本身就是有用的信息。</li>
- * </ul>
+ * <p>和 {@link BaseCursorQuery}(游标分页)是一对:聊天历史那种「一直往下翻」的列表用游标
+ * (只追加、随时可能有新消息插进来,页码会漂),运营后台「翻页找东西」的列表用页码
+ * (用户要的是「第 3 页 / 共 5 页」,总条数本身就是有用的信息)。
  *
  * <p>⚠️ <b>子类别别加 {@code @Builder}</b>:Lombok 的 {@code @Builder} 只收集<b>本类</b>的字段,
  * 父类的 current / size 会被静默丢掉(编译能过,调用方却发现设不进去)。
@@ -25,10 +21,8 @@ import lombok.Data;
 @Data
 public class BasePageQuery {
 
-    /** 默认一页多少条 */
     public static final int DEFAULT_SIZE = 10;
 
-    /** 一页最多多少条 */
     public static final int MAX_SIZE = 100;
 
     /**
@@ -50,16 +44,10 @@ public class BasePageQuery {
     @Max(value = MAX_SIZE, message = "每页条数不能超过 " + MAX_SIZE + " 条")
     private Integer size = DEFAULT_SIZE;
 
-    /**
-     * 实际生效的页号 —— 显式传了 null / 0 时退回第 1 页。
-     */
     public int currentOrDefault() {
         return (current == null || current < 1) ? 1 : current;
     }
 
-    /**
-     * 实际生效的一页条数 —— 显式传了 null 时退回默认值。
-     */
     public int sizeOrDefault() {
         if (size == null || size < 1) {
             return DEFAULT_SIZE;

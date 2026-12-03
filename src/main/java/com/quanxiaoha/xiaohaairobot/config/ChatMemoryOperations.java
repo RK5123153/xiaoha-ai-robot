@@ -33,8 +33,7 @@ public class ChatMemoryOperations {
     /**
      * 读某个会话的历史消息,顺序是 [u1, a1, u2, a2, …]。
      *
-     * @param conversationId 会话 ID
-     * @return 历史消息(会话不存在时返回空列表)
+     * @return 会话不存在时返回空列表
      */
     public List<Message> findByConversationId(String conversationId) {
         return repository.findByConversationId(conversationId);
@@ -47,8 +46,7 @@ public class ChatMemoryOperations {
      * 和 {@code GET /v13/chats/{uuid}} 返回的 PostgreSQL 完整归档不是一回事:
      * 归档是全量历史,记忆窗口只留最近 N 条。
      *
-     * @param conversationId 会话 ID
-     * @return 窗口里的消息(会话不存在时返回空列表)
+     * @return 会话不存在时返回空列表
      */
     public List<Map<String, Object>> viewByConversationId(String conversationId) {
         return repository.findByConversationId(conversationId).stream()
@@ -63,8 +61,6 @@ public class ChatMemoryOperations {
 
     /**
      * 清空某个会话的全部历史(逻辑删除:写入一行空消息)。
-     *
-     * @param conversationId 会话 ID
      */
     public void deleteByConversationId(String conversationId) {
         repository.deleteByConversationId(conversationId);
@@ -76,7 +72,6 @@ public class ChatMemoryOperations {
      * <p>最后一条不是 assistant(比如上一轮流被中断)→ 只删它自己;窗口里只剩一条被中断的 user → 一并删掉,
      * 否则「重新生成」重发同一个提问后模型会看到重复的问题。
      *
-     * @param conversationId 会话 ID
      * @return 被删掉的消息条数(0 = 本来就没有可删的)
      */
     public int deleteLastTurn(String conversationId) {
@@ -85,7 +80,6 @@ public class ChatMemoryOperations {
             return 0;
         }
 
-        // 从尾部往前找:最后一条 assistant,以及它前面那条 user
         int end = messages.size();
         if (messages.get(end - 1) instanceof AssistantMessage) {
             end = end - 1;
@@ -97,7 +91,6 @@ public class ChatMemoryOperations {
             end = end - 1;
         }
 
-        // 写回裁剪后的窗口:多写一行 → 时间戳更新,下次读取取最新一行就是裁剪后的内容。
         // kept 为空时等于写入一行空消息 = 清空会话。
         List<Message> kept = List.copyOf(messages.subList(0, end));
         repository.saveAll(conversationId, kept);

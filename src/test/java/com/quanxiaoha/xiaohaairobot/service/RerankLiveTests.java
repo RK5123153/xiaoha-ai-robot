@@ -14,9 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Rerank 的<b>真接口</b>冒烟测试 —— <b>默认不跑</b>(要显式打开)。
  *
- * <p>⚠️ <b>它烧 token</b>:厂商按输入的 token 计费,所以它跟其它单测不一样 ——
- * 别的单测用本地假接口(见 {@link RerankServiceTests}),这个是真刀真枪调一次。
- * 平时跑构建时它应该是「跳过」的状态。
+ * <p>⚠️ <b>它烧 token</b>:厂商按输入的 token 计费,所以它是真刀真枪调一次,
+ * 平时跑构建时应该是「跳过」的状态(别的单测用本地假接口,见 {@link RerankServiceTests})。
  *
  * <p><b>打开方式</b>(key 从系统属性传进来,别写进代码):
  * <pre>
@@ -45,7 +44,6 @@ class RerankLiveTests {
 
         RerankServiceImpl service = new RerankServiceImpl(properties);
 
-        // 三块候选:服务清单 / 退款政策 / 技术栈 —— 问的是「能享受哪些服务」
         List<Document> candidates = List.of(
                 Document.builder().id("d1")
                         .text("星球是博主「犬小哈」运营的 Java 项目实战社群,主打陪伴式学习,"

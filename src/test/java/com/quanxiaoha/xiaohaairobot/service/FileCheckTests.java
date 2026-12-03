@@ -66,10 +66,8 @@ class FileCheckTests {
     @TempDir
     static Path tempDir;
 
-    /** 本次测试造出来的上传会话 id */
     private final List<Long> createdSessionIds = new ArrayList<>();
 
-    /** 本次测试造出来的知识库文件 id */
     private final List<Long> createdMdIds = new ArrayList<>();
 
     @BeforeAll
@@ -137,7 +135,6 @@ class FileCheckTests {
                 properties);
     }
 
-    /** 造一条上传会话 */
     private AiCustomerServiceFileStorageDO newSession(SqlSession session, String md5, int totalChunks,
                                                      Integer status, Long kbId, Instant expireTime) {
         AiCustomerServiceFileStorageDO sessionDO = AiCustomerServiceFileStorageDO.builder()
@@ -164,7 +161,6 @@ class FileCheckTests {
         return sessionDO;
     }
 
-    /** 造一条分片记录 */
     private void newChunk(SqlSession session, AiCustomerServiceFileStorageDO sessionDO, int chunkNumber) {
         session.getMapper(FileChunkInfoMapper.class).insert(FileChunkInfoDO.builder()
                 .fileId(sessionDO.getId())

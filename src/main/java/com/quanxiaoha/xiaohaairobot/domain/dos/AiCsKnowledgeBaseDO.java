@@ -34,22 +34,18 @@ import java.time.Instant;
 @TableName("t_ai_cs_knowledge_base")
 public class AiCsKnowledgeBaseDO {
 
-    /** 主键,数据库自增 */
     @TableId(type = IdType.AUTO)
     private Long id;
 
     /**
      * 知识库编码 —— 机器可读的稳定标识。
      *
-     * <p>⚠️ <b>{@code default} 是有含义的</b>:那一行是「默认知识库」,
-     * 请求没带知识库 ID 时落到它名下。别拿它当普通编码用。
+     * <p>⚠️ <b>{@code default} 是有含义的</b>:那一行是「默认知识库」,别拿它当普通编码用。
      */
     private String code;
 
-    /** 知识库名称(展示给用户看,比如「星球客服知识库」) */
     private String name;
 
-    /** 一句话说明(可空) */
     private String description;
 
     /**
@@ -62,7 +58,6 @@ public class AiCsKnowledgeBaseDO {
      */
     private String embeddingModel;
 
-    /** 是否启用:停用的知识库不出现在前端下拉框里 */
     private Boolean enabled;
 
     /** 创建时间(数据库默认值 CURRENT_TIMESTAMP) */

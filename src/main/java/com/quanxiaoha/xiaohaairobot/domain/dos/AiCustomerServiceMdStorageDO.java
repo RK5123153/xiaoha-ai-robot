@@ -43,7 +43,6 @@ import java.time.Instant;
 @TableName("t_ai_customer_service_md_storage")
 public class AiCustomerServiceMdStorageDO {
 
-    /** 主键,数据库自增 */
     @TableId(type = IdType.AUTO)
     private Long id;
 
@@ -66,7 +65,6 @@ public class AiCustomerServiceMdStorageDO {
      */
     private String filePath;
 
-    /** 文件大小(字节) */
     private Long fileSize;
 
     /**
@@ -92,7 +90,6 @@ public class AiCustomerServiceMdStorageDO {
     /** 处理状态:0待处理 1向量化中 2已完成 3失败(见 {@code AiCustomerServiceMdStatusEnum}) */
     private Integer status;
 
-    /** 备注(运营可以给文件加个说明) */
     private String remark;
 
     /** 所属知识库 ID —— null 表示默认知识库 */
@@ -104,7 +101,6 @@ public class AiCustomerServiceMdStorageDO {
     /** 已入库的向量条数(向量化完成后回写) */
     private Integer vectorCount;
 
-    /** 处理失败时的错误原因 */
     private String errorMsg;
 
     /** 实际使用的向量模型编码(向量化时回写) */
@@ -113,10 +109,8 @@ public class AiCustomerServiceMdStorageDO {
     /** 上传人(本项目还没接鉴权,一律留 null) */
     private Long userId;
 
-    /** 软删标记:true = 已删除,查询时要带上 {@code deleted = false} */
     private Boolean deleted;
 
-    /** 软删时间 */
     private Instant deletedTime;
 
     /** 创建时间(数据库默认值 CURRENT_TIMESTAMP —— <b>插入时别自己填</b>) */

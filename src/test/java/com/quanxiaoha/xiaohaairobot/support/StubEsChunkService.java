@@ -26,19 +26,15 @@ public class StubEsChunkService implements EsChunkService {
     /** 删过的文件 ID(每次 deleteByFileId 追加) */
     private final List<Long> deleted = new ArrayList<>();
 
-    /** 检索时返回的块 —— 测试自己摆好 */
     private List<Document> searchResult = List.of();
 
-    /** 检索时故意抛异常(验「ES 挂了」的降级) */
     private boolean failSearch;
 
     /** 写失败时故意抛异常(验「ES 挂了」不影响向量那一路) */
     private boolean failSave;
 
-    /** 索引建过几次 */
     private int ensureCount;
 
-    /** 检索被调了几次 */
     private int searchCount;
 
     /** 最近一次检索要了几条(用来验「这一路捞多深」) */
@@ -75,42 +71,34 @@ public class StubEsChunkService implements EsChunkService {
         return Collections.unmodifiableList(new ArrayList<>(searchResult.subList(0, limit)));
     }
 
-    /** 摆好检索时该返回什么 */
     public void setSearchResult(List<Document> documents) {
         this.searchResult = documents;
     }
 
-    /** 让检索抛异常(验降级) */
     public void failSearch(boolean fail) {
         this.failSearch = fail;
     }
 
-    /** 让写入抛异常(验「ES 挂了不影响向量那一路」) */
     public void failSave(boolean fail) {
         this.failSave = fail;
     }
 
-    /** 写进去过的块 */
     public List<Document> saved() {
         return Collections.unmodifiableList(saved);
     }
 
-    /** 删过的文件 ID */
     public List<Long> deleted() {
         return Collections.unmodifiableList(deleted);
     }
 
-    /** 建过几次索引 */
     public int ensureCount() {
         return ensureCount;
     }
 
-    /** 检索被调了几次 */
     public int searchCount() {
         return searchCount;
     }
 
-    /** 最近一次检索要了几条 */
     public int lastSearchLimit() {
         return lastSearchLimit;
     }

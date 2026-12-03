@@ -63,7 +63,6 @@ class ChatCompletionOptionTests {
         }
     }
 
-    /** 一个开了联网搜索的 Anthropic 协议 provider */
     private static ProviderConfig minimaxWithWebSearch() {
         ProviderConfig cfg = new ProviderConfig();
         cfg.setType("anthropic");

@@ -53,9 +53,6 @@ public class JsonUtil {
 
     /**
      * 把对象转成 JSON 字符串。
-     *
-     * @param obj 任意对象
-     * @return JSON 字符串
      */
     public static String toJsonString(Object obj) {
         return objectMapper.writeValueAsString(obj);
@@ -64,9 +61,6 @@ public class JsonUtil {
     /**
      * 把 JSON 字符串转成指定类型的对象。
      *
-     * @param jsonStr JSON 字符串
-     * @param clazz   目标类型
-     * @param <T>     目标类型
      * @return 转换结果;入参为空串/null 时返回 null
      */
     public static <T> T parseObject(String jsonStr, Class<T> clazz) {
@@ -78,12 +72,6 @@ public class JsonUtil {
 
     /**
      * 把 JSON 字符串转成 Map。
-     *
-     * @param jsonStr   JSON 字符串
-     * @param keyClass  key 类型
-     * @param valueClass value 类型
-     * @param <K>       key 类型
-     * @param <V>       value 类型
      */
     public static <K, V> Map<K, V> parseMap(String jsonStr, Class<K> keyClass, Class<V> valueClass) {
         return objectMapper.readValue(jsonStr,
@@ -92,10 +80,6 @@ public class JsonUtil {
 
     /**
      * 把 JSON 字符串转成 List。
-     *
-     * @param jsonStr JSON 字符串
-     * @param clazz   元素类型
-     * @param <T>     元素类型
      */
     public static <T> List<T> parseList(String jsonStr, Class<T> clazz) {
         return objectMapper.readValue(jsonStr,
@@ -104,10 +88,6 @@ public class JsonUtil {
 
     /**
      * 把 JSON 字符串转成 Set。
-     *
-     * @param jsonStr JSON 字符串
-     * @param clazz   元素类型
-     * @param <T>     元素类型
      */
     public static <T> Set<T> parseSet(String jsonStr, Class<T> clazz) {
         return objectMapper.readValue(jsonStr,

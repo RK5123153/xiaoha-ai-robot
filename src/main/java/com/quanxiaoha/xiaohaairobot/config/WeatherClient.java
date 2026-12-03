@@ -44,7 +44,15 @@ public class WeatherClient {
     /**
      * 当前的天气实况。
      *
-     * @param city 城市名(中文或英文均可);空则用配置的默认城市
+     * @param city       城市名(中文或英文均可);空则用配置的默认城市
+     * @param area       实际命中的地点名(服务会把「上海」解析成「Pootung / Shanghai」)
+     * @param condition  天气状况(中文,按 WMO 天气码映射)
+     * @param tempC      当前温度(摄氏度)
+     * @param feelsLikeC 体感温度(摄氏度)
+     * @param humidity   相对湿度(%)
+     * @param windKph    风速(公里/小时)
+     * @param minTempC   当天最低温(摄氏度)
+     * @param maxTempC   当天最高温(摄氏度)
      */
     public record WeatherNow(String city,
                              String area,
@@ -60,10 +68,10 @@ public class WeatherClient {
     /**
      * 某一天的预报。
      *
-     * @param date    日期(yyyy-MM-dd)
+     * @param date      日期(yyyy-MM-dd)
      * @param condition 天气状况(中文)
-     * @param minTempC 最低温(℃)
-     * @param maxTempC 最高温(℃)
+     * @param minTempC  当天最低温(摄氏度)
+     * @param maxTempC  当天最高温(摄氏度)
      */
     public record WeatherDay(String date, String condition, int minTempC, int maxTempC) {
     }
@@ -124,7 +132,6 @@ public class WeatherClient {
         return out;
     }
 
-    /** 调一次天气服务,返回解析好的 JSON 树 */
     private JsonNode fetch(String city) {
         String raw;
         try {

@@ -26,7 +26,7 @@ import java.util.function.Supplier;
 /**
  * 聊天管线 —— 组装请求、跑模型、回写记忆,SSE 输出。
  *
- * <p>抽出来是为了让 {@code /mcp/ai/**} 复用同一套逻辑;记忆只回写正文,思考链只进归档不进记忆。
+ * <p>抽出来是为了让 {@code /mcp/ai/**} 复用同一套逻辑。
  *
  * <p>一轮对话结束后会写两处:<b>上下文记忆</b>(Cassandra,滑动窗口)给模型当上下文,
  * <b>完整归档</b>(PostgreSQL 的 t_chat / t_chat_message)留着以后查历史 ——
@@ -49,7 +49,7 @@ public class ChatSupport {
     /** SSE 超时配置(app.sse.timeout-ms) */
     private final SseProperties sseProps;
 
-    /** 请求组装工厂 —— 「这一轮发给模型的请求长什么样」只有它说了算 */
+    /** 请求组装工厂 */
     private final ChatPromptFactory promptFactory;
 
     /** 一轮对话的落库编排(记忆 / 归档) */
@@ -124,10 +124,10 @@ public class ChatSupport {
      * <p>具体写到哪儿由 {@link ChatTurnRecorder} 按端口分发(记忆 / 归档),
      * 本类不关心「谁收不收这一轮」的规则。
      *
-     * @param chatId         会话 ID
-     * @param userMessage    用户提问
-     * @param assistantAnswer 助手回答
-     * @param meta           模型名 / token 用量
+     * @param chatId          会话 ID(记忆和归档都按它分桶)
+     * @param userMessage     本轮用户提问(原文)
+     * @param assistantAnswer 助手本轮回复(纯正文)
+     * @param meta            模型名 / token 用量
      */
     public void remember(String chatId, String userMessage, String assistantAnswer, TurnMeta meta) {
         remember(chatId, userMessage, assistantAnswer, meta, null);
@@ -139,11 +139,11 @@ public class ChatSupport {
      * <p>⚠️ 思考链只进归档({@code t_chat_message.reasoning}),不进记忆 ——
      * 记忆那侧只写正文,思考链进了上下文模型后面几轮就会跟着英文推理流说话。
      *
-     * @param chatId         会话 ID
-     * @param userMessage    用户提问
-     * @param assistantAnswer 助手回答
-     * @param meta           模型名 / token 用量
-     * @param reasoning      思考链全文(没有推理模型时是 null)
+     * @param chatId          会话 ID(记忆和归档都按它分桶)
+     * @param userMessage     本轮用户提问(原文)
+     * @param assistantAnswer 助手本轮回复(纯正文)
+     * @param meta            模型名 / token 用量
+     * @param reasoning       思考链全文(没有推理模型时是 null)
      */
     public void remember(String chatId, String userMessage, String assistantAnswer, TurnMeta meta,
                          String reasoning) {
@@ -159,7 +159,7 @@ public class ChatSupport {
      *
      * @param history 历史对话(记忆里存的只有干净的正文)
      * @param system  本次请求的系统角色(空 → 用全局默认身份)
-     * @param message 本轮用户提问
+     * @param message 本轮用户提问(拼成 user 消息)
      * @param tools   要启用的工具(空 = 不启用,模型就是普通聊天)
      */
     public ChatClient.ChatClientRequestSpec spec(List<Message> history, String system, String message,
@@ -176,7 +176,11 @@ public class ChatSupport {
      * 原样重发同一个请求(见 {@code app.chat-retry.pause-turn-attempts})——
      * 流式路径是这么处理的,同步路径也得跟上,不然同一个问题走两个接口表现不一样。
      *
-     * @param chatId 会话 ID(前端传的 chatId;归档时当 t_chat.uuid 用)
+     * @param chatId  会话 ID(前端传的 chatId;归档时当 t_chat.uuid 用)
+     * @param history 历史对话(记忆里存的只有干净的正文)
+     * @param system  本次请求的系统角色(空 → 用全局默认身份)
+     * @param message 本轮用户提问(拼成 user 消息)
+     * @param tools   要启用的工具(空 = 不启用,模型就是普通聊天)
      * @return 正文(模型没吐出正文时抛 500,把原因说清楚)
      */
     public String call(String chatId, List<Message> history, String system, String message,
@@ -192,7 +196,6 @@ public class ChatSupport {
                 remember(chatId, message, answer, meta, ChatContentSupport.extractReasoning(cr));
                 return answer;
             }
-            // 模型没吐出正文 —— 先看要不要原样重发一次
             String reason = ChatContentSupport.extractFinishReason(cr);
             if (attempt < maxAttempts && ChatContentSupport.shouldRetry(reason, true)) {
                 log.warn("[call] 这一轮没有正文(finishReason={}),第 {} 次尝试"
@@ -212,7 +215,11 @@ public class ChatSupport {
      *
      * ⚠️ 走 spec 而不是 ChatModel,是为了从 .content() 改成 .chatResponse() 拿到 metadata 做 thinking 分流。
      *
-     * @param chatId 会话 ID(流结束后把正文写回它的记忆)
+     * @param history 历史对话(记忆里存的只有干净的正文)
+     * @param system  本次请求的系统角色(空 → 用全局默认身份)
+     * @param message 本轮用户提问(拼成 user 消息)
+     * @param tools   要启用的工具(空 = 不启用,模型就是普通聊天)
+     * @param chatId  会话 ID(流结束后把正文写回它的记忆)
      */
     public SseEmitter stream(List<Message> history, String system, String message, List<Object> tools, String chatId) {
         // 整条流的总时限(app.sse.timeout-ms,默认 5 分钟)
@@ -220,6 +227,7 @@ public class ChatSupport {
 
         // 最后一次尝试的元信息(模型名从这儿取)
         AtomicReference<TurnMeta> lastAttempt = new AtomicReference<>();
+
         // ⚠️ 每次尝试的 token 用量单独记,这一轮结束时累加 ——
         //    重试过的请求要把几次的用量都算上,不能只记最后一次。
         AtomicInteger totalTokens = new AtomicInteger();

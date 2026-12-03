@@ -36,7 +36,6 @@ public class FindChatListRspVO {
     /** 会话 UUID(= 前端的 chatId) */
     private String uuid;
 
-    /** 会话摘要(标题) */
     private String summary;
 
     /** 这个会话用的模型(最后一次) */
@@ -50,14 +49,8 @@ public class FindChatListRspVO {
 
     private LocalDateTime createTime;
 
-    /** 更新时间(排序键) */
     private LocalDateTime updateTime;
 
-    /**
-     * DO 转 VO。
-     *
-     * @param chat 会话 DO
-     */
     public static FindChatListRspVO of(ChatDO chat) {
         return FindChatListRspVO.builder()
                 .id(chat.getId())

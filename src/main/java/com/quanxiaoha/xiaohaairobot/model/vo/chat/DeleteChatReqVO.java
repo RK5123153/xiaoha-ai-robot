@@ -28,7 +28,6 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class DeleteChatReqVO {
 
-    /** 会话 UUID(= 前端传的 chatId) */
     @NotBlank(message = "对话 UUID 不能为空")
     private String uuid;
 }

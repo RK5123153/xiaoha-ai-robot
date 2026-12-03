@@ -20,7 +20,6 @@ public final class ToolCallBudget {
     /** 计数为负 = 不限次数 */
     private static final int UNLIMITED = -1;
 
-    /** 计数器:次数预算 + 起始时间(时间预算要用) */
     private static final class Budget {
         private final java.util.concurrent.atomic.AtomicInteger remaining;
         private final long startedAt = System.currentTimeMillis();
@@ -39,7 +38,6 @@ public final class ToolCallBudget {
      * 为一次请求造一个预算。
      *
      * @param maxCalls 最多允许几次工具调用(&lt;=0 表示不限)
-     * @return 放进 ToolContext 的内容
      */
     public static Map<String, Object> newContext(int maxCalls) {
         return newContext(maxCalls, 0);
@@ -60,7 +58,6 @@ public final class ToolCallBudget {
     /**
      * 记一次调用,返回「还剩几次」。
      *
-     * @param context ToolContext(可能是 null)
      * @return 剩余次数;没有预算(不限)时返回 {@link Integer#MAX_VALUE}
      */
     public static int remaining(Object context) {
@@ -71,7 +68,6 @@ public final class ToolCallBudget {
         return Integer.MAX_VALUE;
     }
 
-    /** 工具调用已经用掉的毫秒数 */
     public static long elapsedMillis(Object context) {
         if (context instanceof Budget budget) {
             return System.currentTimeMillis() - budget.startedAt;
@@ -82,7 +78,6 @@ public final class ToolCallBudget {
     /**
      * 记一次调用并返回「是否还能继续调」。
      *
-     * @param context ToolContext(可能是 null)
      * @return true = 还能调;false = 预算用完了
      */
     public static boolean tryConsume(Object context) {
@@ -95,10 +90,10 @@ public final class ToolCallBudget {
             while (true) {
                 int current = budget.remaining.get();
                 if (current < 0) {
-                    return true; // 不限次数
+                    return true;
                 }
                 if (current == 0) {
-                    return false; // 预算用完 → 拦住
+                    return false;
                 }
                 if (budget.remaining.compareAndSet(current, current - 1)) {
                     return true;

@@ -22,7 +22,6 @@ import java.util.List;
  */
 public class MaxItemsBatchingStrategy implements BatchingStrategy {
 
-    /** 单请求最多几条 */
     private final int maxItems;
 
     /**
@@ -45,7 +44,6 @@ public class MaxItemsBatchingStrategy implements BatchingStrategy {
         return batches;
     }
 
-    /** 单请求最多几条 */
     public int maxItems() {
         return maxItems;
     }

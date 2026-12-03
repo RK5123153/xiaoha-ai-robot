@@ -41,11 +41,6 @@ public class WeatherTools implements AiTool {
         return "天气";
     }
 
-    /**
-     * 查询当前天气。
-     *
-     * @param city 城市名(中文或英文均可)
-     */
     @Tool(description = """
             查询某个城市当前的天气实况和今天的最高/最低气温。
             当用户问「天气怎么样」「今天多少度」「外面冷不冷」「北京天气如何」这类问题时,
@@ -67,11 +62,6 @@ public class WeatherTools implements AiTool {
         }
     }
 
-    /**
-     * 查询未来几天的天气预报。
-     *
-     * @param city 城市名(中文或英文均可)
-     */
     @Tool(description = """
             查询某个城市未来几天的天气预报(每天的天气状况和最高/最低气温)。
             当用户问「未来几天天气」「明天下不下雨」「这周末天气如何」「接下来一周热不热」时,

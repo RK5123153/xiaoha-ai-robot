@@ -28,15 +28,13 @@ import java.util.List;
  *
  * <p>⚠️ <b>切块质量直接决定检索质量</b>:块切得不好,再好的 embedding 也检索不出来。
  *
- * <p>⚠️ <b>各格式共用这一套切分策略</b>:
- * Markdown 靠标题分节(PDF / Word / txt 没有标题,就是一个大块),
- * 但「太长就拆开 / 留重叠 / 尾巴并回前一片」这几条对所有格式都适用 ——
+ * <p>⚠️ <b>各格式共用这一套切分策略</b>:Markdown 靠标题分节,PDF / Word / txt 没有标题
+ * (就是一个大块),但「太长就拆开 / 留重叠 / 尾巴并回前一片」这几条对所有格式都适用 ——
  * PDF 的一页、Word 的一整篇,超长了都是这么拆的。
  */
 @Component
 public class MarkdownChunker {
 
-    /** 切分器(框架的:按 token 切、在标点处断开) */
     private final TokenTextSplitter splitter;
 
     /** token 估算器(框架的,和切分器用的是同一套分词) */
@@ -55,8 +53,6 @@ public class MarkdownChunker {
      * ⚠️ 收<b>整个</b> {@link CustomerServiceProperties},不要只收 {@code Vectorize}:
      * {@code Vectorize} 是配置类的嵌套类,Spring 不会把它单独注册成 bean
      * (启动会报 "Consider defining a bean of type 'CustomerServiceProperties$Vectorize'")。
-     *
-     * @param properties 智能客服的配置
      */
     public MarkdownChunker(CustomerServiceProperties properties) {
         CustomerServiceProperties.Vectorize config = properties.getVectorize();
@@ -96,12 +92,7 @@ public class MarkdownChunker {
      * <p>折半是个稳的起点:块还没攒到半个块长之前不许切,之后优先切在最近的标点上。
      *
      * <p>⚠️ <b>手动配的值最多只能让切分更碎,不能更粗</b>(夹到块大小的一半):
-     * 配得再大,标点截断就<b>静默失效</b>了 —— 不报错,只是块被切得越来越生硬,
-     * 这种坏配置最难查,所以干脆夹住。
-     *
-     * @param configured 配置的值(0 = 自动)
-     * @param chunkTokens 块的目标大小(token)
-     * @return 传给框架的阈值(字符)
+     * 配得再大,标点截断就<b>静默失效</b>了 —— 不报错,只是块被切得越来越生硬。
      */
     private static int resolveMinChunkSizeChars(int configured, int chunkTokens) {
         int max = chunkTokens / 2;
@@ -114,10 +105,10 @@ public class MarkdownChunker {
     /**
      * 一个块。
      *
-     * @param index      块序号(从 0 开始,原文里的顺序)
+     * @param index      块在文件里的序号(从 0 开始)
      * @param heading    标题路径(面包屑),比如「常见问题 &gt; 退款政策」;没有标题就是空串
-     * @param content    块正文(标题路径 + 原文内容)
-     * @param tokenCount 估算的 token 数
+     * @param content    这一块的正文
+     * @param tokenCount 这一块大约多少 token
      */
     public record Chunk(int index, String heading, String content, int tokenCount) {
     }
@@ -138,9 +129,6 @@ public class MarkdownChunker {
      * <p>⚠️ <b>PDF / Word / txt 的文档块也走这一条</b>:它们没有 {@code category}
      * (不是 Markdown 解析出来的),所以每个文档块自成一个块 —— PDF 是一页一块、
      * Word 和 txt 是整篇一块,块内再按 token 拆。
-     *
-     * @param sections {@link KnowledgeDocumentReader} 解析出来的文档块
-     * @return 块列表(顺序 = 原文顺序);没有内容返回空列表
      */
     public List<Chunk> chunk(List<Document> sections) {
         List<Chunk> chunks = new ArrayList<>();
@@ -151,7 +139,6 @@ public class MarkdownChunker {
         // 标题栈:level → 标题文字(小节的元数据里带着自己的标题和层级)
         String[] stack = new String[7];
 
-        // 正在攒的块(攒完再按长度拆开)
         StringBuilder current = null;
         String currentHeading = "";
 
@@ -196,7 +183,6 @@ public class MarkdownChunker {
         return chunks;
     }
 
-    /** 收尾当前块:太长就拆开,加上面包屑,写进结果 */
     private void flush(List<Chunk> chunks, StringBuilder current, String heading) {
         if (current == null || current.isEmpty()) {
             return;
@@ -208,7 +194,6 @@ public class MarkdownChunker {
         }
     }
 
-    /** 清空标题栈 */
     private static void clear(String[] stack) {
         Arrays.fill(stack, null);
     }
@@ -236,13 +221,11 @@ public class MarkdownChunker {
         }
     }
 
-    /** 小节的标题文字 */
     private static String title(Document section) {
         Object title = section.getMetadata().get("title");
         return (title == null) ? "" : String.valueOf(title).strip();
     }
 
-    /** 标题栈 → 面包屑路径(用「 &gt; 」连) */
     private static String headingPath(String[] stack) {
         StringBuilder path = new StringBuilder();
         for (int i = 1; i < stack.length; i++) {
@@ -271,7 +254,6 @@ public class MarkdownChunker {
             return whole.isEmpty() ? List.of() : List.of(whole);
         }
 
-        // 框架的切分器:按 token 切、在标点处断开
         List<String> pieces = new ArrayList<>();
         for (Document piece : splitter.split(new Document(body))) {
             String text = piece.getText();
@@ -305,7 +287,6 @@ public class MarkdownChunker {
         return pieces;
     }
 
-    /** 取尾部若干字符做重叠 */
     private static String tailOf(String content, int chars) {
         if (content == null || chars <= 0 || content.length() <= chars) {
             return "";

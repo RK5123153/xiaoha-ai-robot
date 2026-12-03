@@ -30,7 +30,6 @@ import java.time.Instant;
 @TableName("t_chat_message")
 public class ChatMessageDO {
 
-    /** 主键,数据库自增(同时充当排序键) */
     @TableId(type = IdType.AUTO)
     private Long id;
 
@@ -39,13 +38,11 @@ public class ChatMessageDO {
 
     private String content;
 
-    /** 角色:user / assistant / system */
     private String role;
 
     /** 产出这条消息的模型(user 那条为 null) */
     private String model;
 
-    /** 是否走联网搜索 */
     private Boolean webSearch;
 
     /**
@@ -58,10 +55,8 @@ public class ChatMessageDO {
      */
     private String reasoning;
 
-    /** 状态:completed / interrupted / error */
     private String status;
 
-    /** 本条消息消耗的 token 数 */
     private Integer tokenCount;
 
     /** 创建时间(数据库默认值 CURRENT_TIMESTAMP) */

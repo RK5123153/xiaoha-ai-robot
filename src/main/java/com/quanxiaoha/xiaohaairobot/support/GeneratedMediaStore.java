@@ -66,13 +66,11 @@ public class GeneratedMediaStore {
             return defaultExtension;
         }
 
-        /** 日志前缀 */
         public String logTag() {
             return logTag;
         }
     }
 
-    /** 根目录 */
     private final Path root;
 
     /** 下载厂商产物的客户端(带超时,免得厂商 OSS 卡住时把线程挂死) */
@@ -92,10 +90,9 @@ public class GeneratedMediaStore {
     /**
      * 存一份产物。
      *
-     * @param kind      产物类型
-     * @param bytes     内容
+     * @param kind      产物类型(图 / 音频 / 视频),决定落哪个子目录
+     * @param bytes     产物内容
      * @param extension 扩展名(不含点);null / 空 = 用该类型的默认扩展名
-     * @return 文件名(不含目录)
      */
     public String save(Kind kind, byte[] bytes, String extension) {
         String ext = normalizeExtension(extension, kind.defaultExtension());
@@ -118,10 +115,6 @@ public class GeneratedMediaStore {
 
     /**
      * 存一份产物(用该类型的默认扩展名)。
-     *
-     * @param kind  产物类型
-     * @param bytes 内容
-     * @return 文件名(不含目录)
      */
     public String save(Kind kind, byte[] bytes) {
         return save(kind, bytes, null);
@@ -132,9 +125,9 @@ public class GeneratedMediaStore {
      *
      * <p>⚠️ <b>必须用 {@code URI.create(url)} 而不是把 url 当字符串模板传</b>:URL 模板展开会改写签名里的转义(如 {@code +} → {@code %2B}),签名对不上 → 403 {@code SignatureDoesNotMatch}。
      *
-     * @param kind      产物类型
+     * @param kind      产物类型(图 / 音频 / 视频),决定落哪个子目录
      * @param url       厂商返回的下载地址(带签名,24 小时有效)
-     * @param extension 扩展名(null = 默认)
+     * @param extension 落盘时用的扩展名(不含点);null / 空 = 用该类型的默认扩展名
      * @return 落盘后的文件名;下载失败返回 null(厂商链接仍然有效,别让整个生成失败)
      */
     public String downloadAndSave(Kind kind, String url, String extension) {
@@ -167,8 +160,6 @@ public class GeneratedMediaStore {
     /**
      * 读回一份产物。
      *
-     * @param kind 产物类型
-     * @param name 文件名(不含目录)
      * @return 文件内容;不存在 / 文件名不合法返回 null
      */
     public Resource load(Kind kind, String name) {
@@ -190,7 +181,6 @@ public class GeneratedMediaStore {
         }
     }
 
-    /** 该类型的存储目录 */
     public Path dirOf(Kind kind) {
         return root.resolve(kind.dir());
     }
@@ -205,7 +195,6 @@ public class GeneratedMediaStore {
      *
      * <p>厂商可能返回 PNG/WebP,后缀写死 jpg 会按 {@code Content-Type: image/jpeg} 发出去 → 坏图。
      *
-     * @param bytes 图片内容
      * @return 扩展名(不含点);认不出来返回 null(调用方决定用默认扩展名)
      */
     public static String detectImageExtension(byte[] bytes) {

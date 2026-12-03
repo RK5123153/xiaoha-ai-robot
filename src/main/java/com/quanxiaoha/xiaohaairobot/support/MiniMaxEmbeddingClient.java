@@ -41,10 +41,9 @@ import java.util.Map;
  * <p>⚠️ <b>{@code embo-01} 固定 1536 维,不支持降维</b>(实测传 {@code dimensions=1024} 还是 1536),
  * 而且厂商只有这一个 embedding 模型 —— 换模型 = 换维度 = 改数据库列。
  *
- * <p>⚠️ <b>默认不走这个</b>:项目的向量模型默认用阿里云百炼(见
- * {@code OpenAiCompatibleEmbeddingClient}),要切回 MiniMax 把
- * {@code app.customer-service.embedding.provider} 改成 {@code minimax} 就行 ——
- * 但记得连带把 {@code t_vector_store.embedding} 的列维度改回 {@code vector(1536)}
+ * <p>⚠️ <b>默认不走这个</b>:项目的向量模型默认用阿里云百炼(见 {@code OpenAiCompatibleEmbeddingClient}),
+ * 要切回 MiniMax 把 {@code app.customer-service.embedding.provider} 改成 {@code minimax},
+ * 并连带把 {@code t_vector_store.embedding} 的列维度改回 {@code vector(1536)}
  * (应用启动时会核对,对不上直接启动失败)。
  */
 @Component
@@ -56,15 +55,13 @@ public class MiniMaxEmbeddingClient implements EmbeddingClient {
     /**
      * MiniMax 单次请求最多几条文本 —— <b>实测 256 条是上限之内</b>(比百炼宽松得多)。
      *
-     * <p>⚠️ 各厂商上限不一样:百炼 10 条、MiniMax 256 条。实现里按这个数自动切批,
-     * 调用方(切块→向量化那条链路)不用关心。
+     * <p>⚠️ 各厂商上限不一样(百炼 10 条、MiniMax 256 条),实现里按这个数自动切批,调用方不用关心。
      */
     private static final int MAX_BATCH_SIZE = 256;
 
     /** 复用的 HTTP 客户端(每次调用新建一个 = 每次新建一个连接池) */
     private final RestClient restClient;
 
-    /** 配置 */
     private final CustomerServiceProperties.Embedding props;
 
     /** 实际用的 key(可能是 embedding 自己配的,也可能是借 provider 的) */
@@ -103,8 +100,8 @@ public class MiniMaxEmbeddingClient implements EmbeddingClient {
         if (texts == null || texts.isEmpty()) {
             return List.of();
         }
-        // ⚠️ 超上限就自己切开,分几次请求(各厂商上限不一样:百炼 10 条、MiniMax 256 条)。
-        //    调用方不知道各家厂商的上限是几,配置写大了也不该让整份文件失败。
+        // ⚠️ 超上限就自己切开,分几次请求:调用方不知道各家厂商的上限是几,
+        //    配置写大了也不该让整份文件失败。
         int max = batchingStrategy.maxItems();
         if (texts.size() <= max) {
             return embed(texts, "db");
@@ -155,7 +152,9 @@ public class MiniMaxEmbeddingClient implements EmbeddingClient {
     }
 
     /**
-     * @param texts 要向量化的文本
+     * 调用 MiniMax 的向量接口 —— 一批文本一起向量化,返回的顺序跟入参一一对应。
+     *
+     * @param texts 要向量的文本(一批)
      * @param type  {@code db}=入库文档 / {@code query}=用户查询
      */
     private List<float[]> embed(List<String> texts, String type) {
@@ -241,7 +240,6 @@ public class MiniMaxEmbeddingClient implements EmbeddingClient {
         return props.getModel();
     }
 
-    /** JSON 数字数组 → float[] */
     private static float[] toFloatArray(JsonNode node) {
         if (!node.isArray()) {
             throw new EmbeddingException("向量不是数组");

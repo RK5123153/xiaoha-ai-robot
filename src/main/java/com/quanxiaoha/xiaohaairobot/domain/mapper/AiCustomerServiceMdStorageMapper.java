@@ -32,7 +32,6 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * 权衡后维持现状。
      *
      * @param fileHash 文件内容的 SHA-256
-     * @return 查不到返回 null
      */
     @Select("""
             SELECT * FROM t_ai_customer_service_md_storage
@@ -54,7 +53,6 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * 享受不到秒传 —— 这是「查不到就当没传过」的保守做法,不会把没传过的文件误判成传过。
      *
      * @param fileMd5 文件内容的 MD5(小写十六进制)
-     * @return 查不到返回 null
      */
     @Select("""
             SELECT * FROM t_ai_customer_service_md_storage
@@ -70,10 +68,6 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * <p>⚠️ <b>只在「这一列本来就是空的」时才写</b>:已经有值就原样保留 ——
      * 免得后到的那个把先记的那个覆盖掉(理论上 MD5 都指向同一份内容,值是一样的,
      * 但多一次判断就不多一次意外)。
-     *
-     * @param id      文件 ID
-     * @param fileMd5 文件 MD5
-     * @return 影响行数
      */
     @Update("""
             UPDATE t_ai_customer_service_md_storage
@@ -108,8 +102,6 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      *
      * @param pendingStatus 待处理的码值
      * @param status        领走后要改成的码值(向量化中)
-     * @param limit         最多领几个
-     * @return 领到的文件 ID
      */
     @Select("""
             WITH claimed AS (
@@ -147,7 +139,6 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * 「{@code @Select} 里藏着 UPDATE」的写法准备的 —— 纯 SELECT 才会命中 MyBatis 一级缓存。
      * 这是条正经的 {@code @Update},MyBatis 本来就会在改完数据后清掉本地缓存。
      *
-     * @param mdStorageId   文件 ID
      * @param pendingStatus 待处理的码值
      * @param status        领走后要改成的码值(向量化中)
      * @return 影响行数(1 = 抢到了,0 = 没抢到)
@@ -173,9 +164,7 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * (embedding 接口白花钱,向量表里还多出一份重复的向量)。
      * 每处理完一批就碰一下,这一行就一直是「热的」,不会被误回收。
      *
-     * @param mdStorageId 文件 ID
-     * @param status      当前应有的状态(不是这个状态就别碰 —— 免得碰了别人的行)
-     * @return 影响行数
+     * @param status 当前应有的状态(不是这个状态就别碰 —— 免得碰了别人的行)
      */
     @Update("""
             UPDATE t_ai_customer_service_md_storage
@@ -199,7 +188,6 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * @param pendingStatus    待处理的码值
      * @param vectorizingStatus 向量化中的码值
      * @param staleSeconds     卡住多久算超时(秒)
-     * @return 放回去的行数
      */
     @Update("""
             UPDATE t_ai_customer_service_md_storage
@@ -223,7 +211,6 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * 重来一遍之前它们是过期的 —— 留着的话前端会看到「已完成、20 块」,
      * 而实际正在重新切。
      *
-     * @param mdStorageId     文件 ID
      * @param pendingStatus   待处理的码值
      * @param completedStatus 已完成的码值
      * @param failedStatus    失败的码值
@@ -252,9 +239,6 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * 会让「参数完全相同」的第二次查询直接返回缓存结果、<b>SQL 根本不再执行</b>。向量化要跑几十秒,
      * 这中间文件完全可能被人删掉 —— 缓存会把这个事实藏起来,于是代码以为文件还在,
      * 往向量表里插了一份属于「已删文件」的向量。
-     *
-     * @param mdStorageId 文件 ID
-     * @return true = 还在(且没被删)
      */
     @Select("""
             SELECT EXISTS (
@@ -286,7 +270,6 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * @param idsJson        文件 ID 数组的 JSON 文本
      * @param kbId           知识库 ID;null = 不按知识库过滤(查全部)
      * @param completedStatus 「已完成」的状态码
-     * @return 还活着的文件 ID
      */
     @Select("""
             SELECT id FROM t_ai_customer_service_md_storage
@@ -305,12 +288,7 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
     /**
      * 标记向量化完成 —— 回写切片数、向量数和用的模型。
      *
-     * @param mdStorageId    文件 ID
-     * @param status         状态码(已完成)
-     * @param chunkCount     切片数
-     * @param vectorCount    向量数
-     * @param embeddingModel 用的 embedding 模型
-     * @return 影响行数
+     * @param status 状态码(已完成)
      */
     @Update("""
             UPDATE t_ai_customer_service_md_storage
@@ -331,10 +309,8 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
     /**
      * 标记处理失败 —— 记下原因,运营在前端能看到「为什么没成功」。
      *
-     * @param mdStorageId 文件 ID
-     * @param status      状态码(失败)
-     * @param errorMsg    失败原因(调用方负责截到列宽以内)
-     * @return 影响行数
+     * @param status   状态码(失败)
+     * @param errorMsg 失败原因(调用方负责截到列宽以内)
      */
     @Update("""
             UPDATE t_ai_customer_service_md_storage
@@ -352,9 +328,7 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * 哪天有人顺手多填一个字段(比如 status),就会把没打算改的值一起覆盖掉。
      * 这里显式写死 SET 列表。
      *
-     * @param id     文件 ID
      * @param remark 新备注(null = 清空)
-     * @return 影响行数(0 = 文件不存在)
      */
     @Update("""
             UPDATE t_ai_customer_service_md_storage
@@ -363,12 +337,8 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
             """)
     int updateRemark(@Param("id") long id, @Param("remark") String remark);
 
-    /** 状态常量:待处理 */
     int STATUS_PENDING = AiCustomerServiceMdStatusEnum.PENDING.getCode();
-    /** 状态常量:向量化中 */
     int STATUS_VECTORIZING = AiCustomerServiceMdStatusEnum.VECTORIZING.getCode();
-    /** 状态常量:已完成 */
     int STATUS_COMPLETED = AiCustomerServiceMdStatusEnum.COMPLETED.getCode();
-    /** 状态常量:失败 */
     int STATUS_FAILED = AiCustomerServiceMdStatusEnum.FAILED.getCode();
 }

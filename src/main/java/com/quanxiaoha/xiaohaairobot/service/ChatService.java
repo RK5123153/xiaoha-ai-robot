@@ -24,9 +24,6 @@ public interface ChatService {
 
     /**
      * 新建对话:分配一个会话 uuid,写入会话头(摘要取首条提问的前若干字)。
-     *
-     * @param newChatReqVO 入参(首条提问)
-     * @return 会话 uuid + 摘要
      */
     NewChatRspVO newChat(NewChatReqVO newChatReqVO);
 
@@ -36,7 +33,6 @@ public interface ChatService {
      * <p>⚠️ 翻页方向:<b>不传游标 = 最新的一页</b>,把返回的 nextCursor 原样传回来 = 更早的一页
      *    (前端是「先显示最近聊了什么,用户往上滑才去翻更早的」)。
      *
-     * @param req 入参(对话 ID + 每页条数 + 游标)
      * @return 本页消息(按时间正序)+ 翻页信息(还有没有更早的、下一页游标)+ 这个会话一共多少轮
      */
     ChatMessagePageRspVO findChatHistoryMessages(FindChatHistoryMessageReqVO req);
@@ -44,7 +40,6 @@ public interface ChatService {
     /**
      * 查询历史对话列表 —— 侧边栏的会话列表(游标分页,按更新时间倒序)。
      *
-     * @param req 入参(每页条数 + 游标)
      * @return 本页会话(最近更新的在前)+ 翻页信息(还有没有更早的、下一页游标)
      */
     CursorResponse<FindChatListRspVO> findChatList(FindChatListReqVO req);
@@ -52,7 +47,6 @@ public interface ChatService {
     /**
      * 重命名对话摘要 —— 用户在左侧边栏给会话改标题。
      *
-     * @param req 入参(会话 ID + 新摘要)
      * @return 实际入库的摘要(超长会被截断,前端拿它刷新本地标题)
      */
     RenameChatRspVO renameChatSummary(RenameChatReqVO req);
@@ -63,7 +57,6 @@ public interface ChatService {
      * <p><b>彻底删除</b>:会话行没了,消息跟着外键级联一起删,Cassandra 里的记忆窗口也清掉。
      * 和「软删」({@code DELETE /v13/chats/{uuid}})的区别见 {@link DeleteChatReqVO}。
      *
-     * @param req 入参(会话 UUID)
      * @return 被删的会话 UUID
      */
     DeleteChatRspVO deleteChat(DeleteChatReqVO req);
@@ -75,7 +68,6 @@ public interface ChatService {
      * 只回滚记忆窗口的话,用户刷新页面会看到同一个问题问了两遍
      * (历史接口读的是归档)—— 原因见 {@link ChatSessionService#deleteLastTurn}。
      *
-     * @param uuid 会话 UUID
      * @return 两处各删掉了几条消息
      */
     RollbackTurnRspVO rollbackLastTurn(String uuid);

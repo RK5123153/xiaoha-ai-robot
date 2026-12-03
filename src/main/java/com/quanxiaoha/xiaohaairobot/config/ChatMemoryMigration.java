@@ -31,11 +31,6 @@ public class ChatMemoryMigration {
         this.legacy = new FileChatMemoryRepository(legacyPath);
     }
 
-    /**
-     * 执行迁移。
-     *
-     * @return 迁移结果统计
-     */
     public MigrationResult migrate() {
         List<String> chatIds = legacy.findConversationIds();
         int migrated = 0;
@@ -62,12 +57,12 @@ public class ChatMemoryMigration {
     }
 
     /**
-     * 迁移结果统计。
+     * 迁移结果 —— 文件记忆搬进 Cassandra 跑完一遍的账。
      *
-     * @param total   旧目录里的会话总数
-     * @param migrated 实际迁移进 Cassandra 的数量
-     * @param skipped 因为目标端已有数据而跳过的数量
-     * @param empty   空文件 / 解析失败而跳过的数量
+     * @param total    一共扫到了多少个会话
+     * @param migrated 实际搬过去的会话数
+     * @param skipped  因为目标端已有数据而跳过的数量
+     * @param empty    空文件 / 解析失败而跳过的数量
      */
     public record MigrationResult(int total, int migrated, int skipped, int empty) {
     }

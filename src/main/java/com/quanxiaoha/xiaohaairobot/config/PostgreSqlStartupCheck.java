@@ -15,8 +15,7 @@ import java.sql.Statement;
  * 一个写错的连接串(比如生产环境忘了给 {@code POSTGRES_URL},占位符原样留在 URL 里)
  * 根本不会报错 —— 服务照常启动,直到第一条对话落归档时才炸,那时候已经在线上跑了。
  *
- * <p>这个类和 {@code ChatMemoryConfig} 的思路一致:Cassandra 那边注入具体类就是为了「启动就失败」,
- * 这边用一次显式自检达到同样的效果,只是能把失败原因说得更清楚。
+ * <p>本类和 {@code ChatMemoryConfig} 思路一致:都是为了「启动就失败」,这边只是能把失败原因说得更清楚。
  *
  * <p>⚠️ 只有<b>启动期</b>这么严:服务跑起来之后数据库再掉线,归档失败只记 WARN(见
  * {@code ChatTurnRecorder#record}),不该让用户的对话跟着报 500 —— 归档是副业,对话才是主业。
