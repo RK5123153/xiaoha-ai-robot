@@ -38,6 +38,12 @@ public class StubEsChunkService implements EsChunkService {
     /** 索引建过几次 */
     private int ensureCount;
 
+    /** 检索被调了几次 */
+    private int searchCount;
+
+    /** 最近一次检索要了几条(用来验「这一路捞多深」) */
+    private int lastSearchLimit;
+
     @Override
     public void ensureIndex() throws IOException {
         ensureCount++;
@@ -58,6 +64,8 @@ public class StubEsChunkService implements EsChunkService {
 
     @Override
     public List<Document> search(String question, Long kbId, int limit) {
+        searchCount++;
+        lastSearchLimit = limit;
         if (failSearch) {
             throw new IllegalStateException("桩:故意失败");
         }
@@ -95,5 +103,15 @@ public class StubEsChunkService implements EsChunkService {
     /** 建过几次索引 */
     public int ensureCount() {
         return ensureCount;
+    }
+
+    /** 检索被调了几次 */
+    public int searchCount() {
+        return searchCount;
+    }
+
+    /** 最近一次检索要了几条 */
+    public int lastSearchLimit() {
+        return lastSearchLimit;
     }
 }

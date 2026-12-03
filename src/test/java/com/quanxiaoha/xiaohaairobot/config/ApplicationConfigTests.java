@@ -11,6 +11,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -62,9 +63,26 @@ class ApplicationConfigTests {
         assertNotNull(yaml.getProperty("app.customer-service.elasticsearch.enabled"), "总开关");
         assertNotNull(yaml.getProperty("app.customer-service.elasticsearch.index-name"), "索引名");
         assertNotNull(yaml.getProperty("app.customer-service.elasticsearch.recall-enabled"), "召回开关");
-        assertNotNull(yaml.getProperty("app.customer-service.elasticsearch.recall-size"), "召回数");
         assertNotNull(yaml.getProperty("app.customer-service.elasticsearch.min-score"), "绝对分数门槛");
         assertNotNull(yaml.getProperty("app.customer-service.elasticsearch.score-ratio"), "相对分数门槛");
+    }
+
+    @Test
+    @DisplayName("检索策略配置挂在 app.customer-service 下面(混合检索的旋钮)")
+    void retrievalConfigIsUnderCustomerService() throws IOException {
+        PropertySource<?> yaml = yaml();
+
+        assertNotNull(yaml.getProperty("app.customer-service.retrieval.hybrid-enabled"), "混合检索总开关");
+        assertNotNull(yaml.getProperty("app.customer-service.retrieval.rrf-k"), "RRF 平滑常数");
+        assertNotNull(yaml.getProperty("app.customer-service.retrieval.vector-top-k"), "向量路候选深度");
+        assertNotNull(yaml.getProperty("app.customer-service.retrieval.keyword-top-k"), "PG 字面路候选深度");
+        assertNotNull(yaml.getProperty("app.customer-service.retrieval.es-top-k"), "ES 路候选深度");
+
+        // ⚠️ 「每路捞多深」曾经叫 elasticsearch.recall-size,后来挪到了 retrieval 下面 ——
+        //    挪错了层级(比如写成了 app.retrieval.*)的话,配置会被静默忽略:
+        //    绑定不上就用默认值,谁也看不出来。旧的那个不该再出现。
+        assertNull(yaml.getProperty("app.customer-service.elasticsearch.recall-size"),
+                "这一路捞多深已经挪到 retrieval.es-top-k 了,旧键不该再留着");
     }
 
     @Test

@@ -5,6 +5,7 @@ import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapp
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
 import com.quanxiaoha.xiaohaairobot.support.KeywordChunkSearch;
 import com.quanxiaoha.xiaohaairobot.support.PreciseTermSupport;
+import com.quanxiaoha.xiaohaairobot.support.RrfFusion;
 import com.quanxiaoha.xiaohaairobot.utils.JsonUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
@@ -47,6 +48,15 @@ import java.util.stream.Collectors;
  *       别的知识点根本没机会露头(表现就是「回答漏了一截」)。</li>
  * </ol>
  *
+ * <p>⚠️ <b>融合用的是「名次」,不是「分数」</b>:三路的分数根本不可比
+ * (向量那边是余弦距离、PG 那边是「命中了几个词」、ES 那边是 BM25 分数)，
+ * 直接相加排序等于给某一路偷偷加权。RRF 只看名次 —— 详见 {@link RrfFusion}。
+ *
+ * <p>⚠️ <b>「捞多深」和「融合参数」是可以调的</b>(见 {@code app.customer-service.retrieval.*}):
+ * 每路捞多深直接决定「同一个块能不能在两路里都出现」,而那正是 RRF 加分的唯一来源 ——
+ * 捞得不够深,融合就退化成「把两堆结果拼在一起」。调参的时候看
+ * {@code [rag] 融合结果} 那行日志(来源里的 {@code +} 就是加分生效了)。
+ *
  * <p>⚠️ <b>向量库用 Spring AI 的 {@link VectorStore}(PGvector 实现)</b>,
  * 相似度检索、距离阈值、按主键 upsert 都是它做的,不用自己写 SQL。
  */
@@ -58,9 +68,18 @@ public class RagService {
      * RRF 的常数 —— 排名的「平滑项」。
      *
      * <p>标准做法取 60:名次靠后的贡献被压得很小,免得「排第一」这件事本身
-     * 盖过「两路都命中」这件事。
+     * 盖过「两路都命中」这件事。可配置(见 {@code app.customer-service.retrieval.rrf-k})。
      */
-    private static final int RRF_K = 60;
+    private final int rrfK;
+
+    /**
+     * 多取几倍再过滤。
+     *
+     * <p>⚠️ <b>为什么要多取</b>:向量库里检索出来的候选,可能属于「已经被删掉 / 还没处理完」的文件
+     * (文件的状态在文件表里,向量库自己不知道)。所以先多取几条,
+     * 过滤掉不合格的之后还够 {@code topK} 条。
+     */
+    private static final int OVER_FETCH = 4;
 
     /** 向量库 */
     private final VectorStore vectorStore;
@@ -92,17 +111,13 @@ public class RagService {
     /** 要不要启用 ES 全文召回(那一路) */
     private final boolean esRecall;
 
-    /** ES 那一路至少召回多少条候选 */
-    private final int esRecallSize;
+    /** 要不要启用混合检索(关掉 = 只走向量那一路) */
+    private final boolean hybridEnabled;
 
-    /**
-     * 多取几倍再过滤。
-     *
-     * <p>⚠️ <b>为什么要多取</b>:向量库里检索出来的候选,可能属于「已经被删掉 / 还没处理完」的文件
-     * (文件的状态在文件表里,向量库自己不知道)。所以先多取几条,
-     * 过滤掉不合格的之后还够 {@code topK} 条。
-     */
-    private final int overFetch;
+    /** 每路捞多深的底线(见 {@code app.customer-service.retrieval.*-top-k}) */
+    private final int vectorTopK;
+    private final int keywordTopK;
+    private final int esTopK;
 
     public RagService(VectorStore vectorStore,
                       AiCustomerServiceMdStorageMapper mdMapper,
@@ -119,8 +134,11 @@ public class RagService {
         this.maxChunksPerSection = properties.getVectorize().getMaxChunksPerSection();
         this.keywordRecall = properties.getVectorize().isKeywordRecall();
         this.esRecall = properties.getElasticsearch().isRecallEnabled();
-        this.esRecallSize = properties.getElasticsearch().getRecallSize();
-        this.overFetch = 4;
+        this.hybridEnabled = properties.getRetrieval().isHybridEnabled();
+        this.rrfK = properties.getRetrieval().getRrfK();
+        this.vectorTopK = properties.getRetrieval().getVectorTopK();
+        this.keywordTopK = properties.getRetrieval().getKeywordTopK();
+        this.esTopK = properties.getRetrieval().getEsTopK();
     }
 
     /**
@@ -141,9 +159,12 @@ public class RagService {
         //    ⚠️ **别在这里就返回**:向量召回为空,恰恰是关键词召回该上场的时候 ——
         //    「A3052 支持蓝牙吗」这种查询,向量那边可能一条都不给(距离都超门槛了),
         //    但字面匹配能精准命中。直接返回的话,精确查询就永远捞不回来了。
-        List<Document> candidates = vectorCandidates(question, limit * overFetch);
+        List<Document> candidates = vectorCandidates(question, candidateDepth(vectorTopK, limit));
         //    ES 全文召回 —— 兜住中文长句(向量容易「问不着」的那种)
-        List<Document> esHits = esCandidates(question, kbId, limit);
+        //    ⚠️ 两个开关都关掉时**连查都不查**:ES 是一次网络往返,关掉了还去查纯属浪费
+        List<Document> esHits = (hybridEnabled && esRecall)
+                ? esCandidates(question, kbId, candidateDepth(esTopK, limit))
+                : List.of();
 
         // ⚠️ 只留下「文件还在、已完成、知识库对得上」的块 ——
         //    文件的状态在文件表里(可能刚被删掉),向量库和 ES 自己都不知道。
@@ -162,22 +183,50 @@ public class RagService {
 
         // ── 3. 关键词召回(PG 字面那一路)─────────────────────────
         //    ⚠️ 没有精确词就不查:普通问题(「怎么加入星球」)不需要多跑一次 SQL
-        List<String> terms = keywordRecall ? PreciseTermSupport.extract(question) : List.of();
+        //    ⚠️ 混合检索关掉时,连词都不提取 —— 这一路整个不参与
+        List<String> terms = (hybridEnabled && keywordRecall)
+                ? PreciseTermSupport.extract(question)
+                : List.of();
         List<Document> keywordHits = terms.isEmpty()
                 ? List.of()
-                : keywordChunkSearch.search(terms, kbId, limit * overFetch);
+                : keywordChunkSearch.search(terms, kbId, candidateDepth(keywordTopK, limit));
 
         // ── 4. 三路结果融合(RRF)──────────────────────────────────
-        List<Document> fused = fuse(relevant, keywordHits, aliveEs);
+        //    ⚠️ 路的**顺序**有讲究:靠前的路那份文档留作底稿(它带着 distance 元数据)
+        Map<String, List<Document>> routes = new LinkedHashMap<>();
+        routes.put("V", relevant);
+        routes.put("K", keywordHits);
+        routes.put("E", aliveEs);
+        RrfFusion.Result fusion = RrfFusion.fuse(routes, rrfK);
 
         // ── 5. 同节去重 + 取前 N 条 ───────────────────────────────
-        List<RagHitVO> hits = select(fused, limit);
+        List<RagHitVO> hits = select(fusion.documents(), limit);
 
         log.info("[rag] 检索「{}」命中 {} 条(向量候选 {} 条,PG 关键词 {} 条,ES 关键词 {} 条,最近距离 {})",
                 abbreviate(question), hits.size(), candidates.size(), keywordHits.size(), aliveEs.size(),
                 hits.isEmpty() || hits.get(0).getDistance() == null
                         ? "-" : String.format("%.4f", hits.get(0).getDistance()));
+        // ⚠️ 把融合结果的前几名连同「哪一路、第几名」打出来 ——
+        //    调 RRF 的参数全靠它:光看「命中了几条」是看不出融合有没有起作用的。
+        //    ⚠️ 是 DEBUG 级(本机 application-local.yml 已经开着):生产开着的话每问一句就刷一行。
+        log.debug("[rag] 融合结果(k={}): {}", rrfK, describe(fusion, hits));
         return hits;
+    }
+
+    /**
+     * 这一路要捞多少条候选。
+     *
+     * <p>公式:{@code max(配置的底线, 要给的条数 × 4)}。
+     *
+     * <p>⚠️ <b>为什么不能少于「要给的条数 × 4」</b>:捞回来的候选后面还要筛
+     * (文件状态、距离门槛),筛完不一定够填满 top-k。
+     *
+     * @param configured 配置里的底线(见 {@code app.customer-service.retrieval.*-top-k})
+     * @param limit      最终要给的条数
+     * @return 候选条数
+     */
+    private static int candidateDepth(int configured, int limit) {
+        return Math.max(configured, limit * OVER_FETCH);
     }
 
     /**
@@ -190,14 +239,10 @@ public class RagService {
      *
      * @param question 用户的问题
      * @param kbId     知识库 ID;null = 不按知识库过滤
-     * @param limit    要几条(最终要乘上多取倍数)
+     * @param size     捞多少条候选
      * @return ES 命中的块;ES 不可用 = 空列表
      */
-    private List<Document> esCandidates(String question, Long kbId, int limit) {
-        if (!esRecall) {
-            return List.of();
-        }
-        int size = Math.max(limit * overFetch, esRecallSize);
+    private List<Document> esCandidates(String question, Long kbId, int size) {
         try {
             return esChunkService.search(question, kbId, size);
         } catch (RuntimeException e) {
@@ -288,65 +333,6 @@ public class RagService {
             kept.add(candidate);
         }
         return kept;
-    }
-
-    /**
-     * 三路召回的结果融合 —— RRF(Reciprocal Rank Fusion)。
-     *
-     * <p>⚠️ <b>为什么用排名而不是分数</b>:各路的分数根本不可比 ——
-     * 向量那边是余弦距离,PG 字面那边是「命中了几个词」,ES 那边是 BM25 分数。
-     * RRF 只看名次:每一路都按名次给分({@code 1/(60 + 名次)}),
-     * <b>多路都命中的块,分数是相加的</b> —— 它自然就排到前面去了。
-     *
-     * <p>⚠️ <b>「同一个块」的判定靠的是文档 ID</b> ——
-     * 向量库和 ES 里存的是同一批块、ID 相同(见 {@code MdVectorizeService#deterministicId}）,
-     * 所以三路的结果能按 ID 对上。
-     *
-     * @param vectorHits  向量召回的结果(按距离从近到远)
-     * @param keywordHits PG 字面召回的结果(按命中词数从多到少)
-     * @param esHits      ES 全文召回的结果(按 BM25 分数从高到低)
-     * @return 融合后的顺序
-     */
-    private static List<Document> fuse(List<Document> vectorHits,
-                                       List<Document> keywordHits,
-                                       List<Document> esHits) {
-        List<List<Document>> routes = new ArrayList<>(3);
-        routes.add(vectorHits);
-        routes.add(keywordHits);
-        routes.add(esHits);
-
-        // ⚠️ 只有一路有东西的时候,直接返回它 —— 没必要走一遍打分,
-        //    顺序也不会变(名次没变,分数就没变)
-        List<List<Document>> nonEmpty = routes.stream().filter(route -> !route.isEmpty()).toList();
-        if (nonEmpty.size() <= 1) {
-            return nonEmpty.isEmpty() ? List.of() : nonEmpty.get(0);
-        }
-
-        Map<String, Double> scores = new LinkedHashMap<>();
-        Map<String, Document> documents = new LinkedHashMap<>();
-
-        for (List<Document> route : routes) {
-            for (int i = 0; i < route.size(); i++) {
-                Document document = route.get(i);
-                // ⚠️ putIfAbsent:同一个块多路都命中时,留下<b>向量</b>那一份 ——
-                //    它带着 distance 元数据(关键词那两份没有)
-                documents.putIfAbsent(document.getId(), document);
-                scores.merge(document.getId(), 1.0D / (RRF_K + i + 1), Double::sum);
-            }
-        }
-
-        return scores.entrySet().stream()
-                .sorted((a, b) -> {
-                    int byScore = Double.compare(b.getValue(), a.getValue());
-                    if (byScore != 0) {
-                        return byScore;
-                    }
-                    // 同分:距离小的排前面(关键词召回的块没有距离,当无穷大)
-                    return Double.compare(distanceOf(documents.get(a.getKey())),
-                            distanceOf(documents.get(b.getKey())));
-                })
-                .map(entry -> documents.get(entry.getKey()))
-                .collect(Collectors.toList());
     }
 
     /**
@@ -453,27 +439,25 @@ public class RagService {
         return longValue(document.getMetadata().get("mdStorageId"));
     }
 
-    /** 块的距离(越小越像);没有就是无穷大 */
+    /**
+     * 块的距离(越小越像);没有距离元数据就是<b>无穷大</b>。
+     *
+     * <p>⚠️ 用无穷大(而不是 {@code Double.MAX_VALUE}):门槛那一关靠
+     * {@code Double.isInfinite(distance)} 把「没有距离」的块剔掉 ——
+     * 用 MAX_VALUE 的话这个判断永远不成立,得靠「MAX_VALUE > 门槛」兜,
+     * 门槛一旦配成无穷大就漏了。
+     */
     private static double distanceOf(Document document) {
-        Object distance = document.getMetadata().get(DocumentMetadata.DISTANCE.value());
-        if (distance instanceof Number number) {
-            return number.doubleValue();
-        }
-        if (distance == null) {
-            return Double.MAX_VALUE;
-        }
-        try {
-            return Double.parseDouble(String.valueOf(distance));
-        } catch (NumberFormatException e) {
-            return Double.MAX_VALUE;
-        }
+        return RrfFusion.distanceOrInfinity(document);
     }
 
     /** 命中块 → 展示用的 VO */
     private static RagHitVO toHit(Document candidate) {
         Map<String, Object> metadata = candidate.getMetadata();
         Map<String, Object> plain = new LinkedHashMap<>(metadata);
-        Object distance = plain.remove(DocumentMetadata.DISTANCE.value());
+        // ⚠️ 距离从元数据里摘掉:它单独放在 VO 的 distance 字段上,
+        //    留在 metadata 里会被一起序列化给前端(重复一遍,还容易被当成业务字段)
+        plain.remove(DocumentMetadata.DISTANCE.value());
         return RagHitVO.builder()
                 .id(candidate.getId())
                 .mdStorageId(longValue(metadata.get("mdStorageId")))
@@ -482,8 +466,36 @@ public class RagService {
                 .heading(asString(metadata.get("heading")))
                 .content(candidate.getText())
                 .metadata(JsonUtil.toJsonString(plain))
-                .distance(distance == null ? null : ((Number) distance).doubleValue())
+                // ⚠️ 别直接 ((Number) distance):距离元数据万一是字符串,
+                //    这个强转会抛 ClassCastException —— 一次检索直接 500。
+                //    统一交给 RrfFusion.distanceOf:能转就转,转不了就当没有。
+                .distance(RrfFusion.distanceOf(candidate))
                 .build();
+    }
+
+    /**
+     * 把融合结果的前几名描述成一行 —— 「谁排第几、融合分多少、哪几路命中的」。
+     *
+     * <p>⚠️ <b>这是调 RRF 参数的唯一抓手</b>:光看「命中了几条」是看不出融合有没有起作用的 ——
+     * 「两路都命中」(来源里的 {@code +})才是 RRF 真正在做的事。
+     *
+     * @param fusion 融合结果
+     * @param hits   最终选中的块(顺序 = 融合顺序)
+     * @return 描述(例:{@code 1) rrf=0.03110 V8+E1 xxx, 2) rrf=0.01639 E1 yyy})
+     */
+    private static String describe(RrfFusion.Result fusion, List<RagHitVO> hits) {
+        StringBuilder sb = new StringBuilder();
+        int index = 1;
+        for (RagHitVO hit : hits) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(index++)
+                    .append(") rrf=").append(String.format("%.5f", fusion.scoreOf(hit.getId())))
+                    .append(' ').append(fusion.sourceOf(hit.getId()))
+                    .append(' ').append(abbreviate(hit.getContent()));
+        }
+        return sb.toString();
     }
 
     /** 元数据里的数字 → long */

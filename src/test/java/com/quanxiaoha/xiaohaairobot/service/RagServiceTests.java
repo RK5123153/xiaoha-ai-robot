@@ -165,6 +165,23 @@ class RagServiceTests {
     /** 造一个 RagService(两路关键词召回的开关都摆出来) */
     private RagService ragService(SqlSession session, double maxDistance, double distanceMargin,
                                   int maxChunksPerSection, boolean keywordRecall, boolean esRecall) {
+        return ragService(session, properties(maxDistance, distanceMargin, maxChunksPerSection,
+                keywordRecall, esRecall));
+    }
+
+    /**
+     * 造一份配置。
+     *
+     * @param maxDistance        余弦距离的绝对门槛
+     * @param distanceMargin     余弦距离的相对门槛
+     * @param maxChunksPerSection 同一个小节最多保留几条
+     * @param keywordRecall      PG 字面召回开不开
+     * @param esRecall           ES 全文召回开不开
+     * @return 配置
+     */
+    private CustomerServiceProperties properties(double maxDistance, double distanceMargin,
+                                                 int maxChunksPerSection, boolean keywordRecall,
+                                                 boolean esRecall) {
         CustomerServiceProperties properties = new CustomerServiceProperties();
         properties.getVectorize().setTopK(5);
         properties.getVectorize().setMaxDistance(maxDistance);
@@ -172,6 +189,11 @@ class RagServiceTests {
         properties.getVectorize().setMaxChunksPerSection(maxChunksPerSection);
         properties.getVectorize().setKeywordRecall(keywordRecall);
         properties.getElasticsearch().setRecallEnabled(esRecall);
+        return properties;
+    }
+
+    /** 造一个 RagService(配置自己摆) */
+    private RagService ragService(SqlSession session, CustomerServiceProperties properties) {
         return new RagService(vectorStore,
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 keywordChunkSearch,
@@ -437,6 +459,58 @@ class RagServiceTests {
 
             List<RagHitVO> hits = ragService.search(query("退款政策"), null, 5);
             assertFalse(hits.isEmpty(), "ES 挂了不该让整个检索失败,向量那一路照常");
+        }
+    }
+
+    @Test
+    @DisplayName("混合检索总开关关掉 → 关键词那两路整个不参与(ES 连查都不查)")
+    void hybridSwitchTurnsOffKeywordRoutes() {
+        // 这块的语义和问题几乎不搭(相似度 0.2 → 距离 0.8,被绝对门槛挡掉),
+        // 只有 ES 那一路能把它捞回来 —— 混合检索关掉,它就该捞不回来了
+        seedVector("A3052 支持蓝牙和 WiFi,标配 8GB 内存。", "产品规格", 0.2D);
+        esChunkService.setSearchResult(List.of(esChunk(mdStorageId, "加入星球,你将获得专属的项目实战专栏。")));
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerServiceProperties properties = properties(0.55D, 0.12D, 2, true, true);
+            properties.getRetrieval().setHybridEnabled(false);
+
+            List<RagHitVO> hits = ragService(session, properties).search(query("加入星球都能享受哪些服务"), null, 5);
+            assertTrue(hits.isEmpty(), "混合检索关掉后,ES 那一路的命中不该算数,实际 " + hits.size() + " 条");
+            assertEquals(0, esChunkService.searchCount(),
+                    "混合检索关掉后,ES 那一路连查都不该查(省掉一次网络往返)");
+        }
+    }
+
+    @Test
+    @DisplayName("每路捞多深 → 按配置的值取(配置是底线,不够就按 top-k × 4)")
+    void candidateDepthFollowsConfig() {
+        seedVector("常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。", "常见问题 > 退款政策", 1.0D);
+
+        try (SqlSession session = factory.openSession()) {
+            // 默认:top-k = 5 → max(20, 5 × 4) = 20
+            ragService(session, properties(0.9D, 0.12D, 2, true, true)).search(query("退款政策"), null, 5);
+            assertEquals(20, esChunkService.lastSearchLimit(), "默认应该捞 20 条");
+
+            // 调大底线 → 捞得更深(同一个块才有机会在两路里都出现,RRF 的加分才有意义)
+            CustomerServiceProperties deeper = properties(0.9D, 0.12D, 2, true, true);
+            deeper.getRetrieval().setEsTopK(35);
+            ragService(session, deeper).search(query("退款政策"), null, 5);
+            assertEquals(35, esChunkService.lastSearchLimit(), "调大之后应该捞 35 条");
+        }
+    }
+
+    @Test
+    @DisplayName("每路捞多深 → 至少得够填满 top-k(配置比 top-k × 4 还小时按倍数算)")
+    void candidateDepthNeverGoesBelowWhatIsNeeded() {
+        seedVector("常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。", "常见问题 > 退款政策", 1.0D);
+
+        try (SqlSession session = factory.openSession()) {
+            // 底线配成 2,但要 5 条 → 过滤完可能不够数,所以按 5 × 4 = 20 捞
+            CustomerServiceProperties properties = properties(0.9D, 0.12D, 2, true, true);
+            properties.getRetrieval().setEsTopK(2);
+
+            ragService(session, properties).search(query("退款政策"), null, 5);
+            assertEquals(20, esChunkService.lastSearchLimit(), "捞的条数不能少于 top-k × 4");
         }
     }
 }

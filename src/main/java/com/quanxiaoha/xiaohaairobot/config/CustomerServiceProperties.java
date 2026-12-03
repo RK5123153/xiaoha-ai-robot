@@ -81,6 +81,9 @@ public class CustomerServiceProperties {
     /** Elasticsearch(关键词召回那一路)的配置 */
     private Elasticsearch elasticsearch = new Elasticsearch();
 
+    /** 检索策略(混合检索的开关 / 每路候选深度 / RRF 常数) */
+    private Retrieval retrieval = new Retrieval();
+
     /**
      * 客服问答的温度值 —— 默认 {@code 0}(教程里也是这个建议)。
      *
@@ -161,6 +164,14 @@ public class CustomerServiceProperties {
 
     public void setElasticsearch(Elasticsearch elasticsearch) {
         this.elasticsearch = elasticsearch;
+    }
+
+    public Retrieval getRetrieval() {
+        return retrieval;
+    }
+
+    public void setRetrieval(Retrieval retrieval) {
+        this.retrieval = retrieval;
     }
 
     public double getTemperature() {
@@ -563,6 +574,120 @@ public class CustomerServiceProperties {
     }
 
     /**
+     * 检索策略 —— 对应 {@code app.customer-service.retrieval.*}。
+     *
+     * <p><b>这里放的是「融合」相关的旋钮</b>(混合检索的开关、每路捞多深、RRF 的常数),
+     * 检索链路的其余参数(距离门槛、BM25 门槛、同节去重)留在各自那一路自己的配置里。
+     *
+     * <p>⚠️ <b>为什么把「每路捞多深」放在一起</b>:三路捞多深是<b>一组</b>参数 ——
+     * 混合检索的效果就取决于它们之间的比例(比如向量捞 20 条、ES 只捞 5 条,
+     * 那 ES 那一路的第 6 名以后根本没有机会参与融合)。
+     * 拆到三个地方去配,调的时候根本对不上号。
+     */
+    public static class Retrieval {
+
+        /**
+         * 混合检索总开关 —— 关掉之后检索退回<b>纯向量</b>(关键词那两路整个不参与)。
+         *
+         * <p>⚠️ <b>这是「优化前 / 优化后」的对照组开关</b>:把它改回 {@code false}
+         * 重启,就能拿同一个问题对比「纯向量」和「混合检索」两个版本的回答,
+         * 才知道混合检索到底帮上了忙,还是只是看起来更热闹。
+         *
+         * <p>⚠️ <b>和 {@code vectorize.keyword-recall} / {@code elasticsearch.recall-enabled} 的关系</b>:
+         * 那两个是「某一路要不要开」,这个是「关键词那两路整体要不要开」——
+         * 本开关关掉时,那两路连查都不查(省掉一次 ES 查询和一次 SQL 查询)。
+         */
+        private boolean hybridEnabled = true;
+
+        /**
+         * RRF 的平滑常数 {@code k} —— 名次换算成得分时的分母偏移:{@code 1/(k + 名次)}。
+         *
+         * <p>⚠️ <b>60 是业界默认值</b>(Elasticsearch 内置 RRF 的 {@code rank_constant} 也是 60):
+         * 名次靠后的贡献被压得很小,免得「排第一」这件事本身盖过「两路都命中」这件事。
+         *
+         * <p>⚠️ <b>调小的后果</b>(比如 10):第 1 名 1/11 = 0.0909,第 2 名 1/12 = 0.0833 ——
+         * 名次之间的差距被放大,「谁排第一」几乎决定了胜负,「两路都命中」的加成显得不值一提。
+         *
+         * <p>⚠️ <b>调大的后果</b>(比如 600):第 1 名 1/601 = 0.00166,第 20 名 1/620 = 0.00161 ——
+         * 差距几乎被抹平,「在几路里出现」比「名次高低」更重要了。
+         *
+         * <p>⚠️ <b>别照抄别处的数</b>:这个值跟着「每路捞多深」一起看才有意义。
+         * 先用默认值跑一轮,再拿同一个问题对比几组(见 {@code rrf-k} 的日志)。
+         */
+        private int rrfK = 60;
+
+        /**
+         * 向量召回这一路捞多少条候选 —— 比最终给模型的条数多取一些。
+         *
+         * <p>⚠️ <b>这是「底线」,不是最终值</b>:实际捞的数量 = {@code max(这里的值, 要给的条数 × 4)}。
+         * 「×4」是过取倍数 —— 后面还要按「文件还在不在」「距离够不够近」筛掉一批,
+         * 不多取的话筛完可能不够填满 top-k。
+         *
+         * <p>⚠️ <b>调大它的意义</b>:捞得更深,同一个块才有机会<b>在两路里都出现</b> ——
+         * 而 RRF 的加分正是靠「两路都出现」(见 {@code RrfFusion})。
+         * 捞得不够深,融合就退化成「两堆结果拼在一起」,谁也不加分。
+         */
+        private int vectorTopK = 20;
+
+        /**
+         * PG 字面召回那一路捞多少条候选 —— 语义和 {@link #vectorTopK} 一个道理。
+         *
+         * <p>⚠️ 这一路只在问题里带「型号 / 错误码」这类精确词时才会查(见 {@code PreciseTermSupport}),
+         * 普通问题不查 —— 所以这里的值调大,平时的开销一点不变。
+         */
+        private int keywordTopK = 20;
+
+        /**
+         * ES 全文召回那一路捞多少条候选 —— 语义和 {@link #vectorTopK} 一个道理。
+         *
+         * <p>⚠️ <b>它原来在 {@code elasticsearch.recall-size} 下面</b>:
+         * 「这一路捞多深」和「ES 的门槛怎么调」是两件事,放在一起调容易顾此失彼,
+         * 现在三路的深度凑到 {@code retrieval} 下一处,比例关系一眼看得见。
+         */
+        private int esTopK = 20;
+
+        public boolean isHybridEnabled() {
+            return hybridEnabled;
+        }
+
+        public void setHybridEnabled(boolean hybridEnabled) {
+            this.hybridEnabled = hybridEnabled;
+        }
+
+        public int getRrfK() {
+            return rrfK;
+        }
+
+        public void setRrfK(int rrfK) {
+            this.rrfK = rrfK;
+        }
+
+        public int getVectorTopK() {
+            return vectorTopK;
+        }
+
+        public void setVectorTopK(int vectorTopK) {
+            this.vectorTopK = vectorTopK;
+        }
+
+        public int getKeywordTopK() {
+            return keywordTopK;
+        }
+
+        public void setKeywordTopK(int keywordTopK) {
+            this.keywordTopK = keywordTopK;
+        }
+
+        public int getEsTopK() {
+            return esTopK;
+        }
+
+        public void setEsTopK(int esTopK) {
+            this.esTopK = esTopK;
+        }
+    }
+
+    /**
      * Elasticsearch(关键词召回那一路)的配置 —— 对应 {@code app.customer-service.elasticsearch.*}。
      *
      * <p>⚠️ <b>这一路是「加」上去的,不是「换」掉向量那一路的</b>:
@@ -607,12 +732,6 @@ public class CustomerServiceProperties {
          * 有时候先把数据灌进去(方便用 Apipost 直接查、调分词),但检索暂时不走它。
          */
         private boolean recallEnabled = true;
-
-        /**
-         * ES 这一路召回多少条候选 —— 比 {@link Vectorize#getTopK()} 多取一些,
-         * 后面要按「文件还在不在」过滤掉一部分(向量表里会躺着已删文件的块,ES 里同理)。
-         */
-        private int recallSize = 20;
 
         /**
          * ES 命中的<b>最低分</b>(BM25 分数)—— 低于它的命中直接丢掉。
@@ -681,14 +800,6 @@ public class CustomerServiceProperties {
 
         public void setRecallEnabled(boolean recallEnabled) {
             this.recallEnabled = recallEnabled;
-        }
-
-        public int getRecallSize() {
-            return recallSize;
-        }
-
-        public void setRecallSize(int recallSize) {
-            this.recallSize = recallSize;
         }
 
         public double getMinScore() {
