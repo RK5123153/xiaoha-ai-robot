@@ -26,12 +26,20 @@ import java.util.stream.Collectors;
 /**
  * RAG 检索 —— 把用户的问题变成向量,去向量库里找最像的几块。
  *
- * <p><b>检索链路</b>(三路召回 + 融合):
+ * <p><b>检索链路</b>(三路召回 + 融合 + 可选精排):
  * <pre>
  *   问题 ─┬─ 向量召回(语义)───────┐
  *         ├─ 关键词召回(PG 字面)───┼─→ 距离门槛 → RRF 融合 → 同节去重 → 前 N 条
  *         └─ 关键词召回(ES 全文)───┘
  * </pre>
+ *
+ * <p>⚠️ <b>开了 Rerank 之后,链路多一截「精排」</b>:
+ * <pre>
+ *   … RRF 融合 → 多样性挑选(候选池)→ <b>Rerank 精排</b> → 前 TopN 条
+ * </pre>
+ * 融合只看得见「名次」,看不见正文 —— 「哪条最能回答这个问题」得让模型把
+ * 问题和候选<b>放在一起</b>判断(见 {@link RerankService})。
+ * 这一步是可选的:关掉 / 调用失败,链路退回融合顺序(见 {@code RerankServiceImpl})。
  *
  * <p>⚠️ <b>每一道关卡都在解决一个具体的毛病</b>:
  * <ol>
@@ -119,15 +127,29 @@ public class RagService {
     private final int keywordTopK;
     private final int esTopK;
 
+    /** Rerank 精排(可选的一步) */
+    private final RerankService rerankService;
+
+    /** 要不要启用 Rerank 精排 */
+    private final boolean rerankEnabled;
+
+    /** 精排的候选池多大(送进重排的块数) */
+    private final int rerankCandidateLimit;
+
+    /** 重排后最终喂给模型的块数 */
+    private final int rerankTopN;
+
     public RagService(VectorStore vectorStore,
                       AiCustomerServiceMdStorageMapper mdMapper,
                       KeywordChunkSearch keywordChunkSearch,
                       EsChunkService esChunkService,
+                      RerankService rerankService,
                       CustomerServiceProperties properties) {
         this.vectorStore = vectorStore;
         this.mdMapper = mdMapper;
         this.keywordChunkSearch = keywordChunkSearch;
         this.esChunkService = esChunkService;
+        this.rerankService = rerankService;
         this.defaultTopK = properties.getVectorize().getTopK();
         this.maxDistance = properties.getVectorize().getMaxDistance();
         this.distanceMargin = properties.getVectorize().getDistanceMargin();
@@ -139,6 +161,9 @@ public class RagService {
         this.vectorTopK = properties.getRetrieval().getVectorTopK();
         this.keywordTopK = properties.getRetrieval().getKeywordTopK();
         this.esTopK = properties.getRetrieval().getEsTopK();
+        this.rerankEnabled = properties.getRerank().isEnabled();
+        this.rerankCandidateLimit = properties.getRerank().getCandidateLimit();
+        this.rerankTopN = properties.getRerank().getTopN();
     }
 
     /**
@@ -199,8 +224,37 @@ public class RagService {
         routes.put("E", aliveEs);
         RrfFusion.Result fusion = RrfFusion.fuse(routes, rrfK);
 
-        // ── 5. 同节去重 + 取前 N 条 ───────────────────────────────
-        List<RagHitVO> hits = select(fusion.documents(), limit);
+        // ── 5. Rerank 精排(可选)───────────────────────────────
+        //    ⚠️ 这一步是「锦上添花」:关掉 / 调用失败,走的还是融合顺序(见 RerankServiceImpl)。
+        //    ⚠️ 先做「多样性挑选」再送进精排:不然候选池会被同一个小节的几块占满
+        //    (它们内容几乎一样,占的是名额,不占信息量)。
+        List<RagHitVO> hits;
+        if (rerankEnabled) {
+            List<Document> pool = diversify(fusion.documents(), rerankCandidateLimit);
+            List<Document> reranked;
+            try {
+                reranked = rerankService.rerank(question, pool);
+            } catch (RuntimeException e) {
+                // ⚠️ 重排炸了不能拖垮整条检索链路:退回融合顺序,照常往下走
+                log.warn("[rag] Rerank 精排失败,按 RRF 融合顺序处理: {}", e.getMessage());
+                reranked = pool;
+            }
+            // ⚠️ 重排后只取前 topN 条:上下文越干净,模型越不容易被无关内容带偏
+            //    (token 也更省 —— 这是「多召回 + 精排 + 少喂」这条链路的收益所在)。
+            //    ⚠️ topN 是**上限**:请求里显式给的 topK 更大也不作数(要更多就调大 top-n)。
+            //    ⚠️ topN 至少给 1:配成 0 的话会一条知识都不喂给模型(问什么都是「没查到」)。
+            //    ⚠️ Math.clamp 要求「下限 ≤ 上限」,limit 可能是 0(top-k 配成 0)——
+            //    上限先夹到 1,否则 clamp 直接抛 IllegalArgumentException。
+            int finalLimit = Math.clamp(rerankTopN, 1, Math.max(1, limit));
+            hits = diversify(reranked, finalLimit).stream()
+                    .map(RagService::toHit)
+                    .toList();
+        } else {
+            // ── 6. 同节去重 + 取前 N 条 ─────────────────────────────
+            hits = diversify(fusion.documents(), limit).stream()
+                    .map(RagService::toHit)
+                    .toList();
+        }
 
         log.info("[rag] 检索「{}」命中 {} 条(向量候选 {} 条,PG 关键词 {} 条,ES 关键词 {} 条,最近距离 {})",
                 abbreviate(question), hits.size(), candidates.size(), keywordHits.size(), aliveEs.size(),
@@ -345,16 +399,16 @@ public class RagService {
      *
      * @param fused 融合后的块
      * @param limit 最多几条
-     * @return 命中列表
+     * @return 挑出来的块(顺序 = 入参顺序)
      */
-    private List<RagHitVO> select(List<Document> fused, int limit) {
+    private List<Document> diversify(List<Document> fused, int limit) {
         Set<String> chosen = new HashSet<>();
         Map<String, Integer> perSection = new HashMap<>();
-        List<RagHitVO> hits = new ArrayList<>();
+        List<Document> picked = new ArrayList<>();
 
         // ── 第一轮:每个小节最多 maxChunksPerSection 条 ──
         for (Document document : fused) {
-            if (hits.size() >= limit) {
+            if (picked.size() >= limit) {
                 break;
             }
             if (chosen.contains(document.getId())) {
@@ -372,22 +426,22 @@ public class RagService {
                 perSection.put(section, used + 1);
             }
             chosen.add(document.getId());
-            hits.add(toHit(document));
+            picked.add(document);
         }
 
         // ── 第二轮:放开限制补齐(多样性不够数的时候,知识优先)──
-        if (hits.size() < limit) {
+        if (picked.size() < limit) {
             for (Document document : fused) {
-                if (hits.size() >= limit) {
+                if (picked.size() >= limit) {
                     break;
                 }
                 if (!chosen.add(document.getId())) {
                     continue;
                 }
-                hits.add(toHit(document));
+                picked.add(document);
             }
         }
-        return hits;
+        return picked;
     }
 
     /**

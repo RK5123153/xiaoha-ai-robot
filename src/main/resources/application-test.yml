@@ -52,6 +52,10 @@ app:
     embedding:
       # 占位 key:测试环境不真的去向量化(但这把没有的话**应用起不来** —— 向量模型是 RAG 的必需品)
       api-key: test-dummy-key
+    # ⚠️ 重排也关掉:它调的是百炼的付费接口,测试环境拿的是占位 key ——
+    #    开着只会每次检索都撞一次 401(白等一次网络往返,日志里全是报错)。
+    rerank:
+      enabled: false
 
   models:
     minimax:

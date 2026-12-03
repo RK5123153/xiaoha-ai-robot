@@ -86,6 +86,20 @@ class ApplicationConfigTests {
     }
 
     @Test
+    @DisplayName("Rerank 配置挂在 app.customer-service 下面(精排的旋钮)")
+    void rerankConfigIsUnderCustomerService() throws IOException {
+        PropertySource<?> yaml = yaml();
+
+        assertNotNull(yaml.getProperty("app.customer-service.rerank.enabled"), "总开关");
+        assertNotNull(yaml.getProperty("app.customer-service.rerank.model"), "重排模型名");
+        assertNotNull(yaml.getProperty("app.customer-service.rerank.api-url"), "接口地址");
+        assertNotNull(yaml.getProperty("app.customer-service.rerank.api-key"), "API key(留空就借 embedding 的那把)");
+        assertNotNull(yaml.getProperty("app.customer-service.rerank.top-n"), "重排后喂给模型的条数");
+        assertNotNull(yaml.getProperty("app.customer-service.rerank.candidate-limit"), "送进重排的候选条数");
+        assertNotNull(yaml.getProperty("app.customer-service.rerank.max-doc-chars"), "正文截断长度");
+    }
+
+    @Test
     @DisplayName("加 ES 配置不能把 spring.ai 底下原有的配置挤掉(缩进写错一级是静默的)")
     void springAiConfigIsIntact() throws IOException {
         PropertySource<?> yaml = yaml();

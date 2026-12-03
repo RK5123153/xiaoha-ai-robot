@@ -404,6 +404,42 @@ app:
       keyword-top-k: 20
       es-top-k: 20
 
+    # ─── Rerank 重排序(Cross-Encoder 精排)───
+    # ⚠️ 这一步解决的是「召回到了,但排错了」:融合只看得见名次,看不见正文,
+    #    「哪一条最能回答这个问题」得让模型把问题和候选放在一起看一遍才判断得出来。
+    # ⚠️ 它是「锦上添花」:接口挂了 / 余额不足,一律退回 RRF 融合顺序,检索链路照常。
+    rerank:
+      # 总开关 —— 关掉之后检索链路一个字都不变(还是 RRF 融合顺序 + 原来的 top-k)。
+      # ⚠️ 这是「优化前 / 优化后」的对照组开关:改回 false 重启,拿同一个问题对比两个版本。
+      enabled: true
+      # 重排模型名(百炼的文本排序模型)
+      model: qwen3-rerank
+      # 百炼「文本排序」接口地址
+      # ⚠️ 用业务空间(key 是 sk-ws- 开头)时要换成业务空间自己的域名,
+      #    否则网关会拒收请求(报「Required body invalid」,看不出是地址不对)。
+      api-url: https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank
+      # API key —— 留空就借 customer-service.embedding.api-key 的那把(同一把百炼 key 也能调重排)。
+      # ⚠️ 借用方向只有这一个:重排没配就借向量的,反过来绝不成立(两个模型的配额、计费是分开的)。
+      api-key: ${DASHSCOPE_RERANK_API_KEY:}
+      # 重排后最终喂给模型的条数 —— ⚠️ 这是「提示词里放几条知识」的开关,
+      #    调小 = 上下文更干净、更省 token(但可能漏掉「排第 4 的那条其实也答得上」的内容)。
+      # ⚠️ 它同时是**上限**:请求里显式给的 topK 更大也不作数(要更多就调大这个值)。
+      top-n: 3
+      # 送进重排的候选条数 —— ⚠️ 直接决定重排这一次花多少 token(厂商按输入 token 计费)。
+      #    5 条 × 每条 250 字,实测一次 ≈ 700 token(6 条 × 300 字实测是 1034 token)。
+      candidate-limit: 5
+      # 每条候选送进重排时正文截断到多少字符。
+      # ⚠️ 不截断会顶穿厂商的单请求上限(qwen3-rerank 单条最大输入 4000 token):
+      #    本项目的块是 500 token 一块,超了不是「截掉一点」,是**整次请求失败**。
+      max-doc-chars: 250
+      # 调用超时(秒)—— 重排是「小模型 + 短输入」,正常 1~2 秒就回
+      timeout-seconds: 15
+      # 重排结果的缓存时长(秒)—— ⚠️ 这是省钱的:重排按 token 计费,
+      #    同一个问题反复问时直接复用,不用再调一次厂商接口。
+      cache-ttl-seconds: 600
+      # 缓存最多留多少条结果
+      cache-max-size: 256
+
     # ─── Elasticsearch(关键词召回的第二路)───
     # ⚠️ 这一路是「加」上去的:向量管语义,ES 管字面,两路的结果用 RRF 融合(见 RagService)。
     #    关掉它不影响向量召回 —— 只是退回纯向量。

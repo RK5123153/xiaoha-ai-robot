@@ -84,6 +84,9 @@ public class CustomerServiceProperties {
     /** 检索策略(混合检索的开关 / 每路候选深度 / RRF 常数) */
     private Retrieval retrieval = new Retrieval();
 
+    /** Rerank 重排序(Cross-Encoder 精排)的配置 */
+    private Rerank rerank = new Rerank();
+
     /**
      * 客服问答的温度值 —— 默认 {@code 0}(教程里也是这个建议)。
      *
@@ -172,6 +175,14 @@ public class CustomerServiceProperties {
 
     public void setRetrieval(Retrieval retrieval) {
         this.retrieval = retrieval;
+    }
+
+    public Rerank getRerank() {
+        return rerank;
+    }
+
+    public void setRerank(Rerank rerank) {
+        this.rerank = rerank;
     }
 
     public double getTemperature() {
@@ -684,6 +695,184 @@ public class CustomerServiceProperties {
 
         public void setEsTopK(int esTopK) {
             this.esTopK = esTopK;
+        }
+    }
+
+    /**
+     * Rerank 重排序(Cross-Encoder 精排)—— 对应 {@code app.customer-service.rerank.*}。
+     *
+     * <p><b>它解决的是「召回到了,但排错了」</b>:向量 / 关键词召回只保证「这几条沾边」,
+     * 至于「哪一条最能回答这个问题」,得让模型把<b>问题和候选正文放在一起看一遍</b>才判断得出来
+     * —— 这就是 Cross-Encoder(交叉编码器):问题 + 文档一起进模型,出一个相关性分数。
+     *
+     * <p>⚠️ <b>向量那边是 Bi-Encoder(双编码器)</b>:问题、文档<b>分别</b>编码成向量,再算相似度。
+     * 好处是文档向量能提前算好存起来,查询时只编码问题(快);
+     * 坏处是「问题」和「文档」从<b>头到尾没见过面</b> —— 相似度只是「像不像」,不是「答不答得上」。
+     * Rerank 正好补这一刀:召回之后,拿小范围候选做一次「联合判断」。
+     *
+     * <p>⚠️ <b>它是「锦上添花」,不是「必需品」</b>:重排接口挂了 / 余额不足 / 模型不可用,
+     * 一律退回 RRF 融合顺序 —— 检索链路照常(见 {@code RerankServiceImpl})。
+     */
+    public static class Rerank {
+
+        /**
+         * 总开关 —— 关掉之后<b>检索链路一个字都不变</b>(还是 RRF 融合顺序 + 原来的 top-k)。
+         *
+         * <p>⚠️ <b>这是「优化前 / 优化后」的对照组开关</b>:改回 {@code false} 重启,
+         * 就能拿同一个问题对比两个版本的回答 —— 才知道重排到底帮上了忙,
+         * 还是只是「看起来更热闹」。
+         */
+        private boolean enabled = false;
+
+        /** 重排模型名(百炼的文本排序模型) */
+        private String model = "qwen3-rerank";
+
+        /**
+         * 百炼「文本排序」接口地址。
+         *
+         * <p>⚠️ <b>用业务空间(key 是 {@code sk-ws-} 开头)时要换成业务空间自己的域名</b>,
+         * 否则网关直接拒收请求(报「Required body invalid」,看不出是地址不对)。
+         */
+        private String apiUrl = "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank";
+
+        /**
+         * API key —— <b>留空就借 {@code app.customer-service.embedding.api-key} 的那把</b>。
+         *
+         * <p>⚠️ <b>借用的方向只有这一个</b>:重排没配 key 就借向量的,
+         * <b>反过来绝不成立</b> —— 配给重排的 key 不许拿去调向量模型
+         * (两个模型的配额、计费、权限都是单独的)。
+         */
+        private String apiKey = "";
+
+        /**
+         * 重排后<b>最终喂给模型</b>的条数。
+         *
+         * <p>⚠️ <b>这是「提示词里放几条知识」的开关</b>:调小 = 上下文更干净、更省 token,
+         * 但也可能漏掉「排第 4 的那条其实也答得上」的内容。
+         *
+         * <p>⚠️ <b>它同时是上限</b>:请求里显式指定 {@code topK}(比它大)也不作数 ——
+         * 要更多就调大这个值。
+         */
+        private int topN = 3;
+
+        /**
+         * 送进重排的<b>候选条数</b> —— 也就是「重排这一轮要细看几块」。
+         *
+         * <p>⚠️ <b>这是「精排的深度」,直接决定重排这一次花多少 token</b>:
+         * 厂商按输入的 token 数计费,候选越多、正文越长,花的钱越多。
+         * 5 条 × 每条 250 字,实测一次 ≈ 700 token(本项目真库实测:6 条 × 300 字 ≈ 1034 token)。
+         *
+         * <p>⚠️ 别为了「多看几条」往上调:重排是<b>精排</b>,不是召回 ——
+         * 真正该多捞的是召回那一层(见 {@code retrieval.*-top-k}),不是这里。
+         */
+        private int candidateLimit = 5;
+
+        /**
+         * 每条候选送进重排时,正文截断到多少个字符。
+         *
+         * <p>⚠️ <b>不截断的话,一次重排就能把厂商的输入上限顶穿</b>:
+         * 本项目的块是 500 token 一块,几块加起来就超了厂商的单请求上限
+         * ({@code qwen3-rerank} 单条最大输入 4000 token)—— 超了不是「截掉一点」,
+         * 是<b>整次请求失败</b>,检索直接退回融合顺序。
+         *
+         * <p>⚠️ <b>截断会损失信息</b>:FAQ 这种「问句 + 答句」的结构,
+         * 前几百字通常就是问题和解法,截掉的是后面的补充说明 —— 收益最大、损失最小的位置。
+         */
+        private int maxDocChars = 250;
+
+        /** 调用超时(秒)—— 重排是「小模型 + 短输入」,正常 1~2 秒就回 */
+        private int timeoutSeconds = 15;
+
+        /**
+         * 重排结果的缓存时长(秒)。
+         *
+         * <p>⚠️ <b>这个开关是省钱的</b>:重排按 token 计费,同一个问题反复问(前端重试、
+         * 用户连着问同样的问题)时,答案可以直接复用,不用再调一次厂商接口。
+         * 缓存键 = 问题 + 候选块 ID 列表,所以换了问题 / 换了候选都会重新算。
+         */
+        private int cacheTtlSeconds = 600;
+
+        /** 缓存最多留多少条结果 */
+        private int cacheMaxSize = 256;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getModel() {
+            return model;
+        }
+
+        public void setModel(String model) {
+            this.model = model;
+        }
+
+        public String getApiUrl() {
+            return apiUrl;
+        }
+
+        public void setApiUrl(String apiUrl) {
+            this.apiUrl = apiUrl;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+
+        public int getTopN() {
+            return topN;
+        }
+
+        public void setTopN(int topN) {
+            this.topN = topN;
+        }
+
+        public int getCandidateLimit() {
+            return candidateLimit;
+        }
+
+        public void setCandidateLimit(int candidateLimit) {
+            this.candidateLimit = candidateLimit;
+        }
+
+        public int getMaxDocChars() {
+            return maxDocChars;
+        }
+
+        public void setMaxDocChars(int maxDocChars) {
+            this.maxDocChars = maxDocChars;
+        }
+
+        public int getTimeoutSeconds() {
+            return timeoutSeconds;
+        }
+
+        public void setTimeoutSeconds(int timeoutSeconds) {
+            this.timeoutSeconds = timeoutSeconds;
+        }
+
+        public int getCacheTtlSeconds() {
+            return cacheTtlSeconds;
+        }
+
+        public void setCacheTtlSeconds(int cacheTtlSeconds) {
+            this.cacheTtlSeconds = cacheTtlSeconds;
+        }
+
+        public int getCacheMaxSize() {
+            return cacheMaxSize;
+        }
+
+        public void setCacheMaxSize(int cacheMaxSize) {
+            this.cacheMaxSize = cacheMaxSize;
         }
     }
 

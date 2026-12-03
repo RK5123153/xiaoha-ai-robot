@@ -9,6 +9,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
 import com.quanxiaoha.xiaohaairobot.support.DistanceControlEmbeddingClient;
 import com.quanxiaoha.xiaohaairobot.support.KeywordChunkSearch;
 import com.quanxiaoha.xiaohaairobot.support.StubEsChunkService;
+import com.quanxiaoha.xiaohaairobot.support.StubRerankService;
 import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -72,6 +73,9 @@ class RagServiceTests {
     /** ES 关键词召回(桩 —— 单测不许碰真的 ES) */
     private StubEsChunkService esChunkService;
 
+    /** Rerank 精排(桩 —— 单测不许调厂商接口,那是按 token 计费的) */
+    private StubRerankService rerankService;
+
     @BeforeAll
     static void setUpClass() throws Exception {
         factory = MybatisTestSupport.sessionFactory();
@@ -87,6 +91,7 @@ class RagServiceTests {
         keywordChunkSearch = new KeywordChunkSearch(MybatisTestSupport.dataSource(),
                 VectorStoreTestSupport.TEST_TABLE_NAME);
         esChunkService = new StubEsChunkService();
+        rerankService = new StubRerankService();
     }
 
     @AfterAll
@@ -198,6 +203,7 @@ class RagServiceTests {
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 keywordChunkSearch,
                 esChunkService,
+                rerankService,
                 properties);
     }
 
@@ -511,6 +517,67 @@ class RagServiceTests {
 
             ragService(session, properties).search(query("退款政策"), null, 5);
             assertEquals(20, esChunkService.lastSearchLimit(), "捞的条数不能少于 top-k × 4");
+        }
+    }
+
+    @Test
+    @DisplayName("重排开关关掉 → 检索链路一个字都不变(精排一次都不调)")
+    void rerankDisabledKeepsOldBehavior() {
+        seedVector("退款政策:7 天内可无理由退款。", "常见问题 > 退款政策", 0.95D);
+        seedVector("加入方式:微信扫码即可加入。", "关于星球", 0.90D);
+
+        try (SqlSession session = factory.openSession()) {
+            List<RagHitVO> hits = ragService(session, properties(0.9D, 0.12D, 2, true, true))
+                    .search(query("退款政策"), null, 5);
+
+            assertEquals(0, rerankService.callCount(), "开关关掉时不该调精排");
+            assertEquals(2, hits.size());
+            assertTrue(hits.get(0).getContent().contains("退款政策"), "融合顺序里最近的那块在最前面");
+        }
+    }
+
+    @Test
+    @DisplayName("重排开着 → 顺序按重排结果走,条数按 top-n 截断")
+    void rerankReordersAndTruncatesToTopN() {
+        seedVector("退款政策:7 天内可无理由退款。", "常见问题 > 退款政策", 0.95D);
+        seedVector("加入方式:微信扫码即可加入。", "关于星球", 0.90D);
+        seedVector("价格:星球年费 89 元。", "关于星球", 0.88D);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerServiceProperties properties = properties(0.9D, 0.12D, 2, true, true);
+            properties.getRerank().setEnabled(true);
+            properties.getRerank().setTopN(2);
+            properties.getRerank().setCandidateLimit(6);
+            // 桩把候选倒过来 —— 精排之后的顺序就该是倒过来的
+            rerankService.reverseOrder(true);
+
+            List<RagHitVO> hits = ragService(session, properties).search(query("退款政策"), null, 5);
+
+            assertEquals(1, rerankService.callCount(), "该调一次精排");
+            assertEquals(3, rerankService.lastCandidates().size(), "候选池里应该有三块");
+            assertEquals(2, hits.size(), "重排后按 top-n 截断(要 5 条也只给 2 条)");
+            // 融合顺序是[退款,加入,价格],倒过来就是[价格,加入,退款] → 取前两条
+            assertTrue(hits.get(0).getContent().contains("价格"), "第一条该是精排后最靠前的那块");
+            assertTrue(hits.get(1).getContent().contains("加入方式"), "第二条该是精排后第二的那块");
+        }
+    }
+
+    @Test
+    @DisplayName("精排炸了 → 退回融合顺序,检索照常(不能被精排拖垮)")
+    void rerankFailureFallsBackToFusionOrder() {
+        seedVector("退款政策:7 天内可无理由退款。", "常见问题 > 退款政策", 0.95D);
+        seedVector("加入方式:微信扫码即可加入。", "关于星球", 0.90D);
+
+        try (SqlSession session = factory.openSession()) {
+            CustomerServiceProperties properties = properties(0.9D, 0.12D, 2, true, true);
+            properties.getRerank().setEnabled(true);
+            properties.getRerank().setTopN(2);
+            rerankService.fail(true);
+
+            List<RagHitVO> hits = ragService(session, properties).search(query("退款政策"), null, 5);
+
+            assertFalse(hits.isEmpty(), "精排炸了也要能检索到东西");
+            assertTrue(hits.get(0).getContent().contains("退款政策"), "退回融合顺序 → 最近的那块还在最前面");
         }
     }
 }
