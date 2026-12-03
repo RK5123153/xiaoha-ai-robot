@@ -22,6 +22,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.support.FileChunkStore;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.StubEsChunkService;
 import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import com.quanxiaoha.xiaohaairobot.utils.PageResponse;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
@@ -80,6 +81,9 @@ class CustomerServiceTests {
     /** 发布出去的事件(录下来,好断言「上传完确实发了事件」) */
     private final List<Object> publishedEvents = new ArrayList<>();
 
+    /** ES 桩(单测不许碰真的 ES)—— 断言「双删有没有发生」靠它 */
+    private StubEsChunkService esChunkService;
+
     @BeforeAll
     static void setUp() throws Exception {
         // ⚠️ 先把测试向量表删掉:里面不能有上一次跑剩下来的东西
@@ -136,6 +140,7 @@ class CustomerServiceTests {
         properties.setMdStoragePath(tempDir.toString());
         properties.setChunkStoragePath(tempDir.resolve("chunks").toString());
         properties.setMaxFileSize(maxFileSize);
+        esChunkService = new StubEsChunkService();
         return new CustomerServiceImpl(
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 session.getMapper(AiCustomerServiceFileStorageMapper.class),
@@ -145,6 +150,8 @@ class CustomerServiceTests {
                 new MarkdownFileStore(properties),
                 // ⚠️ 向量库用真的(PGvector):删文件时要靠它把这个文件的向量清掉
                 vectorStore,
+                // ⚠️ ES 用桩:单测不许碰真的 ES(那台机器上的索引是给开发自测用的)
+                esChunkService,
                 // ⚠️ 事件发布器用桩:录下发了什么,好断言「上传完确实发了事件」。
                 //    真跑起来时,订阅方(AiCustomerServiceMdReadyListener)会在自己的线程上向量化。
                 publishedEvents::add,
@@ -816,6 +823,9 @@ class CustomerServiceTests {
                     "库里的行应该没了");
             assertFalse(Files.exists(onDisk), "磁盘上的文件也该没了");
             assertEquals(0L, VectorStoreTestSupport.countVectors(id), "这个文件的向量也该一起清掉");
+            // ⚠️ ES 里也要清:上传时写了一份,不清的话这些块照样会被关键词召回捞上来,
+            //    照样会被当成引用出处给用户看(内容属于一个已经删掉的知识库文件)
+            assertTrue(esChunkService.deleted().contains(id), "ES 里这个文件的块也该一起清掉");
         }
     }
 

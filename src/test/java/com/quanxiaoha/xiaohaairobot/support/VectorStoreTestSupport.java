@@ -5,6 +5,7 @@ import org.springframework.ai.vectorstore.pgvector.PgVectorStore;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.sql.SQLException;
+import java.util.List;
 
 /**
  * 测试用的向量库 —— 连的是真 PostgreSQL,但**用的是测试专用的表**。
@@ -113,5 +114,18 @@ public final class VectorStoreTestSupport {
                 "SELECT count(*) FROM public." + TEST_TABLE_NAME + " WHERE metadata->>'mdStorageId' = ?",
                 Long.class, String.valueOf(mdStorageId));
         return (count == null) ? 0L : count;
+    }
+
+    /**
+     * 列出某个文件下面的向量 ID —— 用来验「向量表里的块」和「ES 里的块」是同一批。
+     *
+     * @param mdStorageId 文件 ID
+     * @return 向量 ID(已排序)
+     */
+    public static List<String> vectorIds(long mdStorageId) {
+        JdbcTemplate jdbcTemplate = new JdbcTemplate(MybatisTestSupport.dataSource());
+        return jdbcTemplate.queryForList(
+                "SELECT id::text FROM public." + TEST_TABLE_NAME + " WHERE metadata->>'mdStorageId' = ? ORDER BY 1",
+                String.class, String.valueOf(mdStorageId));
     }
 }

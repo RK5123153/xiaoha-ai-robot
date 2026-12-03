@@ -171,6 +171,20 @@
         </dependency>
 
         <!--
+            Elasticsearch —— 关键词召回那一路的搜索引擎(向量召回之外的第二路)。
+            ⚠️ 用 starter:它带 spring-boot-elasticsearch(自动装配客户端)+ elasticsearch-java(官方客户端)两个件,
+               但**不会**引 Spring Data Elasticsearch(那套 repository 抽象我们用不上)。
+            ⚠️ 版本由 Spring Boot 的 BOM 统一管(当前 9.4.x),别自己写版本号 ——
+               客户端和服务端的版本要配套,自己钉版本很容易对不上(高版本客户端连低版本服务端会直接拒)。
+            ⚠️ 客户端是**懒连接**的:ES 挂了不会让应用起不来,只是检索时那一路拿不到结果
+               (见 KeywordChunkSearch / EsChunkService 里的降级处理)。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-elasticsearch</artifactId>
+        </dependency>
+
+        <!--
             MCP Client(走 **stdio 传输**:本地起 node 进程、通过 stdin/stdout 讲 MCP 协议)——
             用核心 starter 就够了,不需要 webflux 那个(本项目是 servlet 栈)。
             ⚠️ 客户端在启动期就去连 MCP Server,连不上会**启动失败** —— 用 spring.ai.mcp.client.enabled 控制(默认关)。

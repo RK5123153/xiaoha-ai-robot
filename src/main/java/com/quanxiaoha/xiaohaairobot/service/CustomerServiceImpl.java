@@ -99,6 +99,12 @@ public class CustomerServiceImpl implements CustomerService {
     /** 向量库 —— 删文件时要把这个文件的向量一并清掉 */
     private final VectorStore vectorStore;
 
+    /** ES 文档块 —— 删文件时要把这个文件在 ES 里的块一并清掉 */
+    private final EsChunkService esChunkService;
+
+    /** ES 那一路的配置(开关) */
+    private final CustomerServiceProperties.Elasticsearch esConfig;
+
     /** 事件发布器 —— 上传完成后把「文件已入库」这个事实发出去 */
     private final ApplicationEventPublisher eventPublisher;
 
@@ -118,6 +124,7 @@ public class CustomerServiceImpl implements CustomerService {
                                FileChunkStore chunkStore,
                                MarkdownFileStore fileStore,
                                VectorStore vectorStore,
+                               EsChunkService esChunkService,
                                ApplicationEventPublisher eventPublisher,
                                FileUploadTxService uploadTxService,
                                CustomerServiceProperties properties) {
@@ -128,10 +135,12 @@ public class CustomerServiceImpl implements CustomerService {
         this.chunkStore = chunkStore;
         this.fileStore = fileStore;
         this.vectorStore = vectorStore;
+        this.esChunkService = esChunkService;
         this.eventPublisher = eventPublisher;
         this.uploadTxService = uploadTxService;
         this.maxFileSize = properties.getMaxFileSize();
         this.chunkExpireHours = properties.getChunkExpireHours();
+        this.esConfig = properties.getElasticsearch();
     }
 
     @Override
@@ -904,6 +913,20 @@ public class CustomerServiceImpl implements CustomerService {
         //    ⚠️ 用框架的类型化过滤表达式,别拼字符串:字符串版本要先经 ANTLR 解析一遍
         //    (框架内部有缓存,但那是别人的缓存),而且拼错了是运行期才炸。
         vectorStore.delete(new FilterExpressionBuilder().eq("mdStorageId", id).build());
+
+        // ── 5.5 双删 ES(关键词召回那一路)──────────────────────────
+        //    ⚠️ 上传时往 ES 写了一份,删文件就得把它清掉 ——
+        //    不清的话这些块还留在索引里,照样会被关键词召回捞上来,
+        //    照样会被当成引用出处给用户看(内容属于一个已经删掉的知识库文件)。
+        //    ⚠️ 失败只记日志、不让请求失败:ES 索引里留一份孤儿块,
+        //    比「删文件这个动作直接报错」轻得多(检索侧还有「文件还在不在」的核对兜底)。
+        if (esConfig.isEnabled()) {
+            try {
+                esChunkService.deleteByFileId(id);
+            } catch (Exception esEx) {
+                log.error("[customer-service] ES 双删失败, fileId={}", id, esEx);
+            }
+        }
 
         // ── 6. 删磁盘上的文件 ────────────────────────────────────
         //    ⚠️ 磁盘上的文件是应用侧删的(数据库管不了文件系统)。

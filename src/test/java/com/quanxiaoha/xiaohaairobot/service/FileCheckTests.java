@@ -20,6 +20,7 @@ import com.quanxiaoha.xiaohaairobot.support.FileChunkStore;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.StubEsChunkService;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -122,6 +123,8 @@ class FileCheckTests {
                 new FileChunkStore(properties),
                 new MarkdownFileStore(properties),
                 VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),
+                // ES 用桩:单测不许碰真的 ES
+                new StubEsChunkService(),
                 event -> {
                 },
                 // ⚠️ 独立事务的那个 bean:单测里没有 Spring 代理,它的 @Transactional 不生效,

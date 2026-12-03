@@ -29,6 +29,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.UploadDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.support.FileChunkStore;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.StubEsChunkService;
 import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
 import org.apache.ibatis.session.SqlSession;
@@ -129,6 +130,8 @@ class FileChunkTests {
                 new FileChunkStore(properties),
                 new MarkdownFileStore(properties),
                 VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),
+                // ES 用桩:单测不许碰真的 ES
+                new StubEsChunkService(),
                 // ⚠️ 事件发布器用桩:合并完会发「上传完成」事件,真跑起来会去调 embedding 接口
                 event -> {
                 },
@@ -798,6 +801,8 @@ class FileChunkTests {
                         new FileChunkStore(properties()),
                         new MarkdownFileStore(properties()),
                         VectorStoreTestSupport.vectorStore(new StubEmbeddingClient(1024)),
+                        // ES 用桩:单测不许碰真的 ES
+                        new StubEsChunkService(),
                         event -> {
                         },
                         // ⚠️ 独立事务:走另一条连接(会话),提交后不受外层回滚影响

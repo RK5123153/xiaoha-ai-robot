@@ -25,20 +25,24 @@ import java.util.stream.Collectors;
 /**
  * RAG 检索 —— 把用户的问题变成向量,去向量库里找最像的几块。
  *
- * <p><b>检索链路</b>(两路召回 + 融合):
+ * <p><b>检索链路</b>(三路召回 + 融合):
  * <pre>
- *   问题 ─┬─ 向量召回(语义)──┐
- *         └─ 关键词召回(字面)┴─→ 距离门槛 → RRF 融合 → 同节去重 → 前 N 条
+ *   问题 ─┬─ 向量召回(语义)───────┐
+ *         ├─ 关键词召回(PG 字面)───┼─→ 距离门槛 → RRF 融合 → 同节去重 → 前 N 条
+ *         └─ 关键词召回(ES 全文)───┘
  * </pre>
  *
  * <p>⚠️ <b>每一道关卡都在解决一个具体的毛病</b>:
  * <ol>
- *   <li><b>文件状态校验</b>:向量库只管向量,不知道文件已经被删了 ——
+ *   <li><b>文件状态校验</b>:向量库和 ES 只管数据,不知道文件已经被删了 ——
  *       拿已删文件的知识回答用户,等于拿作废的内容糊弄人;</li>
  *   <li><b>距离门槛(绝对 + 相对)</b>:向量检索永远返回 top-k,哪怕一条都不相关。
  *       绝对门槛挡「完全无关」的,相对门槛(跟「这次最好的那条」比)挡「问不着的」;</li>
  *   <li><b>关键词召回</b>:型号、错误码这类「一个字都不能差」的查询,
- *       光靠语义是不靠谱的(「A3052」和「A3053」的向量几乎重合),得靠字面匹配兜住;</li>
+ *       光靠语义是不靠谱的(「A3052」和「A3053」的向量几乎重合),得靠字面匹配兜住。
+ *       这一路有两个实现:<b>PG 字面匹配</b>(见 {@code KeywordChunkSearch})兜住
+ *       「字母 + 数字」那种精确词,<b>ES 全文检索</b>(见 {@code EsChunkService})
+ *       兜住中文长句(「加入星球都能享受哪些服务」);</li>
  *   <li><b>同节去重</b>:一节长内容切出来的几块面包屑一模一样,会把 top-k 占满 ——
  *       别的知识点根本没机会露头(表现就是「回答漏了一截」)。</li>
  * </ol>
@@ -64,8 +68,11 @@ public class RagService {
     /** 问答文件 Mapper(过滤「文件还在不在」要用) */
     private final AiCustomerServiceMdStorageMapper mdMapper;
 
-    /** 关键词召回(精确查询的那一路) */
+    /** 关键词召回(PG 字面匹配那一路) */
     private final KeywordChunkSearch keywordChunkSearch;
+
+    /** 关键词召回(ES 全文检索那一路) */
+    private final EsChunkService esChunkService;
 
     /** 检索条数(默认) */
     private final int defaultTopK;
@@ -79,8 +86,14 @@ public class RagService {
     /** 同一个小节最多保留几条 */
     private final int maxChunksPerSection;
 
-    /** 要不要启用关键词召回 */
+    /** 要不要启用关键词召回(PG 字面那一路) */
     private final boolean keywordRecall;
+
+    /** 要不要启用 ES 全文召回(那一路) */
+    private final boolean esRecall;
+
+    /** ES 那一路至少召回多少条候选 */
+    private final int esRecallSize;
 
     /**
      * 多取几倍再过滤。
@@ -94,15 +107,19 @@ public class RagService {
     public RagService(VectorStore vectorStore,
                       AiCustomerServiceMdStorageMapper mdMapper,
                       KeywordChunkSearch keywordChunkSearch,
+                      EsChunkService esChunkService,
                       CustomerServiceProperties properties) {
         this.vectorStore = vectorStore;
         this.mdMapper = mdMapper;
         this.keywordChunkSearch = keywordChunkSearch;
+        this.esChunkService = esChunkService;
         this.defaultTopK = properties.getVectorize().getTopK();
         this.maxDistance = properties.getVectorize().getMaxDistance();
         this.distanceMargin = properties.getVectorize().getDistanceMargin();
         this.maxChunksPerSection = properties.getVectorize().getMaxChunksPerSection();
         this.keywordRecall = properties.getVectorize().isKeywordRecall();
+        this.esRecall = properties.getElasticsearch().isRecallEnabled();
+        this.esRecallSize = properties.getElasticsearch().getRecallSize();
         this.overFetch = 4;
     }
 
@@ -120,40 +137,88 @@ public class RagService {
         }
         int limit = (topK > 0) ? topK : defaultTopK;
 
-        // ── 1. 向量召回(语义)────────────────────────────────────
+        // ── 1. 召回 ─────────────────────────────────────────────
         //    ⚠️ **别在这里就返回**:向量召回为空,恰恰是关键词召回该上场的时候 ——
         //    「A3052 支持蓝牙吗」这种查询,向量那边可能一条都不给(距离都超门槛了),
         //    但字面匹配能精准命中。直接返回的话,精确查询就永远捞不回来了。
         List<Document> candidates = vectorCandidates(question, limit * overFetch);
+        //    ES 全文召回 —— 兜住中文长句(向量容易「问不着」的那种)
+        List<Document> esHits = esCandidates(question, kbId, limit);
 
         // ⚠️ 只留下「文件还在、已完成、知识库对得上」的块 ——
-        //    文件的状态在文件表里(可能刚被删掉),向量库自己不知道。
-        Set<Long> aliveIds = aliveMdStorageIds(candidates, kbId);
+        //    文件的状态在文件表里(可能刚被删掉),向量库和 ES 自己都不知道。
+        //    ⚠️ 两路的候选要**合在一起**核对:ES 命中的文件可能没出现在向量候选里
+        //    (向量那边一条都没召回),漏了它就等于没过滤。
+        Set<Long> aliveIds = aliveMdStorageIds(concat(candidates, esHits), kbId);
         List<Document> alive = candidates.stream()
                 .filter(candidate -> aliveIds.contains(mdStorageIdOf(candidate)))
+                .collect(Collectors.toList());
+        List<Document> aliveEs = esHits.stream()
+                .filter(hit -> aliveIds.contains(mdStorageIdOf(hit)))
                 .collect(Collectors.toList());
 
         // ── 2. 距离门槛(绝对 + 相对)──────────────────────────────
         List<Document> relevant = filterByDistance(alive);
 
-        // ── 3. 关键词召回(精确查询的那一路)──────────────────────
+        // ── 3. 关键词召回(PG 字面那一路)─────────────────────────
         //    ⚠️ 没有精确词就不查:普通问题(「怎么加入星球」)不需要多跑一次 SQL
         List<String> terms = keywordRecall ? PreciseTermSupport.extract(question) : List.of();
         List<Document> keywordHits = terms.isEmpty()
                 ? List.of()
                 : keywordChunkSearch.search(terms, kbId, limit * overFetch);
 
-        // ── 4. 两路结果融合(RRF)──────────────────────────────────
-        List<Document> fused = fuse(relevant, keywordHits);
+        // ── 4. 三路结果融合(RRF)──────────────────────────────────
+        List<Document> fused = fuse(relevant, keywordHits, aliveEs);
 
         // ── 5. 同节去重 + 取前 N 条 ───────────────────────────────
         List<RagHitVO> hits = select(fused, limit);
 
-        log.info("[rag] 检索「{}」命中 {} 条(向量候选 {} 条,关键词 {} 条,最近距离 {})",
-                abbreviate(question), hits.size(), candidates.size(), keywordHits.size(),
+        log.info("[rag] 检索「{}」命中 {} 条(向量候选 {} 条,PG 关键词 {} 条,ES 关键词 {} 条,最近距离 {})",
+                abbreviate(question), hits.size(), candidates.size(), keywordHits.size(), aliveEs.size(),
                 hits.isEmpty() || hits.get(0).getDistance() == null
                         ? "-" : String.format("%.4f", hits.get(0).getDistance()));
         return hits;
+    }
+
+    /**
+     * ES 全文召回 —— 按字面词去 ES 索引里找最像的几块。
+     *
+     * <p>⚠️ <b>这一路和 PG 字面那一路是互补的,不是重复</b>:
+     * PG 那条只认「字母 + 数字」的精确词(型号、错误码),
+     * ES 这条走中文分词,兜的是「加入星球都能享受哪些服务」这种长句 ——
+     * 向量检索在这类问句上常常「问不着」(距离超门槛),字面反而能精准命中。
+     *
+     * @param question 用户的问题
+     * @param kbId     知识库 ID;null = 不按知识库过滤
+     * @param limit    要几条(最终要乘上多取倍数)
+     * @return ES 命中的块;ES 不可用 = 空列表
+     */
+    private List<Document> esCandidates(String question, Long kbId, int limit) {
+        if (!esRecall) {
+            return List.of();
+        }
+        int size = Math.max(limit * overFetch, esRecallSize);
+        try {
+            return esChunkService.search(question, kbId, size);
+        } catch (RuntimeException e) {
+            // ⚠️ ES 挂了不能影响向量那一路(它自己已经吞掉了大部分异常,这里是兜底)
+            log.warn("[rag] ES 关键词召回失败,按「没查到知识」处理: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 两段候选拼成一段(核对「文件还在不在」时要一起看) */
+    private static List<Document> concat(List<Document> first, List<Document> second) {
+        if (first.isEmpty()) {
+            return second;
+        }
+        if (second.isEmpty()) {
+            return first;
+        }
+        List<Document> all = new ArrayList<>(first.size() + second.size());
+        all.addAll(first);
+        all.addAll(second);
+        return all;
     }
 
     /**
@@ -226,35 +291,48 @@ public class RagService {
     }
 
     /**
-     * 两路召回的结果融合 —— RRF(Reciprocal Rank Fusion)。
+     * 三路召回的结果融合 —— RRF(Reciprocal Rank Fusion)。
      *
-     * <p>⚠️ <b>为什么用排名而不是分数</b>:两路的分数根本不可比 ——
-     * 向量那边是余弦距离,关键词那边是「命中了几个词」。
+     * <p>⚠️ <b>为什么用排名而不是分数</b>:各路的分数根本不可比 ——
+     * 向量那边是余弦距离,PG 字面那边是「命中了几个词」,ES 那边是 BM25 分数。
      * RRF 只看名次:每一路都按名次给分({@code 1/(60 + 名次)}),
-     * <b>两路都命中的块,分数是相加的</b> —— 它自然就排到前面去了。
+     * <b>多路都命中的块,分数是相加的</b> —— 它自然就排到前面去了。
+     *
+     * <p>⚠️ <b>「同一个块」的判定靠的是文档 ID</b> ——
+     * 向量库和 ES 里存的是同一批块、ID 相同(见 {@code MdVectorizeService#deterministicId}）,
+     * 所以三路的结果能按 ID 对上。
      *
      * @param vectorHits  向量召回的结果(按距离从近到远)
-     * @param keywordHits 关键词召回的结果(按命中词数从多到少)
+     * @param keywordHits PG 字面召回的结果(按命中词数从多到少)
+     * @param esHits      ES 全文召回的结果(按 BM25 分数从高到低)
      * @return 融合后的顺序
      */
-    private static List<Document> fuse(List<Document> vectorHits, List<Document> keywordHits) {
-        if (keywordHits.isEmpty()) {
-            return vectorHits;
+    private static List<Document> fuse(List<Document> vectorHits,
+                                       List<Document> keywordHits,
+                                       List<Document> esHits) {
+        List<List<Document>> routes = new ArrayList<>(3);
+        routes.add(vectorHits);
+        routes.add(keywordHits);
+        routes.add(esHits);
+
+        // ⚠️ 只有一路有东西的时候,直接返回它 —— 没必要走一遍打分,
+        //    顺序也不会变(名次没变,分数就没变)
+        List<List<Document>> nonEmpty = routes.stream().filter(route -> !route.isEmpty()).toList();
+        if (nonEmpty.size() <= 1) {
+            return nonEmpty.isEmpty() ? List.of() : nonEmpty.get(0);
         }
+
         Map<String, Double> scores = new LinkedHashMap<>();
         Map<String, Document> documents = new LinkedHashMap<>();
 
-        for (int i = 0; i < vectorHits.size(); i++) {
-            Document document = vectorHits.get(i);
-            // ⚠️ putIfAbsent:同一个块两路都命中时,留下<b>向量</b>那一份 ——
-            //    它带着 distance 元数据(关键词那一份没有)
-            documents.putIfAbsent(document.getId(), document);
-            scores.merge(document.getId(), 1.0D / (RRF_K + i + 1), Double::sum);
-        }
-        for (int i = 0; i < keywordHits.size(); i++) {
-            Document document = keywordHits.get(i);
-            documents.putIfAbsent(document.getId(), document);
-            scores.merge(document.getId(), 1.0D / (RRF_K + i + 1), Double::sum);
+        for (List<Document> route : routes) {
+            for (int i = 0; i < route.size(); i++) {
+                Document document = route.get(i);
+                // ⚠️ putIfAbsent:同一个块多路都命中时,留下<b>向量</b>那一份 ——
+                //    它带着 distance 元数据(关键词那两份没有)
+                documents.putIfAbsent(document.getId(), document);
+                scores.merge(document.getId(), 1.0D / (RRF_K + i + 1), Double::sum);
+            }
         }
 
         return scores.entrySet().stream()

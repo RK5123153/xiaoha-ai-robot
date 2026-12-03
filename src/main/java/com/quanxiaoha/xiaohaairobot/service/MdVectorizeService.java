@@ -66,8 +66,14 @@ public class MdVectorizeService {
     /** 切块器 */
     private final MarkdownChunker chunker;
 
+    /** ES 文档块(关键词召回那一路)—— 写向量之后双写一份进去 */
+    private final EsChunkService esChunkService;
+
     /** 配置 */
     private final CustomerServiceProperties.Vectorize config;
+
+    /** ES 那一路的配置(开关、索引名) */
+    private final CustomerServiceProperties.Elasticsearch esConfig;
 
     /** 一次写多少块(一次 = 一次上游 embedding 请求 + 一次心跳) */
     private final int embeddingBatchSize;
@@ -78,6 +84,7 @@ public class MdVectorizeService {
                               EmbeddingClient embeddingClient,
                               KnowledgeDocumentReader reader,
                               MarkdownChunker chunker,
+                              EsChunkService esChunkService,
                               CustomerServiceProperties properties) {
         this.mdMapper = mdMapper;
         this.vectorStore = vectorStore;
@@ -85,7 +92,9 @@ public class MdVectorizeService {
         this.embeddingClient = embeddingClient;
         this.reader = reader;
         this.chunker = chunker;
+        this.esChunkService = esChunkService;
         this.config = properties.getVectorize();
+        this.esConfig = properties.getElasticsearch();
         // ⚠️ 别超过厂商的单请求条数上限:百炼实测 10 条,11 条直接 400
         this.embeddingBatchSize = Math.clamp(
                 properties.getEmbedding().getBatchSize(), 1, embeddingClient.maxBatchSize());
@@ -261,6 +270,9 @@ public class MdVectorizeService {
             //    但「清掉旧向量」这条不变式得无条件成立 —— 否则向量表里会留着一份
             //    「文件里已经没有的内容」,照样被检索到、照样被当成引用出处给用户看。
             vectorStore.delete(new FilterExpressionBuilder().eq("mdStorageId", mdStorageId).build());
+            // ⚠️ ES 里那份也得清:不然索引里留着「文件里已经没有的内容」,
+            //    关键词召回照样能把它捞上来(向量那一路清干净了,这一路还在)。
+            deleteFromEs(mdStorageId);
             mdMapper.markCompleted(mdStorageId, AiCustomerServiceMdStorageMapper.STATUS_COMPLETED, 0, 0,
                     embeddingClient.model());
             log.info("[vectorize] 文件 {} 没有内容,直接标记完成", mdStorageId);
@@ -291,26 +303,79 @@ public class MdVectorizeService {
         //    启动时的回收逻辑会把它放回「待处理」重跑一遍(见 recoverStaleTasks),自愈。
         vectorStore.delete(new FilterExpressionBuilder().eq("mdStorageId", mdStorageId).build());
 
+        // ⚠️ 先把这一批块组装好(向量那边和 ES 那边要用**同一批** Document ——
+        //    同一个 ID,融合时才能按 ID 对上)。
+        List<Document> documents = new ArrayList<>(chunks.size());
+        for (MarkdownChunker.Chunk chunk : chunks) {
+            documents.add(toDocument(record, chunk));
+        }
+
         int written = 0;
-        for (int from = 0; from < chunks.size(); from += embeddingBatchSize) {
-            int to = Math.min(chunks.size(), from + embeddingBatchSize);
-            List<Document> documents = new ArrayList<>(to - from);
-            for (MarkdownChunker.Chunk chunk : chunks.subList(from, to)) {
-                documents.add(toDocument(record, chunk));
-            }
+        for (int from = 0; from < documents.size(); from += embeddingBatchSize) {
+            int to = Math.min(documents.size(), from + embeddingBatchSize);
+            List<Document> batch = documents.subList(from, to);
             // ⚠️ 向量库自己会调 embedding 模型并 upsert(按文档 ID 覆盖),
             //    同一份文件重跑一次不会多出一份重复向量
-            vectorStore.add(documents);
-            written += documents.size();
+            vectorStore.add(batch);
+            written += batch.size();
             // 续命:告诉回收逻辑「我还活着」(见 touch 的注释)
             mdMapper.touch(mdStorageId, AiCustomerServiceMdStorageMapper.STATUS_VECTORIZING);
         }
+
+        // ── 3.5 双写 ES(关键词召回那一路)────────────────────────
+        //    ⚠️ 放在向量写完之后:ES 只是「多一路」,它挂了不该让已经写好的向量作废。
+        //       失败只记日志 —— 文件照样标记完成,只是关键词那一路暂时没有它。
+        writeToEs(mdStorageId, documents);
 
         // ── 4. 标记完成 ─────────────────────────────────────────
         mdMapper.markCompleted(mdStorageId, AiCustomerServiceMdStorageMapper.STATUS_COMPLETED,
                 chunks.size(), written, embeddingClient.model());
         log.info("[vectorize] 文件 {} 向量化完成:{} 块 / {} 向量,model={}",
                 mdStorageId, chunks.size(), written, embeddingClient.model());
+    }
+
+    /**
+     * 双写 ES —— 把这一批块同步进 ES 索引。
+     *
+     * <p>⚠️ <b>先删旧块再写新块</b>:和向量那边一个道理(见上面 vectorStore.delete 那段注释)——
+     * 改了切分参数重新向量化时,新切法可能比老切法少几块,
+     * 多出来的那几块(老内容)会永远留在 ES 索引里,照样被检索到。
+     *
+     * <p>⚠️ <b>ES 的 {@code _id} 就是块的 ID</b>,重复写会覆盖同一条文档,
+     * 所以这一步天然幂等 —— 老数据重灌也不会插出两份一样的。
+     *
+     * @param mdStorageId 文件 ID
+     * @param documents   这一批块
+     */
+    private void writeToEs(long mdStorageId, List<Document> documents) {
+        if (!esConfig.isEnabled() || documents.isEmpty()) {
+            return;
+        }
+        try {
+            deleteFromEs(mdStorageId);
+            esChunkService.saveChunks(documents);
+        } catch (Exception e) {
+            // ⚠️ ES 双写失败不该让整个文件「失败」:向量已经写好了,
+            //    把它标成失败等于白扔一次 embedding 的钱,还让用户重传一遍。
+            //    记一条 ERROR,关键词那一路暂时没有这个文件,向量那一路照常用。
+            log.error("[vectorize] ES 双写失败, fileId={}", mdStorageId, e);
+        }
+    }
+
+    /**
+     * 把这个文件在 ES 里的块清掉 —— 失败只记日志。
+     *
+     * @param mdStorageId 文件 ID
+     */
+    private void deleteFromEs(long mdStorageId) {
+        if (!esConfig.isEnabled()) {
+            return;
+        }
+        try {
+            esChunkService.deleteByFileId(mdStorageId);
+        } catch (Exception e) {
+            log.error("[vectorize] ES 清理失败, fileId={}", mdStorageId, e);
+        }
     }
 
     /**

@@ -8,6 +8,7 @@ import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapp
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
 import com.quanxiaoha.xiaohaairobot.support.DistanceControlEmbeddingClient;
 import com.quanxiaoha.xiaohaairobot.support.KeywordChunkSearch;
+import com.quanxiaoha.xiaohaairobot.support.StubEsChunkService;
 import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -68,6 +69,9 @@ class RagServiceTests {
     /** 关键词召回(查测试专用的向量表) */
     private KeywordChunkSearch keywordChunkSearch;
 
+    /** ES 关键词召回(桩 —— 单测不许碰真的 ES) */
+    private StubEsChunkService esChunkService;
+
     @BeforeAll
     static void setUpClass() throws Exception {
         factory = MybatisTestSupport.sessionFactory();
@@ -82,6 +86,7 @@ class RagServiceTests {
         vectorStore = VectorStoreTestSupport.vectorStore(embedding);
         keywordChunkSearch = new KeywordChunkSearch(MybatisTestSupport.dataSource(),
                 VectorStoreTestSupport.TEST_TABLE_NAME);
+        esChunkService = new StubEsChunkService();
     }
 
     @AfterAll
@@ -154,16 +159,44 @@ class RagServiceTests {
     /** 造一个 RagService(把几个开关都摆出来) */
     private RagService ragService(SqlSession session, double maxDistance, double distanceMargin,
                                   int maxChunksPerSection, boolean keywordRecall) {
+        return ragService(session, maxDistance, distanceMargin, maxChunksPerSection, keywordRecall, true);
+    }
+
+    /** 造一个 RagService(两路关键词召回的开关都摆出来) */
+    private RagService ragService(SqlSession session, double maxDistance, double distanceMargin,
+                                  int maxChunksPerSection, boolean keywordRecall, boolean esRecall) {
         CustomerServiceProperties properties = new CustomerServiceProperties();
         properties.getVectorize().setTopK(5);
         properties.getVectorize().setMaxDistance(maxDistance);
         properties.getVectorize().setDistanceMargin(distanceMargin);
         properties.getVectorize().setMaxChunksPerSection(maxChunksPerSection);
         properties.getVectorize().setKeywordRecall(keywordRecall);
+        properties.getElasticsearch().setRecallEnabled(esRecall);
         return new RagService(vectorStore,
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 keywordChunkSearch,
+                esChunkService,
                 properties);
+    }
+
+    /**
+     * 造一个「ES 召回」的块 —— 同一个文件下的<b>另一块</b>(向量那边一条都没召回的那种)。
+     *
+     * @param fileId  文件 ID
+     * @param content 正文
+     * @return 文档块
+     */
+    private Document esChunk(Long fileId, String content) {
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("mdStorageId", fileId);
+        metadata.put("originalFileName", "知识.md");
+        metadata.put("chunkIndex", 99);
+        metadata.put("heading", "关于星球");
+        return Document.builder()
+                .id(java.util.UUID.randomUUID().toString())
+                .text(content)
+                .metadata(metadata)
+                .build();
     }
 
     /**
@@ -334,6 +367,76 @@ class RagServiceTests {
 
             List<RagHitVO> hits = ragService.search(query("A3052 支持蓝牙吗"), null, 5);
             assertTrue(hits.isEmpty(), "关掉关键词召回就只剩向量那一路,实际 " + hits.size() + " 条");
+        }
+    }
+
+    @Test
+    @DisplayName("ES 那一路 → 向量「问不着」的字面长句,靠它捞回来")
+    void esRecallFindsLiteralChunk() {
+        // 这块的语义和问题几乎不搭(相似度 0.2 → 距离 0.8,被绝对门槛挡掉),
+        // 但内容里字面就写着「加入星球」—— 向量召不回,字面能
+        seedVector("A3052 支持蓝牙和 WiFi,标配 8GB 内存。", "产品规格", 0.2D);
+        esChunkService.setSearchResult(List.of(esChunk(mdStorageId, "加入星球,你将获得专属的项目实战专栏。")));
+
+        try (SqlSession session = factory.openSession()) {
+            RagService ragService = ragService(session, 0.55D, 0.12D);
+
+            List<RagHitVO> hits = ragService.search(query("加入星球都能享受哪些服务"), null, 5);
+            assertFalse(hits.isEmpty(), "ES 那一路应该把那块捞回来");
+            assertTrue(hits.get(0).getContent().contains("加入星球"),
+                    "命中的应该是写着「加入星球」的那块,实际 " + hits.get(0).getContent());
+            assertEquals(mdStorageId, hits.get(0).getMdStorageId(), "命中要带上所属文件");
+        }
+    }
+
+    @Test
+    @DisplayName("关掉 ES 召回 → 退回向量 + PG 字面两路")
+    void esRecallCanBeDisabled() {
+        seedVector("A3052 支持蓝牙和 WiFi,标配 8GB 内存。", "产品规格", 0.2D);
+        esChunkService.setSearchResult(List.of(esChunk(mdStorageId, "加入星球,你将获得专属的项目实战专栏。")));
+
+        try (SqlSession session = factory.openSession()) {
+            RagService ragService = ragService(session, 0.55D, 0.12D, 2, true, false);
+
+            List<RagHitVO> hits = ragService.search(query("加入星球都能享受哪些服务"), null, 5);
+            assertTrue(hits.isEmpty(), "关掉 ES 召回就不该有这一路的命中,实际 " + hits.size() + " 条");
+        }
+    }
+
+    @Test
+    @DisplayName("ES 命中的文件被删了 → 那一路的命中也不算数(ES 自己不知道文件状态)")
+    void deletedFileEsHitsAreIgnored() {
+        seedVector("A3052 支持蓝牙和 WiFi,标配 8GB 内存。", "产品规格", 0.2D);
+        esChunkService.setSearchResult(List.of(esChunk(mdStorageId, "加入星球,你将获得专属的项目实战专栏。")));
+
+        try (SqlSession session = factory.openSession()) {
+            // 先确认能命中
+            assertFalse(ragService(session, 0.9D, 0.12D).search(query("加入星球"), null, 5).isEmpty(),
+                    "先确认能命中");
+
+            // 把文件软删掉
+            session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .delete(new LambdaQueryWrapper<AiCustomerServiceMdStorageDO>()
+                            .eq(AiCustomerServiceMdStorageDO::getId, mdStorageId));
+            session.commit();
+
+            List<RagHitVO> hits = ragService(session, 0.9D, 0.12D).search(query("加入星球"), null, 5);
+            assertTrue(hits.stream().noneMatch(hit -> mdStorageId.equals(hit.getMdStorageId())),
+                    "文件都删了,ES 那一路也不该再把它捞出来,实际命中了 " + hits.size() + " 条");
+        }
+    }
+
+    @Test
+    @DisplayName("ES 挂了 → 检索照常(降级成「没有关键词命中」)")
+    void esFailureDegradesGracefully() {
+        seedVector("常见问题 > 退款政策是什么？\n购买后 7 天内可以无理由退款。", "常见问题 > 退款政策", 1.0D);
+        esChunkService.failSearch(true);
+
+        try (SqlSession session = factory.openSession()) {
+            RagService ragService = ragService(session, 0.9D, 0.12D);
+
+            List<RagHitVO> hits = ragService.search(query("退款政策"), null, 5);
+            assertFalse(hits.isEmpty(), "ES 挂了不该让整个检索失败,向量那一路照常");
         }
     }
 }

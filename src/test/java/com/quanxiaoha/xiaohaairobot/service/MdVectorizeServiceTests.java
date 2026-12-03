@@ -10,6 +10,7 @@ import com.quanxiaoha.xiaohaairobot.support.MarkdownChunker;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownReader;
 import com.quanxiaoha.xiaohaairobot.support.StubEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.StubEsChunkService;
 import com.quanxiaoha.xiaohaairobot.support.VectorStoreTestSupport;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -58,6 +59,9 @@ class MdVectorizeServiceTests {
 
     /** 本次测试造出来的记录 id */
     private final List<Long> createdIds = new java.util.ArrayList<>();
+
+    /** ES 桩(单测不许碰真的 ES)—— 断言「双写有没有发生」靠它 */
+    private StubEsChunkService esChunkService;
 
     @BeforeAll
     static void setUp() throws Exception {
@@ -152,6 +156,7 @@ class MdVectorizeServiceTests {
         properties.getVectorize().setChunkTokens(chunkTokens);
         properties.getVectorize().setChunkOverlapChars(20);
         properties.getVectorize().setMinChunkChars(20);
+        esChunkService = new StubEsChunkService();
         return new MdVectorizeService(
                 session.getMapper(AiCustomerServiceMdStorageMapper.class),
                 vectorStore,
@@ -161,6 +166,8 @@ class MdVectorizeServiceTests {
                 //    这里给它一个真的 MarkdownReader —— 测试造的文件都是 .md
                 new KnowledgeDocumentReader(new MarkdownReader()),
                 new MarkdownChunker(properties),
+                // ES 用桩:单测不许碰真的 ES
+                esChunkService,
                 properties);
     }
 
@@ -299,9 +306,92 @@ class MdVectorizeServiceTests {
     }
 
     @Test
+    @DisplayName("向量化 → 同一批块双写进 ES(块 ID 和向量表里的一致)")
+    void vectorizeAlsoWritesToEs() throws IOException {
+        String markdown = """
+                # 常见问题
+
+                ## 课程形式
+
+                实战专栏是视频讲解的吗？是的，全部视频讲解。
+
+                ## 退款政策
+
+                购买后 7 天内可以无理由退款。
+                """;
+        long id = createMdFile(markdown);
+        try (SqlSession session = factory.openSession()) {
+            MdVectorizeService service = service(session, false);
+            service.claimTasks(10);
+            session.commit();
+
+            service.vectorize(id);
+            session.commit();
+
+            // ⚠️ 两边存的是**同一批块**:数量一致,ID 也一致 ——
+            //    融合时按 ID 对上,同一个块不会被当成两条
+            assertEquals(2, esChunkService.saved().size(), "两个标题切出两块,ES 里也该是两块");
+            List<String> esIds = esChunkService.saved().stream()
+                    .map(org.springframework.ai.document.Document::getId).sorted().toList();
+            assertEquals(VectorStoreTestSupport.vectorIds(id), esIds,
+                    "ES 里的块 ID 必须和向量表里的一致(两边靠它对上)");
+        }
+    }
+
+    @Test
+    @DisplayName("ES 写失败 → 不影响文件处理(向量已经写好了,不能白扔一次 embedding 的钱)")
+    void esFailureDoesNotFailTheFile() throws IOException {
+        long id = createMdFile("# 常见问题\n\n## 退款政策\n\n购买后 7 天内可以无理由退款。\n");
+        try (SqlSession session = factory.openSession()) {
+            MdVectorizeService service = service(session, false);
+            service.claimTasks(10);
+            session.commit();
+
+            esChunkService.failSave(true);
+            service.vectorize(id);
+            session.commit();
+
+            AiCustomerServiceMdStorageDO record = session.getMapper(AiCustomerServiceMdStorageMapper.class)
+                    .selectById(id);
+            assertEquals(AiCustomerServiceMdStorageMapper.STATUS_COMPLETED, record.getStatus(),
+                    "ES 挂了不该把文件标成失败(向量那一路是好的)");
+            assertEquals(1L, VectorStoreTestSupport.countVectors(id), "向量照样写进去了");
+        }
+    }
+
+    @Test
+    @DisplayName("重新向量化 → ES 里这个文件的旧块先被清掉(不留孤儿块)")
+    void reVectorizeClearsOldEsChunks() throws Exception {
+        long id = createMdFile("# 常见问题\n\n## 退款政策\n\n购买后 7 天内可以无理由退款。\n");
+        try (SqlSession session = factory.openSession()) {
+            MdVectorizeService service = service(session, false);
+            service.claimTasks(10);
+            session.commit();
+
+            service.vectorize(id);
+            session.commit();
+            assertTrue(esChunkService.deleted().contains(id), "写之前应该先把这个文件的旧块清掉");
+
+            // ⚠️ 再跑一遍:ES 的 _id 就是块 ID,重复写是覆盖 ——
+            //    但「先删后写」这一步不能省:改了切分参数之后新块可能更少,
+            //    老块多出来的那几条会永远留在索引里(照样被检索到)
+            try (java.sql.Statement raw = session.getConnection().createStatement()) {
+                raw.executeUpdate("UPDATE t_ai_customer_service_md_storage SET status = "
+                        + AiCustomerServiceMdStorageMapper.STATUS_VECTORIZING + " WHERE id = " + id);
+            }
+            session.commit();
+
+            service.vectorize(id);
+            session.commit();
+
+            assertTrue(esChunkService.deleted().size() >= 2, "每次写之前都该先清一遍旧块,实际清了 "
+                    + esChunkService.deleted().size() + " 次");
+        }
+    }
+
+    @Test
     @DisplayName("TXT 文件 → 走文本那条路,照样切块 + 写向量")
-    void vectorizeTxtFile() throws IOException {
-        // ⚠️ 纯文本是「整篇一块」:没有标题、没有分节,块数完全由 Token 切分决定
+    void vectorizeTxtFile() throws IOException {        // ⚠️ 纯文本是「整篇一块」:没有标题、没有分节,块数完全由 Token 切分决定
         String txt = "加入星球都能享受哪些服务呀？\n答:新人优惠券、实战专栏、专属答疑。\n";
         long id = createFile("常见问题.txt", "txt", txt);
         try (SqlSession session = factory.openSession()) {

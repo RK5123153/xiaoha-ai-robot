@@ -78,6 +78,9 @@ public class CustomerServiceProperties {
     /** 切分 + 异步向量化的配置 */
     private Vectorize vectorize = new Vectorize();
 
+    /** Elasticsearch(关键词召回那一路)的配置 */
+    private Elasticsearch elasticsearch = new Elasticsearch();
+
     /**
      * 客服问答的温度值 —— 默认 {@code 0}(教程里也是这个建议)。
      *
@@ -150,6 +153,14 @@ public class CustomerServiceProperties {
 
     public void setVectorize(Vectorize vectorize) {
         this.vectorize = vectorize;
+    }
+
+    public Elasticsearch getElasticsearch() {
+        return elasticsearch;
+    }
+
+    public void setElasticsearch(Elasticsearch elasticsearch) {
+        this.elasticsearch = elasticsearch;
     }
 
     public double getTemperature() {
@@ -548,6 +559,152 @@ public class CustomerServiceProperties {
 
         public void setTopK(int topK) {
             this.topK = topK;
+        }
+    }
+
+    /**
+     * Elasticsearch(关键词召回那一路)的配置 —— 对应 {@code app.customer-service.elasticsearch.*}。
+     *
+     * <p>⚠️ <b>这一路是「加」上去的,不是「换」掉向量那一路的</b>:
+     * 向量召回管语义(「怎么加入星球」),ES 管字面(「A3052」「退款政策是什么」),
+     * 两路的结果最后用 RRF 融合(见 {@code RagService})。
+     */
+    public static class Elasticsearch {
+
+        /**
+         * 总开关 —— 关掉之后:<b>既不往 ES 写,也不从 ES 读</b>。
+         *
+         * <p>⚠️ <b>关掉它不会影响向量召回</b>:向量那一路是独立的(见 {@code RagService})。
+         * 它的用处是「ES 服务暂时不可用 / 还没搭好」时,把这一路整体摘掉,
+         * 检索退回纯向量 —— 而不是让每次检索都等 ES 超时。
+         *
+         * <p>⚠️ <b>ES 挂掉不会让应用起不来</b>:客户端是懒连接的,连不上也照样启动,
+         * 只是检索时那一路拿不到结果(降级成「没有关键词命中」,见 {@code EsChunkServiceImpl})。
+         */
+        private boolean enabled = true;
+
+        /**
+         * 文档块索引名称 —— ES 里一个 chunk 一条文档,索引就是这些文档的集合。
+         *
+         * <p>⚠️ <b>别和别的用途混用同一个索引</b>:索引里存的是「切好的知识块」,
+         * 混进别的东西(日志、原始文档)会让按 {@code file_id} 的清理删不干净。
+         */
+        private String indexName = "rag_chunk";
+
+        /**
+         * 一次 bulk 写多少条文档。
+         *
+         * <p>⚠️ <b>别设太大</b>:一次请求太大,服务端可能直接拒收
+         * (默认 {@code http.max_content_length} 是 100MB),而且失败时整批重来的代价也大。
+         * 500 条 × 500 token 的块 ≈ 1MB 出头,很安全。
+         */
+        private int bulkBatchSize = 500;
+
+        /**
+         * 检索时<b>要不要</b>用 ES 这一路。
+         *
+         * <p>⚠️ 和 {@link #enabled} 分开:「往 ES 写」和「从 ES 读」是两件事 ——
+         * 有时候先把数据灌进去(方便用 Apipost 直接查、调分词),但检索暂时不走它。
+         */
+        private boolean recallEnabled = true;
+
+        /**
+         * ES 这一路召回多少条候选 —— 比 {@link Vectorize#getTopK()} 多取一些,
+         * 后面要按「文件还在不在」过滤掉一部分(向量表里会躺着已删文件的块,ES 里同理)。
+         */
+        private int recallSize = 20;
+
+        /**
+         * ES 命中的<b>最低分</b>(BM25 分数)—— 低于它的命中直接丢掉。
+         *
+         * <p>⚠️ <b>为什么需要这个门槛</b>:向量召回有距离门槛(见 {@code maxDistance}),
+         * ES 这边也得有 —— 不然「北京今天天气怎么样」这种问题,
+         * 只要知识库里出现过「北京」两个字,ES 就会把那块捞上来喂给模型。
+         * 模型拿它当依据编答案,那种带「据知识库」样子的胡话,比老实说「没查到」危险得多。
+         *
+         * <p>⚠️ <b>BM25 分数没有绝对值</b>:它跟着语料规模、文档长度、词频一起变,
+         * 换语料就得重量一遍(别照抄别处的数)。默认 0 = 不设门槛。
+         *
+         * <p>⚠️ <b>实测(本项目 7 块的 FAQ 语料)说明固定门槛<b>分不开</b>相关和不相关</b>:
+         * 相关的问句最低 1.06 分,无关的问句最高能到 1.87 分(靠「怎么」「什么」这种
+         * 高频词蹭上的)—— 两条区间是<b>重叠</b>的。所以固定门槛只能挡掉「明显不相关」的,
+         * 真正的精度得靠 {@link #scoreRatio} 这个相对门槛 + 向量那一路的距离门槛。
+         */
+        private double minScore = 0.0D;
+
+        /**
+         * ES 命中的<b>相对门槛</b> —— 分数不到「这次最好的那条」的这个比例就丢掉。
+         *
+         * <p>⚠️ <b>为什么要有它</b>(和向量那边的 {@code distanceMargin} 一个道理):
+         * 一次检索里的命中分数是「有层次的」—— 问「加入星球都能享受哪些服务」时,
+         * 服务清单那条 2.5 分、加入方式那条 1.8 分,而退款政策那条只有 0.05 分
+         * (靠「服务」两个字蹭上的)。那个 0.05 分的块进了提示词,
+         * 模型可能拿它当依据编答案 —— 而它和用户的问题其实没关系。
+         *
+         * <p>⚠️ <b>拿「最好的那条」当尺子,门槛跟着语料自己适应</b>:
+         * BM25 的绝对分数换一批语料就全变了(实测:相关的最低 1.06,
+         * 无关的最高 1.87,固定门槛根本分不开),但「这次最好的那条是它的几分之几」
+         * 这个比例是稳的。
+         *
+         * <p>取值 0.3 = 只要达到最高分的 30% 就留下。调大更严(噪声更少、召回更少),
+         * 调小更松。设成 0 = 不设相对门槛。
+         */
+        private double scoreRatio = 0.3D;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getIndexName() {
+            return indexName;
+        }
+
+        public void setIndexName(String indexName) {
+            this.indexName = indexName;
+        }
+
+        public int getBulkBatchSize() {
+            return bulkBatchSize;
+        }
+
+        public void setBulkBatchSize(int bulkBatchSize) {
+            this.bulkBatchSize = bulkBatchSize;
+        }
+
+        public boolean isRecallEnabled() {
+            return recallEnabled;
+        }
+
+        public void setRecallEnabled(boolean recallEnabled) {
+            this.recallEnabled = recallEnabled;
+        }
+
+        public int getRecallSize() {
+            return recallSize;
+        }
+
+        public void setRecallSize(int recallSize) {
+            this.recallSize = recallSize;
+        }
+
+        public double getMinScore() {
+            return minScore;
+        }
+
+        public void setMinScore(double minScore) {
+            this.minScore = minScore;
+        }
+
+        public double getScoreRatio() {
+            return scoreRatio;
+        }
+
+        public void setScoreRatio(double scoreRatio) {
+            this.scoreRatio = scoreRatio;
         }
     }
 }
