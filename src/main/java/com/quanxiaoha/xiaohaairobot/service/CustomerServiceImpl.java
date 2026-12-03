@@ -111,6 +111,9 @@ public class CustomerServiceImpl implements CustomerService {
     /** 独立事务的那几个写入(失败标记要在外层回滚之后依然留下) */
     private final FileUploadTxService uploadTxService;
 
+    /** 知识库 —— 「这个文件属于哪个库」「没指定时落到哪个库」的答案都在这儿 */
+    private final KnowledgeBaseService knowledgeBaseService;
+
     /** 单文件大小上限(字节) */
     private final long maxFileSize;
 
@@ -127,6 +130,7 @@ public class CustomerServiceImpl implements CustomerService {
                                EsChunkService esChunkService,
                                ApplicationEventPublisher eventPublisher,
                                FileUploadTxService uploadTxService,
+                               KnowledgeBaseService knowledgeBaseService,
                                CustomerServiceProperties properties) {
         this.mapper = mapper;
         this.fileStorageMapper = fileStorageMapper;
@@ -138,13 +142,14 @@ public class CustomerServiceImpl implements CustomerService {
         this.esChunkService = esChunkService;
         this.eventPublisher = eventPublisher;
         this.uploadTxService = uploadTxService;
+        this.knowledgeBaseService = knowledgeBaseService;
         this.maxFileSize = properties.getMaxFileSize();
         this.chunkExpireHours = properties.getChunkExpireHours();
         this.esConfig = properties.getElasticsearch();
     }
 
     @Override
-    public Response<MdUploadRspVO> uploadFile(MultipartFile file) {
+    public Response<MdUploadRspVO> uploadFile(MultipartFile file, Long kbId) {
         // ── 1. 校验 ──────────────────────────────────────────────
         if (file == null || file.isEmpty()) {
             throw new BizException(ResponseCodeEnum.UPLOAD_FILE_EMPTY);
@@ -213,8 +218,10 @@ public class CustomerServiceImpl implements CustomerService {
                 .fileMd5(stored.md5())
                 // 只到「待处理」为止 —— 切分和向量化是异步线程的活
                 .status(AiCustomerServiceMdStatusEnum.PENDING.getCode())
-                // 所属知识库留 null = 默认知识库(表上 kb_id 可空,FK 是 ON DELETE SET NULL)
-                .kbId(null)
+                // ⚠️ 所属知识库不能留 null:「不属于任何知识库」的文件,按库过滤时会被一起挡掉
+                //    (症状:用户选了知识库 1,却发现自己刚传的文件「查不到」)。
+                //    没指定就落到默认知识库。
+                .kbId(knowledgeBaseService.resolveKbId(kbId))
                 // 上传人留 null:本项目还没接鉴权
                 .userId(null)
                 .deleted(false)
@@ -262,7 +269,9 @@ public class CustomerServiceImpl implements CustomerService {
     @Override
     public Response<CheckFileRspVO> checkFile(CheckFileReqVO req) {
         String fileMd5 = normalizeMd5(req.getFileMd5());
-        Long kbId = req.getKbId();
+        // ⚠️ 没指定知识库 → 默认知识库:同一个文件在不同知识库下是两条独立的记录
+        //    (秒传/续传都按 (MD5, 知识库) 定位会话)
+        Long kbId = knowledgeBaseService.resolveKbId(req.getKbId());
 
         // ── ① 内容已经在知识库里 → 秒传 ──────────────────────────
         //    判据是「这个内容有没有入库」,和整文件上传那边的 SHA-256 判重是同一个口径:
@@ -371,7 +380,8 @@ public class CustomerServiceImpl implements CustomerService {
         //    拼出来的还是同一个文件 —— 两边的准入标准必须一致,
         //    不然就会出现「分片能传、合并后却不是知识库能读的文件」。
         requireSupportedType(fileName);
-        Long kbId = req.getKbId();
+        // ⚠️ 没指定知识库 → 默认知识库(会话按 (MD5, 知识库) 定位,两边必须算同一个)
+        Long kbId = knowledgeBaseService.resolveKbId(req.getKbId());
 
         // ── 2. 找 / 建上传会话 ──────────────────────────────────
         AiCustomerServiceFileStorageDO session = fileStorageMapper.selectActiveByMd5(fileMd5, kbId);
@@ -535,7 +545,8 @@ public class CustomerServiceImpl implements CustomerService {
     @Transactional(rollbackFor = Exception.class)
     public Response<MergeFileRspVO> mergeFile(MergeFileReqVO req) {
         String fileMd5 = normalizeMd5(req.getFileMd5());
-        Long kbId = req.getKbId();
+        // ⚠️ 没指定知识库 → 默认知识库(找会话要和上传时算出来的同一个)
+        Long kbId = knowledgeBaseService.resolveKbId(req.getKbId());
 
         // ── 1. 找会话 ────────────────────────────────────────────
         AiCustomerServiceFileStorageDO session = fileStorageMapper.selectActiveByMd5(fileMd5, kbId);

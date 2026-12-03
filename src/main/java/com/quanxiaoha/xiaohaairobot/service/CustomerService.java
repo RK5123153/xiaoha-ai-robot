@@ -34,10 +34,26 @@ public interface CustomerService {
      * <p>只做「存文件 + 记一条待处理记录」,不切分、不向量化 ——
      * 那两件事耗时是秒级到分钟级,放在同步请求里 HTTP 早超时了。
      *
-     * @param file 上传的问答文件
+     * @param file  上传的问答文件
+     * @param kbId  所属知识库 ID;null = 默认知识库
+     *              (文件归属哪个库,决定它能被哪个库的问题检索到)
      * @return 刚落库那条记录的信息(id / 文件名 / 大小 / hash / 状态)
      */
-    Response<MdUploadRspVO> uploadFile(MultipartFile file);
+    Response<MdUploadRspVO> uploadFile(MultipartFile file, Long kbId);
+
+    /**
+     * 上传知识库问答文件(不指定知识库)—— 落到默认知识库。
+     *
+     * <p>⚠️ 这是给「不关心知识库」的调用方留的:文件落到默认知识库名下,
+     * 而不是「不属于任何知识库」—— 后者按库过滤时会被一起挡掉,
+     * 表现是「刚传上去的知识,选了知识库就问不到了」。
+     *
+     * @param file 上传的问答文件
+     * @return 刚落库那条记录的信息
+     */
+    default Response<MdUploadRspVO> uploadFile(MultipartFile file) {
+        return uploadFile(file, null);
+    }
 
     /**
      * 文件检查 —— <b>秒传 / 断点续传</b>的前置查询。

@@ -10,6 +10,7 @@ import co.elastic.clients.elasticsearch.core.SearchRequest;
 import co.elastic.clients.elasticsearch.core.SearchResponse;
 import co.elastic.clients.elasticsearch.core.search.Hit;
 import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
+import com.quanxiaoha.xiaohaairobot.support.KnowledgeMetadata;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.stereotype.Service;
@@ -222,8 +223,14 @@ public class EsChunkServiceImpl implements EsChunkService {
     /**
      * 组装检索请求 —— 正文用 match(交给 IK 分词),知识库用 term 过滤。
      *
+     * <p>⚠️ <b>知识库过滤是「精确对上」</b>:索引里 {@code kb_id} 为空串的文档
+     * (没归到任何知识库的)对<b>任何</b>知识库都不算数 ——
+     * 否则「商城的问题」能把「星球的知识」捞出来,多知识库隔离就白做了。
+     * 这个口径必须和向量路({@code eq(kbId, N)})、PG 字面路
+     * ({@code m.kb_id = N})一字不差,否则三路看到的文件集合不一样。
+     *
      * @param question 用户的问题
-     * @param kbId     知识库 ID;null = 不按知识库过滤
+     * @param kbId     知识库 ID;null = 不按知识库过滤(查全部)
      * @param limit    最多取几条
      * @return 检索请求
      */
@@ -236,13 +243,10 @@ public class EsChunkServiceImpl implements EsChunkService {
                     //    min_score / 排序全都失效
                     b.must(m -> m.match(mm -> mm.field(FIELD_CONTENT).query(question)));
                     if (kbId != null) {
-                        // ⚠️ 「没归到任何知识库」的文件(库里 kb_id 是 NULL)对所有知识库可见 ——
-                        //    和 PG 那边的过滤口径保持一致(见 KeywordChunkSearch 的 SQL)。
-                        //    索引里用空串表示「没有知识库」。
-                        b.filter(f -> f.bool(fb -> fb
-                                .should(sh -> sh.term(t -> t.field(FIELD_KB_ID).value(String.valueOf(kbId))))
-                                .should(sh -> sh.term(t -> t.field(FIELD_KB_ID).value("")))
-                                .minimumShouldMatch("1")));
+                        // ⚠️ term 精确匹配:索引里的 kb_id 是 keyword(不分词),存的是字符串
+                        b.filter(f -> f.term(t -> t
+                                .field(FIELD_KB_ID)
+                                .value(String.valueOf(kbId))));
                     }
                     return b;
                 }));
@@ -292,7 +296,7 @@ public class EsChunkServiceImpl implements EsChunkService {
      */
     private Map<String, Object> toSource(Document document) {
         Map<String, Object> metadata = document.getMetadata();
-        Object mdStorageId = metadata.get("mdStorageId");
+        Object mdStorageId = metadata.get(KnowledgeMetadata.MD_STORAGE_ID);
         if (mdStorageId == null) {
             log.warn("[es] 文档块 {} 没有 mdStorageId,跳过写入", document.getId());
             return null;
@@ -300,13 +304,14 @@ public class EsChunkServiceImpl implements EsChunkService {
         Map<String, Object> source = new LinkedHashMap<>();
         source.put(FIELD_CONTENT, document.getText());
         source.put(FIELD_FILE_ID, String.valueOf(mdStorageId));
-        // ⚠️ 没有知识库的文件用空串表示(ES 不接受 null 值,空串还能当「不属于任何知识库」查)
-        source.put(FIELD_KB_ID, metadata.get("kbId") == null ? "" : String.valueOf(metadata.get("kbId")));
+        // ⚠️ 没有知识库的文件用空串表示(ES 不接受 null 值)——
+        //    空串表示「没归到任何知识库」,按库过滤时它一条都匹配不上
+        source.put(FIELD_KB_ID, text(metadata.get(KnowledgeMetadata.KB_ID)));
         // ⚠️ 其余字段一律用空串而不是 null:null 在 ES 里等于「字段不存在」,
         //    读回来的时候还得再判一次,不如统一成空串
-        source.put(FIELD_ORIGINAL_FILE_NAME, text(metadata.get("originalFileName")));
-        source.put(FIELD_CHUNK_INDEX, intValue(metadata.get("chunkIndex")));
-        source.put(FIELD_HEADING, text(metadata.get("heading")));
+        source.put(FIELD_ORIGINAL_FILE_NAME, text(metadata.get(KnowledgeMetadata.ORIGINAL_FILE_NAME)));
+        source.put(FIELD_CHUNK_INDEX, intValue(metadata.get(KnowledgeMetadata.CHUNK_INDEX)));
+        source.put(FIELD_HEADING, text(metadata.get(KnowledgeMetadata.HEADING)));
         return source;
     }
 
@@ -334,24 +339,30 @@ public class EsChunkServiceImpl implements EsChunkService {
         // ⚠️ Spring AI 的 Document 不接受 null 的元数据值(会直接抛异常)—— 没有的就不放
         Long fileId = longValue(source.get(FIELD_FILE_ID));
         if (fileId != null) {
-            metadata.put("mdStorageId", fileId);
+            metadata.put(KnowledgeMetadata.MD_STORAGE_ID, fileId);
+        }
+        // ⚠️ 知识库 ID 也要还原回来:这一路命中的块要和向量路的块「长得一样」,
+        //    融合、拼上下文、算引用出处都按同一套元数据键取值
+        Long kbId = longValue(source.get(FIELD_KB_ID));
+        if (kbId != null) {
+            metadata.put(KnowledgeMetadata.KB_ID, kbId);
         }
         String fileName = asString(source.get(FIELD_ORIGINAL_FILE_NAME));
         if (fileName != null) {
-            metadata.put("originalFileName", fileName);
+            metadata.put(KnowledgeMetadata.ORIGINAL_FILE_NAME, fileName);
         }
         Integer chunkIndex = intValue(source.get(FIELD_CHUNK_INDEX));
         if (chunkIndex != null) {
-            metadata.put("chunkIndex", chunkIndex);
+            metadata.put(KnowledgeMetadata.CHUNK_INDEX, chunkIndex);
         }
         String heading = asString(source.get(FIELD_HEADING));
         if (heading != null) {
-            metadata.put("heading", heading);
+            metadata.put(KnowledgeMetadata.HEADING, heading);
         }
         // ES 的相关度分数 —— 留着方便排查「这条为什么被捞上来」
         // ⚠️ 没有分数就不能放(和不带过滤器的其它字段一个道理:Document 不接受 null 值)
         if (hit.score() != null) {
-            metadata.put("esScore", hit.score());
+            metadata.put(KnowledgeMetadata.ES_SCORE, hit.score());
         }
         return Document.builder()
                 .id(hit.id())

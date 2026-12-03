@@ -6,6 +6,8 @@ import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCsKnowledgeBaseMapper;
+import com.quanxiaoha.xiaohaairobot.support.KnowledgeBaseTestSupport;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.CustomerServiceFileListMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
@@ -158,6 +160,8 @@ class CustomerServiceTests {
                 // ⚠️ 独立事务的那个 bean:单测里没有 Spring 代理,它的 @Transactional 不生效,
                 //    「标记失败」就落在测试自己这个 SqlSession 上(测试最后 commit,效果一样)。
                 new FileUploadTxService(session.getMapper(AiCustomerServiceFileStorageMapper.class)),
+                // ⚠️ 知识库:请求里没带知识库 ID 时,文件落到「默认知识库」名下
+                new KnowledgeBaseService(session.getMapper(AiCsKnowledgeBaseMapper.class)),
                 properties);
     }
 
@@ -222,8 +226,10 @@ class CustomerServiceTests {
             // ⚠️ create_time / update_time 是数据库默认值填的,应用侧没管
             assertNotNull(record.getCreateTime(), "create_time 应该有数据库默认值");
             assertNotNull(record.getUpdateTime(), "update_time 应该有数据库默认值");
-            // kb_id 留 null = 默认知识库
-            assertEquals(null, record.getKbId());
+            // ⚠️ 没指定知识库 → 落到「默认知识库」名下(不是留 null):
+            //    「不属于任何知识库」的文件按库过滤时会被一起挡掉,
+            //    症状是「刚传上去的知识,选了知识库就问不到了」
+            assertEquals(KnowledgeBaseTestSupport.defaultKbId(), record.getKbId());
 
             // 磁盘上那个文件
             Path stored = tempDir.resolve(record.getFilePath()).normalize();

@@ -75,6 +75,12 @@ public class KeywordChunkSearch {
     /**
      * 按关键词做字面召回。
      *
+     * <p>⚠️ <b>知识库过滤是「精确对上」</b>:{@code m.kb_id IS NULL} 的文件
+     * (没归到任何知识库的)对<b>任何</b>知识库都不算数 ——
+     * 否则「商城的问题」能把「星球的知识」捞出来,多知识库隔离就白做了。
+     * 这个口径必须和向量路、ES 路一字不差(见 {@code RagService#kbFilter}、
+     * {@code EsChunkServiceImpl#buildSearchRequest})。
+     *
      * @param terms    关键词(见 {@link PreciseTermSupport#extract(String)})
      * @param kbId     知识库 ID;null = 查全部
      * @param limit    最多返回几条
@@ -101,7 +107,7 @@ public class KeywordChunkSearch {
                     ON m.id::text = (v.metadata ->> 'mdStorageId')
                  WHERE m.deleted = false
                    AND m.status = ?
-                   AND (CAST(? AS bigint) IS NULL OR m.kb_id = CAST(? AS bigint) OR m.kb_id IS NULL)
+                   AND (CAST(? AS bigint) IS NULL OR m.kb_id = CAST(? AS bigint))
                    AND (%s)
                  LIMIT ?
                 """.formatted(tableName, where);

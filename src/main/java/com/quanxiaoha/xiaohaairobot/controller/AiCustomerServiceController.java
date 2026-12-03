@@ -9,6 +9,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.CustomerChatReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MergeFileRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
+import com.quanxiaoha.xiaohaairobot.model.vo.customer.KnowledgeBaseVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileListReqVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdFileVO;
@@ -18,6 +19,7 @@ import com.quanxiaoha.xiaohaairobot.model.vo.customer.MdUploadRspVO;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.UploadDeleteReqVO;
 import com.quanxiaoha.xiaohaairobot.service.CustomerChatService;
 import com.quanxiaoha.xiaohaairobot.service.CustomerService;
+import com.quanxiaoha.xiaohaairobot.service.KnowledgeBaseService;
 import com.quanxiaoha.xiaohaairobot.service.RagService;
 import com.quanxiaoha.xiaohaairobot.utils.PageResponse;
 import com.quanxiaoha.xiaohaairobot.utils.Response;
@@ -28,6 +30,7 @@ import jakarta.validation.Valid;
 
 import java.util.List;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -61,6 +64,28 @@ public class AiCustomerServiceController {
     @Resource
     private CustomerChatService customerChatService;
 
+    /** 知识库清单(前端下拉框的选项) */
+    @Resource
+    private KnowledgeBaseService knowledgeBaseService;
+
+    /**
+     * 知识库清单 —— 前端下拉框的选项从这儿来。
+     *
+     * <p>⚠️ <b>前端不要硬编码知识库 ID</b>(「1 是星球、2 是商城」那种):
+     * 库里加一行知识库,前端不用改代码 —— 选项是后端给的。
+     *
+     * <p>⚠️ <b>只返回启用中的</b>:停用的知识库不出现在下拉框里
+     * (但它名下的文件还在,按 ID 直接查还是查得到 —— 那是给排查用的)。
+     *
+     * @return 启用中的知识库
+     */
+    @GetMapping("/knowledge-base/list")
+    @Operation(summary = "知识库清单", description = "启用中的知识库;前端下拉框的选项从这儿来")
+    @ApiOperationLog(description = "知识库清单")
+    public Response<List<KnowledgeBaseVO>> listKnowledgeBases() {
+        return Response.success(knowledgeBaseService.listEnabled());
+    }
+
     /**
      * 上传知识库问答文件。
      *
@@ -77,14 +102,16 @@ public class AiCustomerServiceController {
      *    <b>一个接口只留一个路径</b>,与其留两条,不如原样保留、把说明写在文档里。
      *
      * @param file 上传的问答文件
+     * @param kbId 所属知识库 ID;可以不传(默认知识库)
      * @return 刚落库那条记录的信息(前端拿 id 去查处理状态)
      */
     @PostMapping(value = "/md/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "上传问答文件", description = "表单提交,字段名 file;支持 Markdown/PDF/Word/TXT;只落库,向量化是异步的")
     @ApiOperationLog(description = "上传问答文件")
     public Response<MdUploadRspVO> uploadFile(
-            @RequestPart(value = "file", required = false) MultipartFile file) {
-        return customerService.uploadFile(file);
+            @RequestPart(value = "file", required = false) MultipartFile file,
+            @RequestParam(value = "kbId", required = false) Long kbId) {
+        return customerService.uploadFile(file, kbId);
     }
 
     /**

@@ -81,7 +81,12 @@ public class CustomerServiceAdvisor implements CallAdvisor, StreamAdvisor {
     /** 知识库检索 */
     private final RagService ragService;
 
-    /** 知识库 ID;null = 查全部知识库 */
+    /**
+ * 知识库 ID —— <b>检索只在这个知识库里进行</b>(多知识库业务隔离)。
+ *
+ * <p>⚠️ <b>null = 查全部知识库</b>:不按库过滤时,所有库的内容都会进上下文。
+ * 正常的前端流程一定会带上知识库 ID(下拉框选的)。
+ */
     private final Long kbId;
 
     /** 检索取几条;<=0 = 用配置里的默认值 */

@@ -8,6 +8,8 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.dos.FileChunkInfoDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCsKnowledgeBaseMapper;
+import com.quanxiaoha.xiaohaairobot.support.KnowledgeBaseTestSupport;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.CustomerServiceFileListMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceFileStatusEnum;
@@ -130,6 +132,8 @@ class FileCheckTests {
                 // ⚠️ 独立事务的那个 bean:单测里没有 Spring 代理,它的 @Transactional 不生效,
                 //    「标记失败」就落在测试自己这个 SqlSession 上(测试最后 commit,效果一样)。
                 new FileUploadTxService(session.getMapper(AiCustomerServiceFileStorageMapper.class)),
+                // ⚠️ 知识库:请求里没带知识库 ID 时,文件落到「默认知识库」名下
+                new KnowledgeBaseService(session.getMapper(AiCsKnowledgeBaseMapper.class)),
                 properties);
     }
 
@@ -146,7 +150,10 @@ class FileCheckTests {
                 .totalChunks(totalChunks)
                 .uploadedChunks(0)
                 .status(status)
-                .kbId(kbId)
+                // ⚠️ 没指定知识库 → 默认知识库(线上也是这么落的):
+                //    上传会话按 (MD5, 知识库) 定位,两边必须算成同一个,
+                //    不然「文件检查」按默认库去找,压根找不到这个会话
+                .kbId(kbId != null ? kbId : KnowledgeBaseTestSupport.defaultKbId())
                 .userId(null)
                 .deleted(false)
                 .expireTime(expireTime)
@@ -343,9 +350,11 @@ class FileCheckTests {
     @DisplayName("会话属于别的知识库 → 不能拿到它来续传(文件会挂到错的知识库下)")
     void sessionOfAnotherKbIsNotResumed() {
         String md5 = randomMd5();
-        // ⚠️ kb_id 有外键指向 t_ai_cs_knowledge_base,只能用库里真有的 id(目前是 1);
+        // ⚠️ kb_id 有外键指向 t_ai_cs_knowledge_base,只能用库里真有的 id;
         //    用一个不存在的 id 会直接撞外键约束,插不进去。
-        Long otherKbId = 1L;
+        //    而且这里要的是「**另一个**知识库」—— 默认知识库(code='default')
+        //    正是「请求没带知识库 ID 时」要落到的那个,拿它当「别的库」就验不到隔离了。
+        Long otherKbId = KnowledgeBaseTestSupport.createTemporary("别的知识库");
         try (SqlSession session = factory.openSession()) {
             AiCustomerServiceFileStorageDO sessionDO = newSession(session, md5, 3,
                     AiCustomerServiceFileStatusEnum.UPLOADING.getCode(), otherKbId, null);
@@ -353,7 +362,7 @@ class FileCheckTests {
             session.clearCache();
 
             CustomerService service = service(session);
-            // 查询时不带 kbId(= 默认知识库),不该命中「知识库 1」的那个会话
+            // 查询时不带 kbId(= 默认知识库),不该命中「另一个库」的那个会话
             CheckFileRspVO vo = service.checkFile(req(md5, null)).getData();
             assertFalse(vo.getExists(), "别的知识库的会话不该被拿来续传");
             assertTrue(vo.getNeedUpload());
@@ -362,6 +371,8 @@ class FileCheckTests {
             CheckFileRspVO same = service.checkFile(req(md5, otherKbId)).getData();
             assertTrue(same.getExists(), "同一个知识库下的会话才认");
             assertEquals(List.of(0), same.getUploadedChunks());
+        } finally {
+            KnowledgeBaseTestSupport.delete(otherKbId);
         }
     }
 }

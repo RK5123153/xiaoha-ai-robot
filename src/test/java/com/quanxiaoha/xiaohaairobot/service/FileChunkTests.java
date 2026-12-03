@@ -9,6 +9,8 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.dos.FileChunkInfoDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCsKnowledgeBaseMapper;
+import com.quanxiaoha.xiaohaairobot.support.KnowledgeBaseTestSupport;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.CustomerServiceFileListMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.FileChunkInfoMapper;
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceFileStatusEnum;
@@ -138,6 +140,8 @@ class FileChunkTests {
                 // ⚠️ 独立事务的那个 bean:单测里没有 Spring 代理,它的 @Transactional 不生效,
                 //    「标记失败」就落在测试自己这个 SqlSession 上(测试最后 commit,效果一样)。
                 new FileUploadTxService(session.getMapper(AiCustomerServiceFileStorageMapper.class)),
+                // ⚠️ 知识库:请求里没带知识库 ID 时,文件落到「默认知识库」名下
+                new KnowledgeBaseService(session.getMapper(AiCsKnowledgeBaseMapper.class)),
                 properties);
     }
 
@@ -711,7 +715,9 @@ class FileChunkTests {
                     .totalChunks(pieces.size())
                     .uploadedChunks(1)
                     .status(AiCustomerServiceFileStatusEnum.UPLOADING.getCode())
-                    .kbId(null)
+                    // ⚠️ 默认知识库(线上也是这么落的):上传会话按 (MD5, 知识库) 定位,
+                    //    这条「占坑」的会话必须和新上传落在同一个库,才谈得上「占坑」
+                    .kbId(KnowledgeBaseTestSupport.defaultKbId())
                     .userId(null)
                     .deleted(false)
                     // ⚠️ 已经过期 —— 「文件检查」会把它过滤掉,但它照样占着坑位
@@ -808,6 +814,8 @@ class FileChunkTests {
                         // ⚠️ 独立事务:走另一条连接(会话),提交后不受外层回滚影响
                         new FileUploadTxService(
                                 inner.getMapper(AiCustomerServiceFileStorageMapper.class)),
+                        // ⚠️ 知识库:请求里没带知识库 ID 时,文件落到「默认知识库」名下
+                        new KnowledgeBaseService(outer.getMapper(AiCsKnowledgeBaseMapper.class)),
                         properties());
 
                 MergeFileReqVO req = MergeFileReqVO.builder().fileMd5(claimedMd5).build();

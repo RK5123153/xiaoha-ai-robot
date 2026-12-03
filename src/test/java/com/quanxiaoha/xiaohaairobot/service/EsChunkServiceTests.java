@@ -186,10 +186,14 @@ class EsChunkServiceTests {
         assertEquals(1, mine.size(), "只该搜到本知识库的那一条,实际 " + mine.size() + " 条");
         assertEquals(9004L, mine.get(0).getMetadata().get("mdStorageId"), "命中的应该是本知识库的文件");
 
-        // ⚠️ 不属于任何知识库的文件(kb_id 是空),对所有知识库都可见
+        // ⚠️ 不属于任何知识库的文件(kb_id 是空),对**任何**知识库都不可见 ——
+        //    它不属于这个业务,就不该被这个业务的答案带出来。
+        //    (文件必须恰好属于一个知识库:没指定时落到默认知识库,
+        //     见 KnowledgeBaseService#resolveKbId。)
         service.saveChunks(List.of(chunk(9006L, 0, "退款政策:通用条款。", null)));
         List<Document> withGlobal = service.search("退款政策", 77L, 5);
-        assertEquals(2, withGlobal.size(), "没归到任何知识库的文件对所有知识库可见,实际 " + withGlobal.size() + " 条");
+        assertEquals(1, withGlobal.size(),
+                "没归到任何知识库的文件对任何知识库都不可见,实际 " + withGlobal.size() + " 条");
     }
 
     @Test

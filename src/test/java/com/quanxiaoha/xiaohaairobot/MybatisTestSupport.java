@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.quanxiaoha.xiaohaairobot.config.ModelCatalogProperties;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceFileStorageMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
+import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCsKnowledgeBaseMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiModelMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMapper;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.ChatMessageMapper;
@@ -120,6 +121,7 @@ public final class MybatisTestSupport {
         configuration.addMapper(AiCustomerServiceFileStorageMapper.class);
         configuration.addMapper(CustomerServiceFileListMapper.class);
         configuration.addMapper(FileChunkInfoMapper.class);
+        configuration.addMapper(AiCsKnowledgeBaseMapper.class);
     }
 
     /** 先找系统属性,再找环境变量,都没有就用兜底值 */

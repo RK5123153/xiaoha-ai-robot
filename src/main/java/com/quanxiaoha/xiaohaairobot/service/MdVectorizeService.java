@@ -6,6 +6,7 @@ import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapp
 import com.quanxiaoha.xiaohaairobot.enums.AiCustomerServiceMdStatusEnum;
 import com.quanxiaoha.xiaohaairobot.support.EmbeddingClient;
 import com.quanxiaoha.xiaohaairobot.support.KnowledgeDocumentReader;
+import com.quanxiaoha.xiaohaairobot.support.KnowledgeMetadata;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownChunker;
 import com.quanxiaoha.xiaohaairobot.support.MarkdownFileStore;
 import lombok.extern.slf4j.Slf4j;
@@ -405,13 +406,21 @@ public class MdVectorizeService {
      *
      * <p>⚠️ <b>不放 null 值</b>:Spring AI 的 {@code Document} 不接受 null 的元数据值
      * (会直接抛 {@code metadata value cannot be null})。
+     *
+     * <p>⚠️ <b>知识库 ID 是「多知识库隔离」的命根子</b>:向量检索按它过滤
+     * ({@code eq(kbId, N)},见 {@code RagService#kbFilter}),ES 那一路也靠它
+     * (见 {@code EsChunkServiceImpl})。所以它必须和文件表的 {@code kb_id} 列一致。
+     * <p>文件没归到任何知识库时(<b>老数据</b>才有这种情况,新上传的都会落到默认知识库),
+     * 这里就<b>不放这个键</b> —— 少了它,按任何知识库过滤都匹配不上(正好是「不归任何库」的语义)。
+     * <p>💡 文档 ID 是确定性的({@code md:{文件ID}:{块号}}):文件改了归属重新向量化,
+     * 写的是<b>同一行</b>(覆盖),元数据跟着一起更新 —— 不会出现「归属改了、向量里的归属还是旧的」。
      */
     private static Map<String, Object> fileMetadata(AiCustomerServiceMdStorageDO record) {
         Map<String, Object> metadata = new HashMap<>();
-        metadata.put("mdStorageId", record.getId());
-        metadata.put("originalFileName", record.getOriginalFileName());
+        metadata.put(KnowledgeMetadata.MD_STORAGE_ID, record.getId());
+        metadata.put(KnowledgeMetadata.ORIGINAL_FILE_NAME, record.getOriginalFileName());
         if (record.getKbId() != null) {
-            metadata.put("kbId", record.getKbId());
+            metadata.put(KnowledgeMetadata.KB_ID, record.getKbId());
         }
         return metadata;
     }
@@ -425,10 +434,10 @@ public class MdVectorizeService {
      */
     private Document toDocument(AiCustomerServiceMdStorageDO record, MarkdownChunker.Chunk chunk) {
         Map<String, Object> metadata = fileMetadata(record);
-        metadata.put("chunkIndex", chunk.index());
-        metadata.put("heading", chunk.heading());
-        metadata.put("embeddingModel", embeddingClient.model());
-        metadata.put("tokenCount", chunk.tokenCount());
+        metadata.put(KnowledgeMetadata.CHUNK_INDEX, chunk.index());
+        metadata.put(KnowledgeMetadata.HEADING, chunk.heading());
+        metadata.put(KnowledgeMetadata.EMBEDDING_MODEL, embeddingClient.model());
+        metadata.put(KnowledgeMetadata.TOKEN_COUNT, chunk.tokenCount());
         return Document.builder()
                 .id(deterministicId(record.getId(), chunk.index()))
                 .text(chunk.content())

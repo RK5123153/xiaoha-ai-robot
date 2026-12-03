@@ -7,6 +7,7 @@ import com.quanxiaoha.xiaohaairobot.domain.dos.AiCustomerServiceMdStorageDO;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
 import com.quanxiaoha.xiaohaairobot.support.DistanceControlEmbeddingClient;
+import com.quanxiaoha.xiaohaairobot.support.KnowledgeBaseTestSupport;
 import com.quanxiaoha.xiaohaairobot.support.KeywordChunkSearch;
 import com.quanxiaoha.xiaohaairobot.support.StubEsChunkService;
 import com.quanxiaoha.xiaohaairobot.support.StubRerankService;
@@ -58,6 +59,9 @@ class RagServiceTests {
     /** 本次测试造出来的文件 id(一个测试可能造好几份,收尾时要全清掉) */
     private final List<Long> seededFileIds = new ArrayList<>();
 
+    /** 本次测试造出来的知识库 id(收尾时要清掉) */
+    private final List<Long> seededKbIds = new ArrayList<>();
+
     /** 最后一份造出来的文件 id */
     private Long mdStorageId;
 
@@ -102,19 +106,47 @@ class RagServiceTests {
 
     @AfterEach
     void cleanUp() {
-        if (seededFileIds.isEmpty()) {
-            return;
-        }
-        try (SqlSession session = factory.openSession()) {
-            for (Long id : seededFileIds) {
-                VectorStoreTestSupport.deleteByMdStorageId(vectorStore, id);
-                session.getMapper(AiCustomerServiceMdStorageMapper.class).deleteById(id);
+        if (!seededFileIds.isEmpty()) {
+            try (SqlSession session = factory.openSession()) {
+                for (Long id : seededFileIds) {
+                    VectorStoreTestSupport.deleteByMdStorageId(vectorStore, id);
+                    session.getMapper(AiCustomerServiceMdStorageMapper.class).deleteById(id);
+                }
+                session.commit();
+            } finally {
+                seededFileIds.clear();
+                mdStorageId = null;
             }
-            session.commit();
-        } finally {
-            seededFileIds.clear();
-            mdStorageId = null;
         }
+        if (!seededKbIds.isEmpty()) {
+            try {
+                // ⚠️ 先删文件再删知识库:文件表上的 kb_id 有外键指着知识库
+                //    (ON DELETE SET NULL) —— 删知识库会把文件的归属置空,
+                //    下次跑同一个用例就会拿到「没归属」的文件,断言就不准了
+                for (Long id : seededKbIds) {
+                    KnowledgeBaseTestSupport.delete(id);
+                }
+            } finally {
+                seededKbIds.clear();
+            }
+        }
+    }
+
+    /**
+     * 造一个知识库 —— 库里默认只有「默认知识库」那一行,
+     * 要验「两个库互不串内容」就得再造一个出来。
+     *
+     * ⚠️ <b>文件表的 {@code kb_id} 有外键指着这张表</b>:不存在的知识库 ID 插不进去,
+     * 所以这里必须真的插一行,不能拿个假的 ID 糊弄过去。
+     *
+     * @param code 知识库编码(每个用例用不一样的,免得撞车)
+     * @param name 知识库名称
+     * @return 新建的知识库 ID
+     */
+    private Long seedKnowledgeBase(String code, String name) {
+        Long id = KnowledgeBaseTestSupport.create(code, name);
+        seededKbIds.add(id);
+        return id;
     }
 
     /**
@@ -125,6 +157,22 @@ class RagServiceTests {
      * @param similarity 相似度(和查询向量的相似度;距离 = 1 - 相似度)
      */
     private void seedVector(String content, String heading, double similarity) {
+        seedVector(content, heading, similarity, null);
+    }
+
+    /**
+     * 造一条文件 + 它的向量,并指定它属于哪个知识库。
+     *
+     * <p>⚠️ <b>文件表和向量元数据两边都要写归属</b> —— 这正是线上代码的做法:
+     * 文件表是「准」,向量元数据是「快照」,检索时两边都要对得上。
+     * 只写一边的话,测试会验出线上不存在的行为。
+     *
+     * @param content    块的内容
+     * @param heading    块所属的小节(标题路径);null = 没有标题
+     * @param similarity 相似度(和查询向量的相似度;距离 = 1 - 相似度)
+     * @param kbId       所属知识库 ID;null = 不属于任何知识库
+     */
+    private void seedVector(String content, String heading, double similarity, Long kbId) {
         embedding.register(content, similarity);
         try (SqlSession session = factory.openSession()) {
             AiCustomerServiceMdStorageDO record = AiCustomerServiceMdStorageDO.builder()
@@ -134,6 +182,7 @@ class RagServiceTests {
                     .fileSize((long) content.length())
                     .fileHash("hash-" + java.util.UUID.randomUUID())
                     .status(AiCustomerServiceMdStorageMapper.STATUS_COMPLETED)
+                    .kbId(kbId)
                     .deleted(false)
                     .build();
             session.getMapper(AiCustomerServiceMdStorageMapper.class).insert(record);
@@ -148,6 +197,10 @@ class RagServiceTests {
             metadata.put("heading", heading == null ? "" : heading);
             metadata.put("originalFileName", "知识.md");
             metadata.put("embeddingModel", "stub-model");
+            // ⚠️ 归属也写进元数据:向量检索按它过滤(见 RagService#kbFilter)
+            if (kbId != null) {
+                metadata.put("kbId", kbId);
+            }
             vectorStore.add(List.of(Document.builder()
                     .id(java.util.UUID.randomUUID().toString())
                     .text(content)
@@ -578,6 +631,67 @@ class RagServiceTests {
 
             assertFalse(hits.isEmpty(), "精排炸了也要能检索到东西");
             assertTrue(hits.get(0).getContent().contains("退款政策"), "退回融合顺序 → 最近的那块还在最前面");
+        }
+    }
+
+    @Test
+    @DisplayName("多知识库隔离 → 别的知识库的内容一条都不进上下文")
+    void knowledgeBaseIsolationKeepsOtherKbOut() {
+        Long kbPlanet = seedKnowledgeBase("test-kb-planet", "星球客服库");
+        Long kbShop = seedKnowledgeBase("test-kb-shop", "商城客服库");
+        // 两边问的是同一件事(退款政策)—— 隔离要是没做,两条会一起进上下文
+        seedVector("星球退款政策:3 天无理由退款。", "星球 > 退款政策", 0.95D, kbPlanet);
+        seedVector("商城退款政策:7 天无理由退款。", "商城 > 退款政策", 0.99D, kbShop);
+
+        try (SqlSession session = factory.openSession()) {
+            List<RagHitVO> hits = ragService(session, 0.9D, 0.12D).search(query("退款政策"), kbPlanet, 5);
+
+            assertFalse(hits.isEmpty(), "本知识库的内容应该查得到");
+            assertTrue(hits.stream().allMatch(hit -> hit.getContent().contains("星球")),
+                    "商城那条不该进上下文,实际命中:" + hits.stream().map(RagHitVO::getContent).toList());
+        }
+    }
+
+    @Test
+    @DisplayName("知识库过滤得进 SQL → 别的库把候选池占满了,本库的内容也捞得回来")
+    void knowledgeBaseFilterMustReachTheSql() {
+        Long kbPlanet = seedKnowledgeBase("test-kb-planet-2", "星球客服库");
+        Long kbShop = seedKnowledgeBase("test-kb-shop-2", "商城客服库");
+        // 本库这一条离得远一点(距离 0.20)
+        seedVector("星球退款政策:3 天无理由退款。", "星球 > 退款政策", 0.80D, kbPlanet);
+        // 别的库塞 8 条更近的(距离 0.05)—— 足以把候选池占满
+        for (int i = 0; i < 8; i++) {
+            seedVector("商城退款政策第 " + i + " 条:7 天无理由退款。", "商城 > 退款政策", 0.95D, kbShop);
+        }
+
+        try (SqlSession session = factory.openSession()) {
+            // top-k = 1 → 候选池 = max(vector-top-k, 1 × 4) = 4 条
+            CustomerServiceProperties properties = properties(0.9D, 0.5D, 2, true, true);
+            properties.getRetrieval().setVectorTopK(2);
+
+            List<RagHitVO> hits = ragService(session, properties).search(query("退款政策"), kbPlanet, 1);
+
+            // ⚠️ 这是本用例的命门:知识库过滤要是「捞回来再筛」,
+            //    候选池(4 条)会被商城那 8 条更近的占满 → 筛完一条不剩,
+            //    表现就是「明明有这条知识,却说查不到」。
+            //    过滤进了 SQL,候选池里就只有本库那一条。
+            assertFalse(hits.isEmpty(), "过滤没进 SQL 的话,本库这条被别的库挤出了候选池");
+            assertTrue(hits.get(0).getContent().contains("星球"));
+        }
+    }
+
+    @Test
+    @DisplayName("不指定知识库 → 不过滤,两个库的内容都能查到")
+    void noKnowledgeBaseMeansNoFilter() {
+        Long kbPlanet = seedKnowledgeBase("test-kb-planet-3", "星球客服库");
+        Long kbShop = seedKnowledgeBase("test-kb-shop-3", "商城客服库");
+        seedVector("星球退款政策:3 天无理由退款。", "星球 > 退款政策", 0.95D, kbPlanet);
+        seedVector("商城退款政策:7 天无理由退款。", "商城 > 退款政策", 0.93D, kbShop);
+
+        try (SqlSession session = factory.openSession()) {
+            List<RagHitVO> hits = ragService(session, 0.9D, 0.12D).search(query("退款政策"), null, 5);
+
+            assertEquals(2, hits.size(), "不按知识库过滤时,两个库的内容都该查得到,实际 " + hits.size() + " 条");
         }
     }
 }

@@ -276,8 +276,15 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
      * 是出了名的坑(MyBatis 只有在字符串正好以 {@code <script>} 开头时才走 XML 解析),
      * 用普通占位符 + {@code jsonb_array_elements} 更稳(见本类的 {@code selectAliveIds})。
      *
+     * <p>⚠️ <b>知识库是「精确对上」,不是「没归库的也算数」</b>:
+     * {@code kb_id IS NULL} 的文件(没归到任何知识库的)对<b>任何</b>知识库都不算数 ——
+     * 否则「商城的问题」能把「星球的知识」捞出来,隔离就白做了。
+     * 文件必须恰好属于一个知识库(没指定时落到默认知识库,见 {@code KnowledgeBaseService})。
+     * ⚠️ 这个口径必须和向量路({@code eq(kbId, N)})、ES 路({@code kb_id == N})一字不差,
+     * 否则三路看到的文件集合不一样,融合出来的结果就是「有的知识只在某一路能查到」。
+     *
      * @param idsJson        文件 ID 数组的 JSON 文本
-     * @param kbId           知识库 ID;null = 不按知识库过滤
+     * @param kbId           知识库 ID;null = 不按知识库过滤(查全部)
      * @param completedStatus 「已完成」的状态码
      * @return 还活着的文件 ID
      */
@@ -289,7 +296,7 @@ public interface AiCustomerServiceMdStorageMapper extends BaseMapper<AiCustomerS
                      SELECT (j::text)::bigint
                        FROM jsonb_array_elements(CAST(#{idsJson} AS jsonb)) AS j
                    )
-               AND (CAST(#{kbId} AS bigint) IS NULL OR kb_id = CAST(#{kbId} AS bigint) OR kb_id IS NULL)
+               AND (CAST(#{kbId} AS bigint) IS NULL OR kb_id = CAST(#{kbId} AS bigint))
             """)
     List<Long> selectAliveIds(@Param("idsJson") String idsJson,
                               @Param("kbId") Long kbId,

@@ -40,7 +40,12 @@ public class CustomerChatReqVO {
      */
     private String chatId;
 
-    /** 知识库 ID;null = 查全部知识库 */
+    /**
+ * 知识库 ID —— <b>检索只在这个知识库里进行</b>(多知识库业务隔离)。
+ *
+ * <p>⚠️ <b>null = 查全部知识库</b>:不按库过滤时,所有库的内容都会进上下文。
+ * 前端一定会带上(下拉框选的),留着 null 是为了兼容「不选知识库」的老调用。
+ */
     private Long kbId;
 
     /** 用哪个模型(留空 = 默认模型) */

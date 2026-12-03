@@ -4,6 +4,7 @@ import com.quanxiaoha.xiaohaairobot.config.CustomerServiceProperties;
 import com.quanxiaoha.xiaohaairobot.domain.mapper.AiCustomerServiceMdStorageMapper;
 import com.quanxiaoha.xiaohaairobot.model.vo.customer.RagHitVO;
 import com.quanxiaoha.xiaohaairobot.support.KeywordChunkSearch;
+import com.quanxiaoha.xiaohaairobot.support.KnowledgeMetadata;
 import com.quanxiaoha.xiaohaairobot.support.PreciseTermSupport;
 import com.quanxiaoha.xiaohaairobot.support.RrfFusion;
 import com.quanxiaoha.xiaohaairobot.utils.JsonUtil;
@@ -12,6 +13,8 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.document.DocumentMetadata;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.ai.vectorstore.filter.Filter;
+import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -59,6 +62,21 @@ import java.util.stream.Collectors;
  * <p>⚠️ <b>融合用的是「名次」,不是「分数」</b>:三路的分数根本不可比
  * (向量那边是余弦距离、PG 那边是「命中了几个词」、ES 那边是 BM25 分数)，
  * 直接相加排序等于给某一路偷偷加权。RRF 只看名次 —— 详见 {@link RrfFusion}。
+ *
+ * <p>⚠️ <b>多知识库隔离:三路都得过滤,少一路就漏一路</b>:
+ * <pre>
+ *   问「星球的退款政策」 → 只查星球库
+ *                          ├─ 向量路:eq(kbId, 1)   ← 进 SQL 的过滤
+ *                          ├─ PG 字面路:m.kb_id = 1
+ *                          └─ ES 全文路:kb_id == "1"
+ * </pre>
+ * 哪一路漏了过滤,另一个业务的 FAQ 就从那一路溜进上下文 ——
+ * 表现就是「问星球的退款政策,商城那条也一起答了」。
+ * <p>向量路的过滤<b>必须进 SQL</b>:捞回来再筛的话,top-k 先被别的库占满,
+ * 本库最相关的几条排在第 20 名开外,压根没进候选池(见 {@link #kbFilter(Long)})。
+ * <p>三路的过滤都只是「快筛」,<b>最终以文件表为准</b>:
+ * 检索回来的块要回文件表核对一遍(还在不在 / 是不是这个库的),
+ * 见 {@link #aliveMdStorageIds(List, Long)}。
  *
  * <p>⚠️ <b>「捞多深」和「融合参数」是可以调的</b>(见 {@code app.customer-service.retrieval.*}):
  * 每路捞多深直接决定「同一个块能不能在两路里都出现」,而那正是 RRF 加分的唯一来源 ——
@@ -169,8 +187,12 @@ public class RagService {
     /**
      * 检索知识库。
      *
+     * <p>⚠️ <b>知识库隔离是「三路都要过滤」的事</b>:向量路、PG 字面路、ES 全文路,
+     * 哪一路漏了过滤,别的业务的 FAQ 就会从那一路溜进上下文 ——
+     * 表现就是「问星球的退款政策,商城那条也一起答了」。
+     *
      * @param question 用户的问题
-     * @param kbId     知识库 ID;null = 不按知识库过滤
+     * @param kbId     知识库 ID;null = 不按知识库过滤(查全部)
      * @param topK     取几条;<=0 用配置的默认值
      * @return 命中列表(最相关的在前);检索不到返回空列表
      */
@@ -184,7 +206,10 @@ public class RagService {
         //    ⚠️ **别在这里就返回**:向量召回为空,恰恰是关键词召回该上场的时候 ——
         //    「A3052 支持蓝牙吗」这种查询,向量那边可能一条都不给(距离都超门槛了),
         //    但字面匹配能精准命中。直接返回的话,精确查询就永远捞不回来了。
-        List<Document> candidates = vectorCandidates(question, candidateDepth(vectorTopK, limit));
+        //    ⚠️ 向量路**带上知识库过滤**:过滤条件是进 SQL 的,不是捞回来再筛 ——
+        //    捞回来再筛的话,top-k 先被别的库占满了,本库最好的那几条反而挤不进来
+        //    (症状:「明明有这条知识,却说查不到」)。
+        List<Document> candidates = vectorCandidates(question, kbId, candidateDepth(vectorTopK, limit));
         //    ES 全文召回 —— 兜住中文长句(向量容易「问不着」的那种)
         //    ⚠️ 两个开关都关掉时**连查都不查**:ES 是一次网络往返,关掉了还去查纯属浪费
         List<Document> esHits = (hybridEnabled && esRecall)
@@ -324,10 +349,11 @@ public class RagService {
      * 向量召回 —— 按语义找最像的几块。
      *
      * @param question 用户的问题
+     * @param kbId     知识库 ID;null = 不按知识库过滤(查全部)
      * @param limit    最多取几条
      * @return 候选块(按距离从近到远)
      */
-    private List<Document> vectorCandidates(String question, int limit) {
+    private List<Document> vectorCandidates(String question, Long kbId, int limit) {
         // ⚠️ 相似度阈值 = 1 - 距离阈值:框架的 SearchRequest 用的是「相似度」(0~1),
         //    项目配置的是「余弦距离」(越小越像),换算一下再用。
         //    ⚠️ 必须夹在 [0,1] 里:框架会校验,超了直接抛异常
@@ -337,6 +363,7 @@ public class RagService {
                 .query(question)
                 .topK(limit)
                 .similarityThreshold(similarity)
+                .filterExpression(kbFilter(kbId))
                 .build();
 
         try {
@@ -347,6 +374,28 @@ public class RagService {
             log.warn("[rag] 知识库检索失败,按「没查到知识」处理: {}", e.getMessage());
             return List.of();
         }
+    }
+
+    /**
+     * 知识库过滤条件 —— <b>进 SQL 的过滤</b>,不是捞回来再筛。
+     *
+     * <p>⚠️ <b>为什么必须在数据库里筛</b>:向量检索返回的是「全库里最近的 N 条」。
+     * 两个库各有几百条的时候,另一个库的块会把 top-k 占满 ——
+     * 本库最相关的那几条排在第 20 名开外,压根没进候选池。
+     * 捞回来再按库筛,结果就是「明明有这条知识,却说查不到」。
+     *
+     * <p>⚠️ <b>值必须是数字</b>:{@link KnowledgeMetadata#KB_ID} 写进元数据的是
+     * {@code Long}(JSON 里是 {@code 1}),拿字符串比会一条都匹配不上
+     * (jsonpath 变成 {@code $.kbId == "1"},而库里存的是数字)。
+     *
+     * @param kbId 知识库 ID;null = 不按知识库过滤
+     * @return 过滤条件;{@code kbId} 为 null 时返回 null(框架表示「不过滤」)
+     */
+    private static Filter.Expression kbFilter(Long kbId) {
+        if (kbId == null) {
+            return null;
+        }
+        return new FilterExpressionBuilder().eq(KnowledgeMetadata.KB_ID, kbId).build();
     }
 
     /**
@@ -454,7 +503,7 @@ public class RagService {
      * @return 小节标识;没有标题路径(整段纯文本)返回 null —— 那就不参与去重
      */
     private static String sectionKey(Document document) {
-        Object heading = document.getMetadata().get("heading");
+        Object heading = document.getMetadata().get(KnowledgeMetadata.HEADING);
         if (heading == null) {
             return null;
         }
@@ -490,7 +539,7 @@ public class RagService {
 
     /** 块所属的文件 ID */
     private static Long mdStorageIdOf(Document document) {
-        return longValue(document.getMetadata().get("mdStorageId"));
+        return longValue(document.getMetadata().get(KnowledgeMetadata.MD_STORAGE_ID));
     }
 
     /**
@@ -514,10 +563,10 @@ public class RagService {
         plain.remove(DocumentMetadata.DISTANCE.value());
         return RagHitVO.builder()
                 .id(candidate.getId())
-                .mdStorageId(longValue(metadata.get("mdStorageId")))
-                .originalFileName(asString(metadata.get("originalFileName")))
-                .chunkIndex(intValue(metadata.get("chunkIndex")))
-                .heading(asString(metadata.get("heading")))
+                .mdStorageId(longValue(metadata.get(KnowledgeMetadata.MD_STORAGE_ID)))
+                .originalFileName(asString(metadata.get(KnowledgeMetadata.ORIGINAL_FILE_NAME)))
+                .chunkIndex(intValue(metadata.get(KnowledgeMetadata.CHUNK_INDEX)))
+                .heading(asString(metadata.get(KnowledgeMetadata.HEADING)))
                 .content(candidate.getText())
                 .metadata(JsonUtil.toJsonString(plain))
                 // ⚠️ 别直接 ((Number) distance):距离元数据万一是字符串,
