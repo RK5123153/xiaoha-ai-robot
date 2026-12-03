@@ -21,14 +21,22 @@ import java.util.concurrent.atomic.AtomicLong;
  * 不属于任何知识库的文件,检索时按库过滤会被一起挡掉,
  * 表现就是「刚传上去的知识,选了知识库就问不到了」。
  *
- * <p>⚠️ <b>默认知识库的 ID 是缓存的</b>:它几乎不变,没必要每次请求都查一次库。
- * 但缓存的是「查不到」以外的结果 —— 库里那行被删了,缓存得能失效,
- * 所以这里用「记一个版本号」的做法(见 {@link #defaultKbId()}):查一次就记住,
- * 期间一直用同一个值。
+ * <p>⚠️ <b>默认知识库的 ID 是缓存的</b>:上传路径每次都在用它
+ * (分片上传一片查一次),没必要每片都查一次库。但缓存不能是「永久」的 ——
+ * 运营在运行期间往库里加了 {@code default} 那行,缓存得能过期,
+ * 否则新加的默认库要重启才生效(见 {@link #CACHE_TTL_MS})。
  */
 @Service
 @Slf4j
 public class KnowledgeBaseService {
+
+    /**
+     * 默认知识库 ID 的缓存有效期(毫秒)
+     *
+     * <p>⚠️ <b>别设成永久缓存</b>:库里那行 {@code code='default'} 是有可能在运行期间
+     * 才补上的(比如换了个新环境)。缓存不过期的话,补上之后要重启才认。
+     */
+    private static final long CACHE_TTL_MS = 60_000L;
 
     /** 知识库 Mapper */
     private final AiCsKnowledgeBaseMapper mapper;
@@ -41,6 +49,9 @@ public class KnowledgeBaseService {
      * 用 0 表示「没查过」(主键不会从 0 开始),用 -1 表示「查过,库里没有」。
      */
     private final AtomicLong cachedDefaultKbId = new AtomicLong(0L);
+
+    /** 缓存是啥时候取的(算 TTL 用) */
+    private final AtomicLong cachedAt = new AtomicLong(0L);
 
     public KnowledgeBaseService(AiCsKnowledgeBaseMapper mapper) {
         this.mapper = mapper;
@@ -76,7 +87,8 @@ public class KnowledgeBaseService {
      */
     public Long defaultKbId() {
         long cached = cachedDefaultKbId.get();
-        if (cached != 0L) {
+        boolean fresh = cached != 0L && (System.currentTimeMillis() - cachedAt.get()) < CACHE_TTL_MS;
+        if (fresh) {
             return (cached == -1L) ? null : cached;
         }
         Long id;
@@ -88,6 +100,7 @@ public class KnowledgeBaseService {
             id = null;
         }
         cachedDefaultKbId.set((id == null) ? -1L : id);
+        cachedAt.set(System.currentTimeMillis());
         return id;
     }
 
