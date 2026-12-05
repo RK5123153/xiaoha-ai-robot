@@ -1,7 +1,5 @@
 HELP.md
 target/
-docs/
-deploy/
 data/
 # Log4j2 的日志落盘目录(见 resources/log4j2.xml 的 LOG_DIR,默认 ./logs)
 logs/

@@ -1,0 +1,163 @@
+# =====================================================================================
+#  小哈 AI 机器人 · 中间件编排
+#
+#  用法：
+#     cp .env.example .env      # 改里面的密码 / 集群名
+#     docker compose up -d
+#     docker compose ps         # 等 STATUS 变成 healthy
+#
+#  三个服务各自的用途：
+#     · PostgreSQL 17 + pgvector —— 会话留档 / 模型目录 / 知识库文件 / 向量（RAG）
+#     · Cassandra 5.0.4         —— 多轮对话的上下文记忆
+#     · Elasticsearch 9.4.2 + IK —— RAG 检索的关键词召回那一路（向量之外的补充）
+#
+#  ⚠️ 端口占用检查：起之前先确认 5432 / 9042 / 9200 没被别的服务占了
+#     ss -lntp | grep -E '5432|9042|9200'
+# =====================================================================================
+name: xiaoha-ai-robot
+
+services:
+  # =====================
+  # PostgreSQL 17 + pgvector
+  # =====================
+  #  · 会话完整留档：t_chat / t_chat_message
+  #  · 模型目录：t_ai_model
+  #  · 知识库文件：t_ai_customer_service_md_storage / _file_storage / t_file_chunk_info
+  #  · 向量：t_vector_store（Spring AI 的 PgVectorStore 建表，见 deploy/sql/02_schema.sql 第 6 节）
+  # =====================
+  pgvector:
+    image: pgvector/pgvector:pg17
+    container_name: xiaoha-pgvector
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 里设置 POSTGRES_PASSWORD}
+      # 应用启动时连的是这个库名（application.yml 的 POSTGRES_URL 里也要对上）
+      POSTGRES_DB: ${POSTGRES_DB:-robot}
+      TZ: "Asia/Shanghai"
+      # 让容器里的日期输出跟服务器一致（排查问题时看日志用得上）
+      PGTZ: "Asia/Shanghai"
+    volumes:
+      - ./pgvector/data:/var/lib/postgresql/data
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-robot} || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - xiaoha-network
+
+  # =====================
+  # Cassandra 5.0.4
+  # =====================
+  #  · 聊天上下文记忆：/v2/ai/** 的多轮对话
+  #  · 键空间 xiaoha_ai_robot、表 t_ai_chat_memory —— 应用启动时自己建
+  #    （application.yml → spring.ai.chat.memory.repository.cassandra.initialize-schema: true）
+  # =====================
+  cassandra:
+    image: cassandra:5.0.4
+    container_name: xiaoha-cassandra
+    restart: unless-stopped
+    ports:
+      - "9042:9042"
+    environment:
+      # Java 堆上限，镜像内不含 -Xmx，只能由该变量决定
+      MAX_HEAP_SIZE: "1G"
+      MAX_DIRECT_MEMORY_SIZE: "256M"
+      # 集群名 / 数据中心名：应用的 spring.cassandra.local-datacenter 必须和 CASSANDRA_DC 一致
+      #（大小写敏感，不一致启动直接失败）
+      CASSANDRA_CLUSTER_NAME: ${CASSANDRA_CLUSTER_NAME:-xiaoha-cluster}
+      CASSANDRA_DC: ${CASSANDRA_DC:-datacenter1}
+      CASSANDRA_RACK: ${CASSANDRA_RACK:-rack1}
+      TZ: "Asia/Shanghai"
+    volumes:
+      # 不挂载 /etc/cassandra：入口脚本会就地改写镜像内的配置，挂载后会被宿主机上的旧配置覆盖
+      - ./cassandra/data:/var/lib/cassandra
+      - ./cassandra/logs:/var/log/cassandra
+    ulimits:
+      nofile:
+        soft: 100000
+        hard: 100000
+      nproc: 65535
+    mem_limit: 3g
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'describe cluster' > /dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 120s
+    networks:
+      - xiaoha-network
+
+  # =====================
+  # Elasticsearch 9.4.2 + IK 分词插件
+  # =====================
+  #  · RAG 检索的「关键词召回」那一路：型号、错误码这类一个字都不能差的查询
+  #  · 索引名 rag_chunk（见 application.yml → app.customer-service.elasticsearch.index-name）
+  #  · ⚠️ ES 挂了【不会】让应用起不来（客户端懒连接），只是关键词这一路召回不到，
+  #    检索退化成「纯向量」。要整体摘掉这一路：app.customer-service.elasticsearch.enabled=false
+  # =====================
+
+  # 装 IK 分词插件（含词典）。装完这个容器就退出，elasticsearch 依赖它跑成功。
+  es-plugin-init:
+    image: elasticsearch:9.4.2
+    container_name: xiaoha-es-plugin-init
+    user: "0"
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        set -e
+        # 插件包约 4.6 MB，网络受限时下载较慢，安装完成后本容器退出
+        if [ ! -d /usr/share/elasticsearch/plugins/analysis-ik ]; then
+          curl -sSL -o /tmp/ik.zip https://get.infini.cloud/elasticsearch/analysis-ik/9.4.2
+          cd /tmp && unzip -q ik.zip
+          mkdir -p /usr/share/elasticsearch/plugins/analysis-ik
+          cp -r /tmp/config /tmp/*.jar /tmp/*.yaml /tmp/*.properties /usr/share/elasticsearch/plugins/analysis-ik/
+          chown -R 1000:0 /usr/share/elasticsearch/plugins
+        fi
+    volumes:
+      - ./elasticsearch/plugins:/usr/share/elasticsearch/plugins
+    networks:
+      - xiaoha-network
+
+  elasticsearch:
+    image: elasticsearch:9.4.2
+    container_name: xiaoha-elasticsearch
+    restart: unless-stopped
+    ports:
+      - "9200:9200"
+    environment:
+      discovery.type: single-node
+      # ⚠️ 本项目走内网、前面有网关，不开 ES 自己的认证。
+      #    对外暴露 9200 时必须改成 true 并配账号密码，同时改 application.yml 的 ELASTICSEARCH_URIS。
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+      TZ: "Asia/Shanghai"
+    volumes:
+      # 属主须为 1000:0，容器以 uid 1000 运行 —— 属主不对会拿不到 node.lock 而反复重启
+      - ./elasticsearch/data:/usr/share/elasticsearch/data
+      # 分词插件与词典由 es-plugin-init 写入
+      - ./elasticsearch/plugins:/usr/share/elasticsearch/plugins
+    depends_on:
+      es-plugin-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    mem_limit: 2g
+    networks:
+      - xiaoha-network
+
+# =====================
+# 网络定义
+# =====================
+networks:
+  xiaoha-network:
+    driver: bridge
